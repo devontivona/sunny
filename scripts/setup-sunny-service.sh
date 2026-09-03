@@ -14,7 +14,7 @@
 set -euo pipefail
 
 REPO_DIR="${SUNNY_REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-NODE_BIN="${SUNNY_NODE_BIN:-/home/tivona/.nvm/versions/node/v24.16.0/bin}"
+NODE_BIN="${SUNNY_NODE_BIN:-/home/tivona/.nvm/versions/node/v24.18.0/bin}"
 UNIT_FILE="${HOME}/.config/systemd/user/sunny.service"
 
 mkdir -p "$(dirname "${UNIT_FILE}")"
