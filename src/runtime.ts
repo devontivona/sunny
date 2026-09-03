@@ -10,6 +10,7 @@ import { createDb, runMigrations, type Db } from './db/client.js';
 import { messages, scheduleRuns } from './db/schema.js';
 import { ConversationStore } from './gateway/store.js';
 import { cleanupOutbox, ensureMediaDirs } from './gateway/media.js';
+import { pruneWorkflowHistory } from './workflow/retention.js';
 import { SendblueGateway } from './gateway/sendblue.js';
 import { ShortLinker } from './gateway/shortlinks.js';
 import { LoopbackGateway } from './gateway/loopback.js';
@@ -168,6 +169,14 @@ async function start(): Promise<Runtime> {
   setInterval(() => gcScratch(scratch, scratchMaxAgeMs, Date.now()), 24 * 60 * 60_000).unref();
   cleanupOutbox(config.runtimeDir, Date.now());
   setInterval(() => cleanupOutbox(config.runtimeDir, Date.now()), 60 * 60_000).unref();
+  // Workflow history retention (workflow-retention): the WDK tables (workflow_runs and its
+  // events/steps/stream_chunks) have NO built-in expiry and grow unbounded — a few months of
+  // runs reached ~22 GB of TOAST. Prune terminal runs older than the retention window at boot
+  // and daily, like the sweeps above; fire-and-forget so a slow prune never blocks boot. Set
+  // config.workflow.retentionDays to 0 to disable.
+  const { retentionDays } = config.workflow;
+  void pruneWorkflowHistory(db, retentionDays);
+  setInterval(() => void pruneWorkflowHistory(db, retentionDays), 24 * 60 * 60_000).unref();
 
   const store = new ConversationStore(db, config.recentWindowSize, config.compactedWindowMaxRows);
   // Channels (durable-main-loop test infra): real Sendblue/iMessage is always wired. With

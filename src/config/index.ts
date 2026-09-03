@@ -142,6 +142,15 @@ export const ConfigSchema = z.object({
       gcDays: z.number().int().positive().default(14),
     })
     .default({ gcDays: 14 }),
+  /** Workflow history retention (workflow-retention): the Workflow DevKit tables
+   *  (`workflow_runs` + its events/steps/stream_chunks) have NO built-in expiry and grow
+   *  unbounded. Terminal runs older than `retentionDays` are pruned at boot and daily;
+   *  active (pending/running) runs are never touched. Set to 0 to disable the sweep. */
+  workflow: z
+    .object({
+      retentionDays: z.number().int().nonnegative().default(30),
+    })
+    .default({ retentionDays: 30 }),
   /** Always-on skills index budget (agent-skills D-SK2) + optional dedicated repo (D-SK8). */
   skills: z
     .object({
