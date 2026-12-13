@@ -1,29 +1,31 @@
 import OpenAI from 'openai';
 import { LLMClassifierFromTemplate } from 'autoevals';
 import type { Grader, GradeResult, Trajectory } from './types.js';
+import { ROUTER_BASE_URL, routerMetadata, taggingFetch } from '../src/agent/routerModel.js';
 
 /**
  * LLM-as-judge graders (task 7.4 / agent-evals spec).
  *
  * Reserved for genuinely fuzzy qualities (tone, helpfulness, natural memory use)
  * that programmatic graders can't check. Built on `autoevals` and judged by
- * **Sonnet 5** — the same tier as the model under test, so grading isn't done by a
+ * **Sonnet 5.5** — the same tier as the model under test, so grading isn't done by a
  * weaker model than the one it's scoring (design D7/D14). The judge model + rubric
  * version are recorded with every result.
  *
- * autoevals talks to an OpenAI-compatible client; we point one at Anthropic's
- * OpenAI-compatible endpoint with the `ANTHROPIC_API_KEY`, so the judge runs on
- * Claude with no extra provider.
+ * autoevals talks to an OpenAI-compatible client; we point one at Ramp Router's
+ * OpenAI-compatible Chat Completions endpoint with `RAMP_ROUTER_API_KEY`, tagged
+ * `feature=eval-judge, environment=ci` so judge spend is separable from production.
  */
-export const JUDGE_MODEL = 'claude-sonnet-5';
+export const JUDGE_MODEL = 'claude-sonnet-5-5';
 export const RUBRIC_VERSION = 'v1';
 
 let cachedClient: OpenAI | undefined;
 function judgeClient(): OpenAI {
   if (!cachedClient) {
     cachedClient = new OpenAI({
-      apiKey: process.env.ANTHROPIC_API_KEY,
-      baseURL: 'https://api.anthropic.com/v1/',
+      apiKey: process.env.RAMP_ROUTER_API_KEY,
+      baseURL: ROUTER_BASE_URL,
+      fetch: taggingFetch(routerMetadata({ feature: 'eval-judge', environment: 'ci' })),
     });
   }
   return cachedClient;

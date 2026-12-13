@@ -1,4 +1,5 @@
 import { buildTurnModel, type MockResponseDescriptor } from '../src/agent/turnModel.js';
+import { triggerForThread } from '../src/gateway/threadId.js';
 import { authorityForToolset, type RunIdentity } from '../src/agent/audience.js';
 import {
   SUBAGENT_BUDGET_USD,
@@ -57,7 +58,7 @@ export interface SubagentInput {
 
 /** Default child model — a delegated, bounded subtask should run cheaper than the orchestrator
  *  (D-DS9); the supervisor can override per spawn. */
-const DEFAULT_CHILD_MODEL = 'claude-sonnet-5';
+const DEFAULT_CHILD_MODEL = 'claude-sonnet-5-5';
 
 export async function runSubagent(input: SubagentInput): Promise<void> {
   'use workflow';
@@ -83,10 +84,15 @@ export async function runSubagent(input: SubagentInput): Promise<void> {
   const { result, foldedIds, reportsSent } = await streamAgent({
     // `observe` gives the child exactly-once generation spans in Langfuse, sessioned under the
     // PARENT thread so the whole delegation tree groups with the conversation that spawned it.
-    model: buildTurnModel(setup.modelId, setup.testModelResponses, {
-      functionId: 'subagent-run',
-      sessionId: input.parentThreadId,
-    }),
+    model: buildTurnModel(
+      setup.modelId,
+      setup.testModelResponses,
+      {
+        functionId: 'subagent-run',
+        sessionId: input.parentThreadId,
+      },
+      { trigger: triggerForThread(input.parentThreadId) },
+    ),
     instructions: setup.instructions,
     // The child's whole toolset is its grants through the SHARED builder (D-DS5) — no
     // profile-specific verbs: it has no `message` (it speaks via report text), no

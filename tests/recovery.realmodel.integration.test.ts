@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { anthropic } from '@ai-sdk/anthropic';
+import { routerModel } from '../src/agent/routerModel.js';
 import type { ModelMessage } from 'ai';
 import { describe, expect, it } from 'vitest';
 import { runBackstopPass } from '../src/agent/recovery.js';
@@ -7,13 +7,13 @@ import { runBackstopPass } from '../src/agent/recovery.js';
 /**
  * Real-model regression for the delivery-recovery backstop (D-MG8) — exercised by calling the
  * SHARED `runBackstopPass` directly (the same function the durable turn invokes via its
- * `recoverDelivery` step → `getUtilityModel(config)`), so it guards the backstop LOGIC
+ * `recoverDelivery` step → `getUtilityModel(config, 'turn-backstop')`), so it guards the backstop LOGIC
  * independent of which turn path calls it. The durable turn's end-to-end miss→recovery→deliver
  * wiring is verified live via the loopback channel (a deterministic version would need a
  * recovery-model test seam — deferred).
  *
  * NOT gated: these call a paid model on every CI run (cheap — one Haiku call each). They need
- * ANTHROPIC_API_KEY (loaded by tests/setup/env.ts); without it the real call fails loudly.
+ * RAMP_ROUTER_API_KEY (loaded by tests/setup/env.ts); without it the real call fails loudly.
  */
 
 /**
@@ -36,7 +36,7 @@ describe('delivery-recovery on the captured ghost trajectory (real Haiku)', () =
 
   it('recovers the real ghosted turn (non-empty reply)', async () => {
     const out = await runBackstopPass({
-      model: anthropic('claude-haiku-4-5'),
+      model: routerModel('claude-haiku-5-5', { feature: 'turn-backstop', environment: 'ci' }),
       ownerName: 'Devon',
       messages: fixture.messages,
       notes: fixture.scratch,
@@ -67,7 +67,7 @@ describe('delivery-recovery collapses interim progress on a completed turn (real
     ] as unknown as ModelMessage[];
 
     const out = await runBackstopPass({
-      model: anthropic('claude-haiku-4-5'),
+      model: routerModel('claude-haiku-5-5', { feature: 'turn-backstop', environment: 'ci' }),
       ownerName: 'Devon',
       messages,
       notes,

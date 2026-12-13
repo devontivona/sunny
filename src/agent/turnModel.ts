@@ -1,6 +1,6 @@
 import type { LanguageModel } from 'ai';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
-import { anthropic } from '@ai-sdk/anthropic';
+import { routerModel, type RouterTags } from './routerModel.js';
 import { mockSequenceModel, type MockResponseDescriptor } from './mockModel.js';
 import { ObservedLanguageModel, type ObserveMeta } from './observedModel.js';
 
@@ -36,11 +36,13 @@ export function buildTurnModel(
   modelId: string,
   responses?: MockResponseDescriptor[],
   observe?: ObserveMeta,
+  /** Extra Router spend tags (e.g. `trigger`); `feature` defaults to the observe functionId. */
+  tags?: RouterTags,
 ): LanguageModel {
   const inner =
     responses && responses.length > 0
       ? (mockSequenceModel(responses) as unknown as LanguageModelV4)
-      : anthropic(modelId);
+      : routerModel(modelId, { feature: observe?.functionId ?? 'agent-turn', ...tags });
   return observe ? new ObservedLanguageModel(inner, observe) : inner;
 }
 

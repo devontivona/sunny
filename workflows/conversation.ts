@@ -9,7 +9,10 @@ import { MESSAGE_SPEC } from '../src/agent/tools/messageSpec.js';
 import { RUNS_TOOL_SPECS, scheduleToolSpecs } from '../src/agent/tools/scheduleSpecs.js';
 import type { McpToolDef } from '../src/mcp/turnTools.js';
 import { DELEGATE_TASK_SPEC, type ChildModelName } from '../src/agent/tools/delegationSpecs.js';
-import { OAUTH_CALLBACK_SPEC, type OauthCallbackInput } from '../src/agent/tools/oauthCallbackSpec.js';
+import {
+  OAUTH_CALLBACK_SPEC,
+  type OauthCallbackInput,
+} from '../src/agent/tools/oauthCallbackSpec.js';
 import { MAX_CONCURRENT_CHILDREN } from '../src/agent/limits.js';
 import {
   GROUP_AUTHORITY,
@@ -19,7 +22,7 @@ import {
   type Authority,
 } from '../src/agent/audience.js';
 import type { ChildToolset } from './subagent.js';
-import { isGroupThreadId } from '../src/gateway/threadId.js';
+import { isGroupThreadId, triggerForThread } from '../src/gateway/threadId.js';
 import {
   assistantUIMessageFromResponse,
   buildTurnRecord,
@@ -117,10 +120,15 @@ export async function runConversation(input: ConversationInput): Promise<void> {
   const subject = setup.subjectName ?? ownerName;
   const { result, usage, foldedIds, translatorUpdates } = await streamAgent({
     // `observe` gives the turn exactly-once generation spans in Langfuse (session = thread).
-    model: buildTurnModel(setup.modelId, setup.testModelResponses, {
-      functionId: 'agent-turn',
-      sessionId: threadId,
-    }),
+    model: buildTurnModel(
+      setup.modelId,
+      setup.testModelResponses,
+      {
+        functionId: 'agent-turn',
+        sessionId: threadId,
+      },
+      { trigger: triggerForThread(threadId) },
+    ),
     instructions: setup.instructions,
     tools: buildTools({
       threadId,
@@ -417,7 +425,8 @@ function buildTools(ctx: {
       ? {
           message: tool({
             ...MESSAGE_SPEC,
-            execute: ({ recipient, text, image }) => relayToPerson(threadId, recipient, text, image),
+            execute: ({ recipient, text, image }) =>
+              relayToPerson(threadId, recipient, text, image),
           }),
           // Public OAuth-redirect hosting (callback-hosting spec): mints live endpoints on
           // Sunny's public domain and its captured params flow back into this thread, so it
@@ -709,7 +718,7 @@ async function recoverDelivery(
     const { getUtilityModel } = await import('../src/agent/model.js');
     const { runBackstopPass } = await import('../src/agent/recovery.js');
     return await runBackstopPass({
-      model: getUtilityModel(rt.config),
+      model: getUtilityModel(rt.config, 'turn-backstop', { trigger: triggerForThread(threadId) }),
       ownerName,
       messages,
       notes,
@@ -781,7 +790,9 @@ async function translateStep(
   const { runTranslatorPass } = await import('../src/agent/translator.js');
   try {
     const update = await runTranslatorPass({
-      model: getUtilityModel(rt.config),
+      model: getUtilityModel(rt.config, 'progress-translator', {
+        trigger: triggerForThread(threadId),
+      }),
       subject,
       interim,
       recentUpdates,
@@ -1010,9 +1021,8 @@ async function oauthCallbackStep(threadId: string, args: OauthCallbackInput): Pr
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
-  const { mintCallback, checkCallback, cancelCallback } = await import(
-    '../src/gateway/callbacks.js'
-  );
+  const { mintCallback, checkCallback, cancelCallback } =
+    await import('../src/gateway/callbacks.js');
   const { db } = await getRuntime();
 
   try {

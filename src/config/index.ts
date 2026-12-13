@@ -6,14 +6,14 @@ import { readSeedFile } from '../agentDir.js';
 
 /**
  * Non-secret configuration (D-PS5). Lives in `~/.sunny/config.json`, hand-editable.
- * Secrets are env-only (ANTHROPIC_API_KEY, SENDBLUE_*) and never appear here.
+ * Secrets are env-only (RAMP_ROUTER_API_KEY, SENDBLUE_*) and never appear here.
  */
 export const ConfigSchema = z.object({
   /** AI SDK model id (D-PS3). Provider-agnostic; Sonnet 5 is the default. */
-  modelId: z.string().default('claude-sonnet-5'),
+  modelId: z.string().default('claude-sonnet-5-5'),
   /** The cheap utility model: powers the interim-progress translator and the
    *  abnormal-turn-end backstop (src/agent/recovery.ts). Defaults to Haiku. */
-  utilityModelId: z.string().default('claude-haiku-4-5'),
+  utilityModelId: z.string().default('claude-haiku-5-5'),
   /** Extended thinking for conversational turns: `adaptive` (default) or `off`. */
   thinking: z.enum(['adaptive', 'off']).default('adaptive'),
   /** Reasoning effort for agentic turns when thinking is on (D-PS3). */

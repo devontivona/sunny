@@ -45,7 +45,7 @@ export interface ScheduledJobInput {
 }
 
 /** Default model for a scheduled run; overridable per run (D-DS9). */
-const DEFAULT_SCHEDULED_MODEL = 'claude-opus-4-8';
+const DEFAULT_SCHEDULED_MODEL = 'claude-opus-5-5';
 
 /** Legacy grants (rows created before stored authority existed): the memory tools —
  *  the old scheduled-run profile. New rows always store explicit grants. */
@@ -84,10 +84,15 @@ export async function runScheduledJob(input: ScheduledJobInput): Promise<void> {
   const { result } = await streamAgent({
     // `observe` gives the fired run exactly-once generation spans in Langfuse. Session = the
     // audience's thread when it has one; otherwise group the schedule's firings together.
-    model: buildTurnModel(setup.modelId, setup.testModelResponses, {
-      functionId: 'scheduled-job',
-      sessionId: boundThreadId ?? `schedule:${input.scheduleId}`,
-    }),
+    model: buildTurnModel(
+      setup.modelId,
+      setup.testModelResponses,
+      {
+        functionId: 'scheduled-job',
+        sessionId: boundThreadId ?? `schedule:${input.scheduleId}`,
+      },
+      { trigger: 'schedule' },
+    ),
     instructions: setup.instructions,
     tools: {
       // Grant-mapped tools (the shared builder): memory, host, registries, live MCP tools.

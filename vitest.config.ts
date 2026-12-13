@@ -36,7 +36,7 @@ export default defineConfig({
           name: 'integration',
           environment: 'node',
           include: ['src/**/*.integration.test.ts', 'tests/**/*.integration.test.ts'],
-          // Loads ANTHROPIC_API_KEY (from .env locally / the CI secret) for the
+          // Loads RAMP_ROUTER_API_KEY (from .env locally / the CI secret) for the
           // real-model recovery test; no-op for the mock-only files.
           setupFiles: ['./tests/setup/env.ts'],
           // PGlite is single-connection; keep DB-backed files from racing on one

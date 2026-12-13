@@ -1,4 +1,4 @@
-import { anthropic } from '@ai-sdk/anthropic';
+import { routerModel, type RouterTags } from './routerModel.js';
 import type { LanguageModel } from 'ai';
 import type { SunnyConfig } from '../config/index.js';
 
@@ -7,8 +7,12 @@ import type { SunnyConfig } from '../config/index.js';
  * backstop (a turn that ended without final reply text — step limit, length cap, or an
  * error finish). Defaults to Haiku; overridable via `config.utilityModelId`.
  */
-export function getUtilityModel(config: SunnyConfig): LanguageModel {
-  return anthropic(config.utilityModelId);
+export function getUtilityModel(
+  config: SunnyConfig,
+  feature: string,
+  tags?: RouterTags,
+): LanguageModel {
+  return routerModel(config.utilityModelId, { feature, ...tags });
 }
 
 /**

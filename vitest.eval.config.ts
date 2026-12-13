@@ -15,7 +15,7 @@ export default defineConfig({
   plugins: [workflow()],
   test: {
     include: ['evals/**/*.eval.test.ts'],
-    setupFiles: ['./tests/setup/env.ts'], // ANTHROPIC_API_KEY etc.
+    setupFiles: ['./tests/setup/env.ts'], // RAMP_ROUTER_API_KEY etc.
     // A full N-run scorecard against a real model is long (the enlarged case set at N=5
     // exceeds 10 min); the cost cap bounds spend, EVAL_TIMEOUT_MS bounds wall time.
     testTimeout: Number(process.env.EVAL_TIMEOUT_MS ?? 1_800_000),
