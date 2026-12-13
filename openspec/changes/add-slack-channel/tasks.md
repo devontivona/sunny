@@ -33,13 +33,13 @@
 ## 5. Slack app + deploy (with Devon)
 
 - [x] 5.1 Author the app manifest (scopes: im:history/read/write, chat:write, users:read, files:read/write, app_mentions:read + channel history for future-proofing; events: message.im, app_mention; events URL https://snny.ai/webhooks/slack) — `docs/slack-setup.md`; Devon creates the app in the work workspace
-- [ ] 5.2 Set SLACK_BOT_TOKEN/SLACK_SIGNING_SECRET on the host, add Devon's Slack member id to `owner.identities`; restart is Devon's call
-- [ ] 5.3 Verify the Events API URL-verification handshake succeeds against the live route
+- [x] 5.2 Set SLACK_BOT_TOKEN/SLACK_SIGNING_SECRET on the host, add Devon's Slack member id to `owner.identities`; restart is Devon's call (member id U0ALRCB5CTX added, restarted 2026-07-20; agent_view + search scopes added on a later reinstall)
+- [x] 5.3 Verify the Events API URL-verification handshake succeeds against the live route (Devon confirmed Verified; /webhooks/slack returns 401 on unsigned probes = signature check live)
 
 ## 6. Live smokes
 
-- [ ] 6.1 Sendblue regression: real iMessage round-trip post-upgrade
-- [ ] 6.2 Slack owner DM round-trip, including a long turn with an interim update (two discrete posts, in order)
-- [ ] 6.3 Slack image inbound (model sees it) and outbound (native upload, no public URL)
-- [ ] 6.4 Non-owner DM and a channel @mention: silent, webhook 200, drop visible in logs
+- [x] 6.1 Sendblue regression: real iMessage round-trip post-upgrade (verified in logs 2026-07-20, inbound→turn→reply on chat@4.34)
+- [x] 6.2 Slack owner DM round-trip, including a long turn with an interim update (two discrete posts, in order) — VERIFIED 2026-07-23 (long turn + agent_view thinking indicator both confirmed)
+- [x] 6.3 Slack image inbound (model sees it) and outbound (native upload, no public URL) — verified by Devon 2026-07-23
+- [ ] 6.4 Non-owner DM and a channel @mention: silent, webhook 200, drop visible in logs — IN PROGRESS: silence works, but the silent turn surfaced a stuck-typing bug (Slack assistant status doesn't auto-expire); fixed in PR #86 (stopTyping clears it), re-test after deploy
 - [ ] 6.5 Scheduled/proactive message still lands on iMessage with Slack configured

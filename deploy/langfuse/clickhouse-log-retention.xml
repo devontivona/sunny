@@ -1,0 +1,12 @@
+<clickhouse>
+<logger><level>information</level><console_log_level>warning</console_log_level><size>20M</size><count>3</count></logger>
+<trace_log><ttl>event_date + INTERVAL 7 DAY</ttl></trace_log>
+<text_log><ttl>event_date + INTERVAL 7 DAY</ttl></text_log>
+<metric_log><ttl>event_date + INTERVAL 7 DAY</ttl></metric_log>
+<part_log><ttl>event_date + INTERVAL 7 DAY</ttl></part_log>
+<asynchronous_metric_log><ttl>event_date + INTERVAL 7 DAY</ttl></asynchronous_metric_log>
+<query_log><ttl>event_date + INTERVAL 7 DAY</ttl></query_log>
+<processors_profile_log><ttl>event_date + INTERVAL 7 DAY</ttl></processors_profile_log>
+<background_schedule_pool_log><ttl>event_date + INTERVAL 7 DAY</ttl></background_schedule_pool_log>
+<error_log><ttl>event_date + INTERVAL 7 DAY</ttl></error_log>
+</clickhouse>
