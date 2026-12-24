@@ -10,10 +10,10 @@ import { readSeedFile } from '../agentDir.js';
  */
 export const ConfigSchema = z.object({
   /** AI SDK model id (D-PS3). Provider-agnostic; Sonnet 5 is the default. */
-  modelId: z.string().default('anthropic/claude-sonnet-5.6'),
+  modelId: z.string().default('deepseek/deepseek-v4.1-flash-1214'),
   /** The cheap utility model: powers the interim-progress translator and the
    *  abnormal-turn-end backstop (src/agent/recovery.ts). Defaults to Haiku. */
-  utilityModelId: z.string().default('anthropic/claude-haiku-5.5'),
+  utilityModelId: z.string().default('deepseek/deepseek-v4.1-flash-1214'),
   /** Extended thinking for conversational turns: `adaptive` (default) or `off`. */
   thinking: z.enum(['adaptive', 'off']).default('adaptive'),
   /** Reasoning effort for agentic turns when thinking is on (D-PS3). */

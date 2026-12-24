@@ -20,7 +20,7 @@ import {
  * OpenAI-compatible Chat Completions endpoint with `OPENROUTER_API_KEY`, tagged
  * `feature=eval-judge, environment=ci` so judge spend is separable from production.
  */
-export const JUDGE_MODEL = 'anthropic/claude-sonnet-5.6';
+export const JUDGE_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
 export const RUBRIC_VERSION = 'v1';
 
 let cachedClient: OpenAI | undefined;

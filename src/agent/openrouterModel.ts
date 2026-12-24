@@ -11,7 +11,7 @@ import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from '@workflow/serde';
  *
  * OpenRouter serves Anthropic's Messages API at `https://openrouter.ai/api/v1/messages`, so we keep
  * `@ai-sdk/anthropic` (adaptive thinking, effort, cache control and reasoning all pass through) and
- * only swap the base URL, the key and the model ID (`anthropic/claude-sonnet-5.5`).
+ * only swap the base URL, the key and the model ID (e.g. `anthropic/claude-sonnet-5.6`, `deepseek/deepseek-v4.1-flash-1214`).
  *
  * Spend attribution: OpenRouter has no free-form `metadata` for tags. Custom keys go in the
  * request's `trace` object, which OpenRouter forwards to any Broadcast destination (e.g. Langfuse).
@@ -148,7 +148,7 @@ export class OpenRouterLanguageModel implements LanguageModelV4 {
   }
 }
 
-/** The Sunny model factory: `openrouterModel('anthropic/claude-sonnet-5.5', { feature: 'agent-turn' })`. */
+/** The Sunny model factory: `openrouterModel('deepseek/deepseek-v4.1-flash-1214', { feature: 'agent-turn' })`. */
 export function openrouterModel(modelId: string, tags: OpenRouterTags): OpenRouterLanguageModel {
   return new OpenRouterLanguageModel(modelId, tags);
 }

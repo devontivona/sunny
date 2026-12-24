@@ -21,6 +21,12 @@ const PRICES: Record<string, Price> = {
   // assumed at 0.1x input, matching Anthropic's usual ratio.
   'anthropic/claude-opus-5.5': { inPerMTok: 4, outPerMTok: 20, cachedInPerMTok: 0.4 },
   'anthropic/claude-sonnet-5.5': { inPerMTok: 2, outPerMTok: 10, cachedInPerMTok: 0.2 },
+  // OpenRouter list prices, 2026-12-24 (per MTok): $0.012 in, $0.12 out, $0.01 cache read.
+  'deepseek/deepseek-v4.1-flash-1214': {
+    inPerMTok: 0.012,
+    outPerMTok: 0.12,
+    cachedInPerMTok: 0.01,
+  },
   // 5.6 (OpenRouter list prices, 2026-12-24): same as 5.5.
   'anthropic/claude-sonnet-5.6': { inPerMTok: 2, outPerMTok: 10, cachedInPerMTok: 0.2 },
   'anthropic/claude-haiku-5.5': { inPerMTok: 0.1, outPerMTok: 0.5, cachedInPerMTok: 0.01 },

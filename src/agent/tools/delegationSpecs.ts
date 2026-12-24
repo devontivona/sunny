@@ -60,8 +60,8 @@ export const DELEGATE_TASK_SPEC = {
  *  `haiku` aligns with the recovery model). Keeps the agent-facing tool surface stable even
  *  if the underlying ids change. */
 export const CHILD_MODELS = {
-  sonnet: 'anthropic/claude-sonnet-5.6',
-  haiku: 'anthropic/claude-haiku-5.5',
+  sonnet: 'deepseek/deepseek-v4.1-flash-1214',
+  haiku: 'deepseek/deepseek-v4.1-flash-1214',
 } as const;
 
 export type ChildModelName = keyof typeof CHILD_MODELS;

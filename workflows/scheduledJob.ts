@@ -45,7 +45,7 @@ export interface ScheduledJobInput {
 }
 
 /** Default model for a scheduled run; overridable per run (D-DS9). */
-const DEFAULT_SCHEDULED_MODEL = 'anthropic/claude-sonnet-5.6';
+const DEFAULT_SCHEDULED_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
 
 /** Legacy grants (rows created before stored authority existed): the memory tools —
  *  the old scheduled-run profile. New rows always store explicit grants. */
