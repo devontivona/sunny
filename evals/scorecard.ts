@@ -57,7 +57,8 @@ export function casePassed(grades: GradeResult[]): boolean {
 
 /** Filename slug for a grid cell, e.g. `claude-sonnet-5__t-off__v-gateway__fs1`. */
 export function cellSlug(model: string, config?: ScorecardConfig): string {
-  const parts = [model];
+  // OpenRouter ids contain `/` (e.g. `deepseek/deepseek-v4.1-flash-1214`); keep the slug a single path segment.
+  const parts = [model.replace(/[/\\]/g, '_')];
   if (config?.thinking) parts.push(`t-${config.thinking}`);
   if (config?.effort) parts.push(`e-${config.effort}`);
   if (config?.translatorHistory) parts.push(`th-${config.translatorHistory}`);
