@@ -21,6 +21,8 @@ const PRICES: Record<string, Price> = {
   // assumed at 0.1x input, matching Anthropic's usual ratio.
   'anthropic/claude-opus-5.5': { inPerMTok: 4, outPerMTok: 20, cachedInPerMTok: 0.4 },
   'anthropic/claude-sonnet-5.5': { inPerMTok: 2, outPerMTok: 10, cachedInPerMTok: 0.2 },
+  // 5.6 (OpenRouter list prices, 2026-12-24): same as 5.5.
+  'anthropic/claude-sonnet-5.6': { inPerMTok: 2, outPerMTok: 10, cachedInPerMTok: 0.2 },
   'anthropic/claude-haiku-5.5': { inPerMTok: 0.1, outPerMTok: 0.5, cachedInPerMTok: 0.01 },
   'claude-opus-4-8': { inPerMTok: 5, outPerMTok: 25, cachedInPerMTok: 0.5 },
   // Sonnet 5 introductory pricing (through 2026-08-31); reverts to 3 / 15 / 0.3 on 2026-09-01.

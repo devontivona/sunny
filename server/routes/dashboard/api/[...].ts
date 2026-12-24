@@ -654,7 +654,7 @@ async function jobRunMeta(runId: string, status: LiveRun['status']): Promise<Liv
     status,
     startedAt: startedAt.toISOString(),
     steps: 0,
-    model: 'claude-opus-4-8',
+    model: 'anthropic/claude-sonnet-5.6',
     effort: 'high',
     usage: null,
     traceUrl: null,

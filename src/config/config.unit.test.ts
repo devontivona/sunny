@@ -6,7 +6,7 @@ import { ConfigSchema, runtimeDir } from './index.js';
 describe('ConfigSchema defaults', () => {
   it('fills sensible defaults from an empty object', () => {
     const c = ConfigSchema.parse({});
-    expect(c.modelId).toBe('anthropic/claude-sonnet-5.5');
+    expect(c.modelId).toBe('anthropic/claude-sonnet-5.6');
     expect(c.utilityModelId).toBe('anthropic/claude-haiku-5.5');
     expect(c.thinking).toBe('adaptive');
     expect(c.effort).toBe('high');
@@ -22,7 +22,7 @@ describe('ConfigSchema defaults', () => {
     const c = ConfigSchema.parse({ effort: 'max', owner: { identities: ['+15551230000'] } });
     expect(c.effort).toBe('max');
     expect(c.owner).toEqual({ name: 'Devon', identities: ['+15551230000'] });
-    expect(c.modelId).toBe('anthropic/claude-sonnet-5.5');
+    expect(c.modelId).toBe('anthropic/claude-sonnet-5.6');
   });
 
   it('rejects an out-of-range effort', () => {

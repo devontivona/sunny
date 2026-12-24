@@ -10,7 +10,7 @@ import { readSeedFile } from '../agentDir.js';
  */
 export const ConfigSchema = z.object({
   /** AI SDK model id (D-PS3). Provider-agnostic; Sonnet 5 is the default. */
-  modelId: z.string().default('anthropic/claude-sonnet-5.5'),
+  modelId: z.string().default('anthropic/claude-sonnet-5.6'),
   /** The cheap utility model: powers the interim-progress translator and the
    *  abnormal-turn-end backstop (src/agent/recovery.ts). Defaults to Haiku. */
   utilityModelId: z.string().default('anthropic/claude-haiku-5.5'),

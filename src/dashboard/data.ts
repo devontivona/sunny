@@ -483,8 +483,8 @@ export class DashboardData {
         status: 'running' as const,
         startedAt: (started ? new Date(started as string) : new Date(0)).toISOString(),
         steps: Number(r.step_count ?? 0),
-        // Jobs run on the same Opus model with high effort (workflows/job.ts).
-        model: 'claude-opus-4-8',
+        // Jobs run on the same Sonnet model with high effort (workflows/job.ts).
+        model: 'anthropic/claude-sonnet-5.6',
         effort: 'high',
         usage: null,
         traceUrl: null,
