@@ -1,7 +1,11 @@
 import OpenAI from 'openai';
 import { LLMClassifierFromTemplate } from 'autoevals';
 import type { Grader, GradeResult, Trajectory } from './types.js';
-import { ROUTER_BASE_URL, routerMetadata, taggingFetch } from '../src/agent/routerModel.js';
+import {
+  OPENROUTER_BASE_URL,
+  openrouterMetadata,
+  taggingFetch,
+} from '../src/agent/openrouterModel.js';
 
 /**
  * LLM-as-judge graders (task 7.4 / agent-evals spec).
@@ -12,20 +16,20 @@ import { ROUTER_BASE_URL, routerMetadata, taggingFetch } from '../src/agent/rout
  * weaker model than the one it's scoring (design D7/D14). The judge model + rubric
  * version are recorded with every result.
  *
- * autoevals talks to an OpenAI-compatible client; we point one at Ramp Router's
- * OpenAI-compatible Chat Completions endpoint with `RAMP_ROUTER_API_KEY`, tagged
+ * autoevals talks to an OpenAI-compatible client; we point one at OpenRouter's
+ * OpenAI-compatible Chat Completions endpoint with `OPENROUTER_API_KEY`, tagged
  * `feature=eval-judge, environment=ci` so judge spend is separable from production.
  */
-export const JUDGE_MODEL = 'claude-sonnet-5-5';
+export const JUDGE_MODEL = 'anthropic/claude-sonnet-5.5';
 export const RUBRIC_VERSION = 'v1';
 
 let cachedClient: OpenAI | undefined;
 function judgeClient(): OpenAI {
   if (!cachedClient) {
     cachedClient = new OpenAI({
-      apiKey: process.env.RAMP_ROUTER_API_KEY,
-      baseURL: ROUTER_BASE_URL,
-      fetch: taggingFetch(routerMetadata({ feature: 'eval-judge', environment: 'ci' })),
+      apiKey: process.env.OPENROUTER_API_KEY,
+      baseURL: OPENROUTER_BASE_URL,
+      fetch: taggingFetch(openrouterMetadata({ feature: 'eval-judge', environment: 'ci' })),
     });
   }
   return cachedClient;

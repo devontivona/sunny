@@ -45,7 +45,7 @@ export interface ScheduledJobInput {
 }
 
 /** Default model for a scheduled run; overridable per run (D-DS9). */
-const DEFAULT_SCHEDULED_MODEL = 'claude-opus-5-5';
+const DEFAULT_SCHEDULED_MODEL = 'anthropic/claude-opus-5.5';
 
 /** Legacy grants (rows created before stored authority existed): the memory tools —
  *  the old scheduled-run profile. New rows always store explicit grants. */

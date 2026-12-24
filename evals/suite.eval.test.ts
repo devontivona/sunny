@@ -23,7 +23,7 @@ const captured = new Map<string, Trajectory>();
 
 for (const c of loadCases(DIMENSION)) {
   describeEval(c.name, {
-    skipIf: () => !process.env.RAMP_ROUTER_API_KEY,
+    skipIf: () => !process.env.OPENROUTER_API_KEY,
     data: async () => [
       { name: c.name, input: Array.isArray(c.input) ? c.input.join(' / ') : c.input },
     ],

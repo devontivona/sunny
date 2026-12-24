@@ -45,7 +45,7 @@ jobs:
 
       - name: Run evals
         env:
-          RAMP_ROUTER_API_KEY: ${{ secrets.RAMP_ROUTER_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           EVAL_DIMENSION: ${{ inputs.dimension }}
           EVAL_MODEL: ${{ inputs.model }}
           EVAL_N: ${{ inputs.n }}

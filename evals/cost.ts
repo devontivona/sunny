@@ -19,9 +19,9 @@ interface Price {
 const PRICES: Record<string, Price> = {
   // 5.5 generation, per docs.router.com/supported-models (fetched 2026-12-13); cache-read
   // assumed at 0.1x input, matching Anthropic's usual ratio.
-  'claude-opus-5-5': { inPerMTok: 4, outPerMTok: 20, cachedInPerMTok: 0.4 },
-  'claude-sonnet-5-5': { inPerMTok: 2, outPerMTok: 10, cachedInPerMTok: 0.2 },
-  'claude-haiku-5-5': { inPerMTok: 0.1, outPerMTok: 0.5, cachedInPerMTok: 0.01 },
+  'anthropic/claude-opus-5.5': { inPerMTok: 4, outPerMTok: 20, cachedInPerMTok: 0.4 },
+  'anthropic/claude-sonnet-5.5': { inPerMTok: 2, outPerMTok: 10, cachedInPerMTok: 0.2 },
+  'anthropic/claude-haiku-5.5': { inPerMTok: 0.1, outPerMTok: 0.5, cachedInPerMTok: 0.01 },
   'claude-opus-4-8': { inPerMTok: 5, outPerMTok: 25, cachedInPerMTok: 0.5 },
   // Sonnet 5 introductory pricing (through 2026-08-31); reverts to 3 / 15 / 0.3 on 2026-09-01.
   'claude-sonnet-5': { inPerMTok: 2, outPerMTok: 10, cachedInPerMTok: 0.2 },

@@ -1,4 +1,4 @@
-import { routerModel, type RouterTags } from './routerModel.js';
+import { openrouterModel, type OpenRouterTags } from './openrouterModel.js';
 import type { LanguageModel } from 'ai';
 import type { SunnyConfig } from '../config/index.js';
 
@@ -10,9 +10,9 @@ import type { SunnyConfig } from '../config/index.js';
 export function getUtilityModel(
   config: SunnyConfig,
   feature: string,
-  tags?: RouterTags,
+  tags?: OpenRouterTags,
 ): LanguageModel {
-  return routerModel(config.utilityModelId, { feature, ...tags });
+  return openrouterModel(config.utilityModelId, { feature, ...tags });
 }
 
 /**
