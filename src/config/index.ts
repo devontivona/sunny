@@ -86,6 +86,10 @@ export const ConfigSchema = z.object({
   /** Post-watermark verbatim-tail row cap for COMPACTED threads (context-lifecycle).
    *  Overflow falls off oldest-first (recall-reachable; folded in by the next dream). */
   compactedWindowMaxRows: z.number().int().positive().default(120),
+  /** Prompt-cache stability: the history window's start advances in jumps of this many rows
+   *  (clamped to a quarter of the active cap) instead of sliding one row per message, so the
+   *  cached history prefix survives across turns. `1` restores the pure sliding window. */
+  windowStepRows: z.number().int().positive().default(30),
   /** Verbatim-tail token target (chars/4 estimate) used by `dream digest` to SUGGEST a
    *  compaction boundary — a ceiling the dream cuts at-or-before, never hard truncation. */
   windowTailTokenTarget: z.number().int().positive().default(100_000),

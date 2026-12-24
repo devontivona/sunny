@@ -178,7 +178,12 @@ async function start(): Promise<Runtime> {
   void pruneWorkflowHistory(db, retentionDays);
   setInterval(() => void pruneWorkflowHistory(db, retentionDays), 24 * 60 * 60_000).unref();
 
-  const store = new ConversationStore(db, config.recentWindowSize, config.compactedWindowMaxRows);
+  const store = new ConversationStore(
+    db,
+    config.recentWindowSize,
+    config.compactedWindowMaxRows,
+    config.windowStepRows,
+  );
   // Channels (durable-main-loop test infra): real Sendblue/iMessage is always wired. With
   // SUNNY_TEST_CHANNEL=1 the programmatic loopback channel is added ALONGSIDE it via a
   // MultiChannelGateway that routes by thread — `loopback:` threads go to the test channel

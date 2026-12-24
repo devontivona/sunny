@@ -154,6 +154,15 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
   // `steps[].content` (see @ai-sdk/workflow dist, conversationPrompt assembly).
   const translatorUpdates: { text: string; step: number }[] = [];
   let translatorCursor = 0;
+  // The in-flight progress update (compose → send), launched on a cadence step WITHOUT blocking
+  // that step's model call: it runs concurrently with the next `doStreamStep` (it used to add
+  // ~1.5s of serialized Haiku latency per update). At most one is in flight: every
+  // `prepareStep` settles it first, and the run settles it before returning, so translator
+  // state only changes at deterministic points and an update always lands before the final
+  // reply. Detached step chains replay in event-log order (WDK common-patterns).
+  let pendingTranslator: Promise<void> | null = null;
+  // Read through a function: TS can't see the closure assignment and would narrow to `null`.
+  const inFlightTranslator = (): Promise<void> | null => pendingTranslator;
 
   // Report-block fold state (child profile). Same determinism argument as the translator
   // cursor: derives purely from journaled step results; `send` is a memoized step.
@@ -173,110 +182,129 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
   // run with no `steering`/`translator` (a one-shot job) just no-ops it. For a steerable run it
   // folds mid-run arrivals on `inboxThreadId` via `loadSteers` — the double-text seam,
   // deterministic on replay — and, in text mode, relays interim progress on the cadence steps.
-  const result = await agent.stream({
-    messages: opts.messages,
-    writable: getWritable<ModelCallStreamPart>(),
-    stopWhen: ({ steps }) =>
-      steps.length >= stepLimit ||
-      (budget != null && estimateStepsCostUsd(steps, budget.rates) >= budget.usd),
-    telemetry: { isEnabled: false },
-    prepareStep: async ({ stepNumber, messages, steps }) => {
-      if (stepNumber === 0) return {};
-      let working = messages;
-      let folded = false;
-      if (steering) {
-        const steers = await loadSteersStep(
-          steering.inboxThreadId,
-          [...steering.baseExcludeIds, ...foldedIds],
-          steering.isGroup,
-        );
-        if (steers.ids.length > 0) {
-          foldedIds.push(...steers.ids);
-          // Steers are pre-converted model messages (text AND media — multipart-coalesce v2),
-          // rendered by the same pipeline as the prompt window.
-          working = [...working, ...(steers.messages as typeof messages)];
-          folded = true;
+  let result: Awaited<ReturnType<typeof agent.stream>>;
+  try {
+    result = await agent.stream({
+      messages: opts.messages,
+      writable: getWritable<ModelCallStreamPart>(),
+      stopWhen: ({ steps }) =>
+        steps.length >= stepLimit ||
+        (budget != null && estimateStepsCostUsd(steps, budget.rates) >= budget.usd),
+      telemetry: { isEnabled: false },
+      prepareStep: async ({ stepNumber, messages, steps }) => {
+        if (stepNumber === 0) return {};
+        if (pendingTranslator) {
+          const settling = pendingTranslator;
+          pendingTranslator = null;
+          await settling;
         }
-      }
-
-      // Progress translator (text mode): on cadence steps, relay the narration written since
-      // the last update. Skipped when a steer folded THIS step — fresh user input beats stale
-      // progress, and the model is about to react to it anyway. The cursor advances whenever
-      // the trigger fires (even on empty narration or a declined update), so each pass sees
-      // only genuinely new notes.
-      // Mid-task report blocks (child profile): scan the steps completed since the last
-      // boundary for complete <report> blocks and deliver each immediately.
-      if (opts.reportBlocks) {
-        const { extractReportBlocks } = await import('../src/agent/delivery.js');
-        const newText = stepNarrationText(steps.slice(reportCursor));
-        reportCursor = steps.length;
-        for (const report of extractReportBlocks(newText).reports) {
-          await opts.reportBlocks.send(report);
-          reportsSent.push(report);
-        }
-      }
-
-      const tr = opts.translator;
-      if (tr && !folded && (stepNumber - 1) % tr.everyNSteps === 0) {
-        // Notes ACCUMULATE across declined beats: the cursor advances only when an update
-        // is actually sent. (2026-07-05 investigation: advancing on decline gave every
-        // beat a ~3-step window, so the translator's "quick work" rule matched every
-        // window of a 15-step turn — 9/9 declines on exactly the turns the feature is
-        // for. Accumulation lets long-task evidence build until it has a reason to speak.)
-        const interim = stepNarration(steps.slice(translatorCursor));
-        if (interim) {
-          const lastUpdateStep = translatorUpdates[translatorUpdates.length - 1]?.step ?? 0;
-          const recent = translatorUpdates.slice(-3).map((u) => u.text);
-          const update = (
-            await tr.compose(interim, recent, stepNumber, stepNumber - lastUpdateStep)
-          ).trim();
-          if (update) {
-            await tr.send(update);
-            translatorUpdates.push({ text: update, step: stepNumber });
-            translatorCursor = steps.length;
+        let working = messages;
+        let folded = false;
+        if (steering) {
+          const steers = await loadSteersStep(
+            steering.inboxThreadId,
+            [...steering.baseExcludeIds, ...foldedIds],
+            steering.isGroup,
+          );
+          if (steers.ids.length > 0) {
+            foldedIds.push(...steers.ids);
+            // Steers are pre-converted model messages (text AND media — multipart-coalesce v2),
+            // rendered by the same pipeline as the prompt window.
+            working = [...working, ...(steers.messages as typeof messages)];
+            folded = true;
           }
         }
-      }
 
-      // Budget soft landing (subagent-hardening): once, at the soft fraction, tell the child
-      // its money is nearly gone so it takes the report-and-stop exit ON PURPOSE instead of
-      // being cut off mid-thought by `stopWhen` at the hard ceiling.
-      if (budget && !budgetNoticeFolded) {
-        const spent = estimateStepsCostUsd(steps, budget.rates);
-        if (spent >= budget.usd * SUBAGENT_BUDGET_SOFT_FRACTION) {
-          budgetNoticeFolded = true;
-          working = [
-            ...working,
-            {
-              role: 'user',
-              content: [
-                {
-                  type: 'text',
-                  text:
-                    `[RUN BUDGET NOTICE — you have spent ~$${spent.toFixed(0)} of this run's ` +
-                    `$${budget.usd.toFixed(0)} model-usage budget; the run is force-stopped at ` +
-                    `the ceiling. Stop investigating NOW. Write your findings as your report: ` +
-                    `what you established, what remains open, and your best recommendation. ` +
-                    `Do not start new work.]`,
-                },
-              ],
-            },
-          ];
+        // Progress translator (text mode): on cadence steps, relay the narration written since
+        // the last update. Skipped when a steer folded THIS step — fresh user input beats stale
+        // progress, and the model is about to react to it anyway. The cursor advances whenever
+        // the trigger fires (even on empty narration or a declined update), so each pass sees
+        // only genuinely new notes.
+        // Mid-task report blocks (child profile): scan the steps completed since the last
+        // boundary for complete <report> blocks and deliver each immediately.
+        if (opts.reportBlocks) {
+          const { extractReportBlocks } = await import('../src/agent/delivery.js');
+          const newText = stepNarrationText(steps.slice(reportCursor));
+          reportCursor = steps.length;
+          for (const report of extractReportBlocks(newText).reports) {
+            await opts.reportBlocks.send(report);
+            reportsSent.push(report);
+          }
         }
-      }
 
-      // Narration repair + incremental cache breakpoint (subagent-hardening; see
-      // src/agent/stepHistory.ts). Upstream drops each step's TEXT from the conversation
-      // prompt — restore it so the model can see its own conclusions — then move the cache
-      // breakpoint to the new tail so step N+1 reads everything before it at cached price.
-      // The returned array REPLACES the loop's conversation prompt, so both survive to
-      // every later step.
-      const repaired = restoreNarration(working, steps);
-      const moved = moveCacheBreakpoint(repaired.messages, movingBreakpointIdx);
-      movingBreakpointIdx = moved.index;
-      return { messages: moved.messages };
-    },
-  });
+        const tr = opts.translator;
+        if (tr && !folded && (stepNumber - 1) % tr.everyNSteps === 0) {
+          // Notes ACCUMULATE across declined beats: the cursor advances only when an update
+          // is actually sent. (2026-07-05 investigation: advancing on decline gave every
+          // beat a ~3-step window, so the translator's "quick work" rule matched every
+          // window of a 15-step turn — 9/9 declines on exactly the turns the feature is
+          // for. Accumulation lets long-task evidence build until it has a reason to speak.)
+          const interim = stepNarration(steps.slice(translatorCursor));
+          if (interim) {
+            const lastUpdateStep = translatorUpdates[translatorUpdates.length - 1]?.step ?? 0;
+            const recent = translatorUpdates.slice(-3).map((u) => u.text);
+            const cursorAtLaunch = steps.length;
+            pendingTranslator = (async () => {
+              const update = (
+                await tr.compose(interim, recent, stepNumber, stepNumber - lastUpdateStep)
+              ).trim();
+              if (update) {
+                await tr.send(update);
+                translatorUpdates.push({ text: update, step: stepNumber });
+                translatorCursor = cursorAtLaunch;
+              }
+            })();
+          }
+        }
+
+        // Budget soft landing (subagent-hardening): once, at the soft fraction, tell the child
+        // its money is nearly gone so it takes the report-and-stop exit ON PURPOSE instead of
+        // being cut off mid-thought by `stopWhen` at the hard ceiling.
+        if (budget && !budgetNoticeFolded) {
+          const spent = estimateStepsCostUsd(steps, budget.rates);
+          if (spent >= budget.usd * SUBAGENT_BUDGET_SOFT_FRACTION) {
+            budgetNoticeFolded = true;
+            working = [
+              ...working,
+              {
+                role: 'user',
+                content: [
+                  {
+                    type: 'text',
+                    text:
+                      `[RUN BUDGET NOTICE — you have spent ~$${spent.toFixed(0)} of this run's ` +
+                      `$${budget.usd.toFixed(0)} model-usage budget; the run is force-stopped at ` +
+                      `the ceiling. Stop investigating NOW. Write your findings as your report: ` +
+                      `what you established, what remains open, and your best recommendation. ` +
+                      `Do not start new work.]`,
+                  },
+                ],
+              },
+            ];
+          }
+        }
+
+        // Narration repair + incremental cache breakpoint (subagent-hardening; see
+        // src/agent/stepHistory.ts). Upstream drops each step's TEXT from the conversation
+        // prompt — restore it so the model can see its own conclusions — then move the cache
+        // breakpoint to the new tail so step N+1 reads everything before it at cached price.
+        // The returned array REPLACES the loop's conversation prompt, so both survive to
+        // every later step.
+        const repaired = restoreNarration(working, steps);
+        const moved = moveCacheBreakpoint(repaired.messages, movingBreakpointIdx);
+        movingBreakpointIdx = moved.index;
+        return { messages: moved.messages };
+      },
+    });
+  } catch (err) {
+    // The run failed: don't leave a dangling progress update as an unhandled rejection.
+    await inFlightTranslator()?.catch(() => undefined);
+    throw err;
+  }
+  // A progress update launched on the final step must land (and be recorded) before the
+  // caller delivers the final reply.
+  const lastUpdate = inFlightTranslator();
+  if (lastUpdate) await lastUpdate;
 
   return { result, usage, foldedIds, translatorUpdates, reportsSent };
 }

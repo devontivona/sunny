@@ -592,20 +592,8 @@ async function loadPending(threadId: string, isGroup: boolean): Promise<PendingT
     const compaction = await store.latestCompaction(threadId);
     if (compaction) {
       messages = [summaryMessage(compaction.summary, compaction.boundaryCreatedAt), ...messages];
-      // Window-tail breakpoint: the last window message is the stable prefix boundary a
-      // multi-step turn re-reads at cached price (generated content appends after it).
-      const last = messages[messages.length - 1]!;
-      messages[messages.length - 1] = {
-        ...last,
-        providerOptions: {
-          ...last.providerOptions,
-          anthropic: {
-            ...(last.providerOptions?.anthropic as Record<string, unknown> | undefined),
-            cacheControl: { type: 'ephemeral' },
-          },
-        },
-      } as ModelMessage;
     }
+    messages = markHistoryBreakpoints(messages);
   }
   // Derive the mark-answered id set from the SAME window snapshot the prompt was built from
   // (R6). A second `windowUserIds` query is a separate DB read: a message inserted in the gap
@@ -618,8 +606,50 @@ async function loadPending(threadId: string, isGroup: boolean): Promise<PendingT
   return { messages, windowUserIds, hasUnanswered };
 }
 
+/**
+ * Prompt-cache breakpoints over the history window (Anthropic caps a request at 4: system +
+ * these two + the moving in-turn breakpoint in runShell).
+ *
+ * - Window TAIL: the prefix a multi-step turn re-reads at cached price, and the entry the NEXT
+ *   turn reads back.
+ * - PREVIOUS TAIL: the message just before the latest reply's assistant/tool run — where the
+ *   previous turn's tail breakpoint sat. A cache hit needs an earlier entry within ~20 content
+ *   blocks of a breakpoint; a tool-heavy past turn adds more blocks than that, so without this
+ *   marker the history (tens of thousands of tokens) re-wrote every turn. The window start is
+ *   stepped (store `windowStepRows`), so this prefix is byte-identical to last turn's.
+ *
+ * The compaction summary carries no marker of its own: it sits inside both cached prefixes.
+ */
+function markHistoryBreakpoints(messages: ModelMessage[]): ModelMessage[] {
+  const out = [...messages];
+  const mark = (i: number) => {
+    const m = out[i]!;
+    out[i] = {
+      ...m,
+      providerOptions: {
+        ...m.providerOptions,
+        anthropic: {
+          ...(m.providerOptions?.anthropic as Record<string, unknown> | undefined),
+          cacheControl: { type: 'ephemeral' },
+        },
+      },
+    } as ModelMessage;
+  };
+  const tail = out.length - 1;
+  mark(tail);
+  // Walk back over the newest inbound messages, then over the latest reply's assistant/tool
+  // run (a tool-using turn renders as assistant → tool → … → assistant); what precedes that
+  // run was the previous turn's window tail.
+  const isReply = (i: number) => out[i]!.role === 'assistant' || out[i]!.role === 'tool';
+  let i = tail;
+  while (i >= 0 && !isReply(i)) i--;
+  while (i >= 0 && isReply(i)) i--;
+  if (i >= 0 && i !== tail) mark(i);
+  return out;
+}
+
 /** The compaction summary as a directly-built user `ModelMessage`: bracketed
- *  data-not-instructions framing + a cache breakpoint (stable between dreams). */
+ *  data-not-instructions framing (stable between dreams; cached inside the history prefix). */
 function summaryMessage(summary: string, coveredThrough: Date): ModelMessage {
   return {
     role: 'user',
@@ -633,7 +663,6 @@ function summaryMessage(summary: string, coveredThrough: Date): ModelMessage {
           `remain searchable via recall_history.]\n${summary}\n[END COMPACTED HISTORY]`,
       },
     ],
-    providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
   };
 }
 

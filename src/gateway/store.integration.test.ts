@@ -59,6 +59,26 @@ describe('ConversationStore (integration, PGlite)', () => {
       expect(win.map((m) => m.text)).toEqual(['second', 'third']); // last 2, oldest-first
     });
 
+    it('steps the window start so the history prefix is stable across messages', async () => {
+      // cap 8, step 2 (clamped to cap/4): the first row advances two at a time, never one.
+      const stepped = new ConversationStore(tdb.db, 8, 120, 30);
+      const firsts: string[] = [];
+      const sizes: number[] = [];
+      for (let n = 1; n <= 13; n++) {
+        await stepped.appendInbound(
+          makeChannelEvent({ messageId: `m${n}`, text: `m${n}`, timestamp: new Date(n * 1000) }),
+        );
+        const win = await stepped.recentWindow(OWNER_THREAD);
+        firsts.push(win[0]!.text);
+        sizes.push(win.length);
+        expect(win.at(-1)!.text).toBe(`m${n}`); // the newest message is always present
+      }
+      expect(Math.max(...sizes)).toBe(8); // the cap stays a hard ceiling
+      expect(Math.min(...sizes.slice(8))).toBe(7); // past the cap: between cap-step+1 and cap
+      // m1 until the cap is exceeded, then jumps of 2 rows: m3, m3, m5, m5, m7.
+      expect(firsts.slice(7)).toEqual(['m1', 'm3', 'm3', 'm5', 'm5', 'm7']);
+    });
+
     it('scopes the window to one thread', async () => {
       await store.appendInbound(makeChannelEvent({ threadId: 'sendblue:owner:a', messageId: 'a' }));
       await store.appendInbound(makeChannelEvent({ threadId: 'sendblue:owner:b', messageId: 'b' }));
