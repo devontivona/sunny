@@ -18,6 +18,9 @@ export const ConfigSchema = z.object({
   thinking: z.enum(['adaptive', 'off']).default('adaptive'),
   /** Reasoning effort for agentic turns when thinking is on (D-PS3). */
   effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('high'),
+  /** Reasoning effort for conversational (chat) turns when thinking is on. Scheduled and
+   *  delegated work keeps `effort`. Lower = faster first token. */
+  conversationEffort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('low'),
   /**
    * Interim-progress translator cadence (text delivery mode only). On a multi-step turn a
    * cheap model relays short progress updates to the user: the first fires on the FIRST

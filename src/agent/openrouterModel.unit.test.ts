@@ -23,7 +23,18 @@ describe('taggingFetch', () => {
       model: 'x',
       metadata: { user_id: 'u1' },
       trace: { feature: 'agent-turn', app: 'sunny' },
+      provider: { sort: 'latency' },
     });
+  });
+
+  it('routes by latency by default but keeps an explicit provider preference', async () => {
+    const { seen, base } = capture();
+    const f = taggingFetch({ feature: 'x' }, base);
+    await f('https://openrouter.ai/api/v1/messages', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'x', provider: { sort: 'price' } }),
+    });
+    expect(seen.body?.provider).toEqual({ sort: 'price' });
   });
 
   it('sends session_id at the top level, not in trace', async () => {

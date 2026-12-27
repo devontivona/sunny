@@ -29,6 +29,8 @@ import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from '@workflow/serde';
 
 export const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
 export const OPENROUTER_API_KEY_ENV = 'OPENROUTER_API_KEY';
+/** OpenRouter provider routing: pick the lowest-latency provider for each request. */
+export const OPENROUTER_PROVIDER_PREFERENCES = { sort: 'latency' } as const;
 
 /** Spend-attribution tags. snake_case keys, short stable string values. `session_id` is special. */
 export type OpenRouterTags = Record<string, string>;
@@ -74,6 +76,9 @@ export function taggingFetch(tags: OpenRouterTags, base: typeof fetch = fetch): 
           const existing = (body.trace ?? {}) as Record<string, unknown>;
           body.trace = { ...existing, ...trace };
           if (sessionId !== undefined) body.session_id = sessionId;
+          // Route to the fastest provider by OpenRouter's rolling 5-min latency stats
+          // (`sort: latency` turns off price load-balancing; fallbacks still apply).
+          if (body.provider === undefined) body.provider = OPENROUTER_PROVIDER_PREFERENCES;
           init = { ...init, body: JSON.stringify(body) };
         }
       } catch {

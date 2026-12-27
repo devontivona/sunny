@@ -535,7 +535,7 @@ async function setupTurn(threadId: string, isGroup: boolean): Promise<TurnSetup>
   return {
     instructions: assembleTurnInstructions(config, people),
     modelId: config.modelId,
-    providerOptions: anthropicProviderOptions(config),
+    providerOptions: anthropicProviderOptions(config, config.conversationEffort),
     translatorEveryNSteps: config.translatorEveryNSteps,
     ownerName: config.owner.name,
     timezone: config.timezone,

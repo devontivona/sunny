@@ -22,14 +22,17 @@ export function getUtilityModel(
  *   `config.thinking === 'off'` (no native private reasoning channel; the model's
  *   plain-text scratchpad becomes its reasoning space).
  */
-export function anthropicProviderOptions(config: SunnyConfig) {
+export function anthropicProviderOptions(
+  config: SunnyConfig,
+  effort: SunnyConfig['effort'] = config.effort,
+) {
   if (config.thinking === 'off') {
     return { anthropic: { thinking: { type: 'disabled' as const } } };
   }
   return {
     anthropic: {
       thinking: { type: 'adaptive' as const, display: 'omitted' as const },
-      effort: config.effort,
+      effort,
     },
   };
 }
