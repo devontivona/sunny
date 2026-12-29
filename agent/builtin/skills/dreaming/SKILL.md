@@ -14,6 +14,13 @@ The sunny repo root is exported as $SUNNY_REPO in your bash env. Every CLI call 
 
     bash(command: 'cd "$SUNNY_REPO" && npx tsx src/cli/index.ts dream <cmd> ...', timeout_ms: 120000)
 
+Do NOT write files in the repo. $SUNNY_REPO is source code: no scratch scripts, query
+files, or notes there (they end up in git or break the build). If you need a helper
+script, write it under ~/.sunny/scratch/ and run it from there, e.g.
+    bash(command: 'cd ~/.sunny/scratch && npx --prefix "$SUNNY_REPO" tsx ./q.mts', ...)
+(import repo modules by absolute path, e.g. "$SUNNY_REPO/src/db/client.ts").
+Use the CLI for everything it covers; it is the only thing this job needs from the repo.
+
 ## Procedure
 
 1. DIGEST. Run 'dream digest'. It prints every message since the last dream watermark,
