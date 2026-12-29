@@ -16,6 +16,7 @@ import type { Db } from '../db/client.js';
 import {
   messages,
   outboundDeliveries,
+  outboundStatusEvents,
   threadCompactions,
   type OutboundDeliveryRow,
   type ThreadCompactionRow,
@@ -338,6 +339,21 @@ export class ConversationStore {
       .insert(outboundDeliveries)
       .values({ messageHandle: handle, threadId, text: sanitizePgText(text) })
       .onConflictDoNothing();
+  }
+
+  /** Record one Sendblue outbound status callback with Sendblue's own timestamps. */
+  async recordOutboundStatusEvent(
+    handle: string,
+    status: string,
+    sentAt: Date | null,
+    updatedAt: Date | null,
+  ): Promise<void> {
+    await this.db.insert(outboundStatusEvents).values({
+      messageHandle: handle,
+      status,
+      sendblueSentAt: sentAt,
+      sendblueUpdatedAt: updatedAt,
+    });
   }
 
   /** Look up a tracked send by its current handle (tracker dispatch + tests). */
