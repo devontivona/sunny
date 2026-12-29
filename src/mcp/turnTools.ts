@@ -1,9 +1,11 @@
+import { Ajv } from 'ajv';
 import type { SunnyConfig } from '../config/index.js';
 import type { CredentialResolver } from '../credentials/index.js';
 import { logger } from '../logger.js';
 import { connectMcp, type ConnectDeps } from './connect.js';
 import { oauthTokensPresent } from './oauth.js';
 import { listEnabledMcpServers } from './registry.js';
+import { sanitizeToolSchema } from './toolSchema.js';
 
 const log = logger('mcp:turn');
 
@@ -13,7 +15,7 @@ const log = logger('mcp:turn');
  * clients; those cannot cross the WDK workflow boundary). Called from `setupTurn`
  * (a `'use step'`, so the result is journaled and identical on replay): connect each
  * ENABLED server, list its tools, and return PLAIN serializable definitions
- * (name/description/raw JSON Schema). The workflow body builds dynamic tools from these,
+ * (name/description/JSON Schema). The workflow body builds dynamic tools from these,
  * whose `execute` is a journaled per-call step (`mcpCallStep`) that reconnects on the
  * host — connect-per-call, the durable analog of the old connect-per-turn.
  *
@@ -35,7 +37,7 @@ export interface McpToolDef {
   server: string;
   name: string;
   description: string;
-  /** The tool's input schema as the server advertises it (raw JSON Schema). */
+  /** The tool's input schema (JSON Schema), sanitized for the SDK's strict validator. */
   inputSchema: Record<string, unknown>;
 }
 
@@ -49,6 +51,9 @@ export async function discoverMcpToolDefs(
 
   const deps: ConnectDeps = { resolver, runtimeDir: config.runtimeDir };
   const defs: McpToolDef[] = [];
+  // Same construction (and one-instance-for-all-tools sharing) as the SDK's model step, so
+  // a schema that would throw there is caught here and costs one tool, not the turn.
+  const ajv = new Ajv();
 
   for (const server of enabled) {
     // An enabled OAuth server that isn't authorized yet must NOT trigger interactive
@@ -69,11 +74,24 @@ export async function discoverMcpToolDefs(
       try {
         const listed = await client.listTools();
         for (const t of listed.tools) {
+          const inputSchema = sanitizeToolSchema(
+            (t.inputSchema ?? { type: 'object' }) as Record<string, unknown>,
+          );
+          try {
+            ajv.compile(inputSchema);
+          } catch (err) {
+            log.warn('mcp tool has an unusable input schema; omitting it this turn', {
+              server: server.name,
+              tool: t.name,
+              err: String(err),
+            });
+            continue;
+          }
           defs.push({
             server: server.name,
             name: t.name,
             description: t.description ?? '',
-            inputSchema: (t.inputSchema ?? { type: 'object' }) as Record<string, unknown>,
+            inputSchema,
           });
         }
       } finally {
