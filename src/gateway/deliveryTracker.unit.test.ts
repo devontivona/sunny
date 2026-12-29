@@ -29,6 +29,7 @@ function makeDeps(overrides: Partial<Record<string, unknown>> = {}) {
     completeOutboundRetry: vi.fn(async () => {}),
     markOutboundFailed: vi.fn(async () => row({ status: 'failed' }) as OutboundDeliveryRow | null),
     markTurnUndelivered: vi.fn(async () => true),
+    recordOutboundStatusEvent: vi.fn(async () => {}),
     ...overrides,
   };
   const resend = vi.fn(async () => 'h2');
@@ -55,6 +56,42 @@ describe('isOutboundStatusCallback', () => {
     expect(isOutboundStatusCallback({ is_typing: true })).toBe(false);
     expect(isOutboundStatusCallback(null)).toBe(false);
     expect(isOutboundStatusCallback('ERROR')).toBe(false);
+  });
+});
+
+describe('DeliveryTracker status events', () => {
+  it('records every status with Sendblue timestamps, before handling', async () => {
+    const { store, deps } = makeDeps();
+    await new DeliveryTracker(deps).handleStatus({
+      message_handle: 'h1',
+      status: 'DELIVERED',
+      date_sent: '2026-12-29T10:00:00.000Z',
+      date_updated: '2026-12-29T10:00:54.000Z',
+    });
+    expect(store.recordOutboundStatusEvent).toHaveBeenCalledWith(
+      'h1',
+      'DELIVERED',
+      new Date('2026-12-29T10:00:00.000Z'),
+      new Date('2026-12-29T10:00:54.000Z'),
+    );
+  });
+
+  it('records null for missing or malformed timestamps and still handles the status', async () => {
+    const { store, deps } = makeDeps();
+    await new DeliveryTracker(deps).handleStatus({
+      message_handle: 'h1',
+      status: 'DELIVERED',
+      date_updated: 'garbage',
+    });
+    expect(store.recordOutboundStatusEvent).toHaveBeenCalledWith('h1', 'DELIVERED', null, null);
+    expect(store.markOutboundDelivered).toHaveBeenCalledWith('h1', 'DELIVERED');
+  });
+
+  it('a failing event write never blocks status handling', async () => {
+    const { store, deps } = makeDeps();
+    store.recordOutboundStatusEvent.mockRejectedValueOnce(new Error('db down'));
+    await new DeliveryTracker(deps).handleStatus({ message_handle: 'h1', status: 'DELIVERED' });
+    expect(store.markOutboundDelivered).toHaveBeenCalledWith('h1', 'DELIVERED');
   });
 });
 

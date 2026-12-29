@@ -156,7 +156,7 @@ function reportDiff(current: Scorecard): void {
 
 describe('eval scorecard', () => {
   // Skip (don't fail) when there's no API key — keeps it inert + free in CI.
-  it.skipIf(!process.env.ANTHROPIC_API_KEY)('runs the dataset and has no regressions', async () => {
+  it.skipIf(!process.env.OPENROUTER_API_KEY)('runs the dataset and has no regressions', async () => {
     const opts = parseOptions();
     const cases = loadCases(opts.dimension).filter(
       (c) => !opts.caseFilter || opts.caseFilter.test(c.name),

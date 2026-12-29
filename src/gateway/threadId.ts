@@ -19,3 +19,16 @@ export function sendblueDmThreadId(fromNumber: string, contact: string): string 
   const enc = (s: string) => Buffer.from(s, 'utf8').toString('base64url');
   return `sendblue:${enc(fromNumber)}:${enc(contact)}`;
 }
+
+/**
+ * The inbound channel a thread belongs to, for Router spend attribution (`trigger` tag).
+ * Derived from the transport prefix: `sendblue:` → imessage, `slack:` → slack,
+ * `loopback:` → loopback. Pure string work, so it is safe in the workflow sandbox.
+ */
+export function triggerForThread(threadId: string): string {
+  const transport = threadId.split(':')[0];
+  if (transport === 'sendblue') return 'imessage';
+  if (transport === 'slack') return 'slack';
+  if (transport === 'loopback') return 'loopback';
+  return 'unknown';
+}

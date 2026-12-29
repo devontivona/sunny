@@ -27,7 +27,7 @@ const RUNTIME_KEY = Symbol.for('sunny.runtime');
 const g = globalThis as Record<symbol, unknown>;
 
 /** The production model under test by default (design D14 — "practice like we play"). */
-export const DEFAULT_MODEL_ID = 'claude-sonnet-5';
+export const DEFAULT_MODEL_ID = 'deepseek/deepseek-v4.1-flash-1214';
 
 /**
  * Run-level config knobs from env (grid cells): EVAL_THINKING / EVAL_EFFORT /

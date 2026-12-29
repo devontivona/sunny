@@ -115,6 +115,24 @@ export const outboundDeliveries = pgTable(
   (t) => [uniqueIndex('outbound_deliveries_handle_idx').on(t.messageHandle)],
 );
 
+/**
+ * Every Sendblue outbound status callback, verbatim timestamps (delivery-latency measurement).
+ * `sendblueUpdatedAt` is Sendblue's own clock for the transition, so latency between two
+ * statuses of one message is free of our webhook transit. One row per callback.
+ */
+export const outboundStatusEvents = pgTable(
+  'outbound_status_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    messageHandle: text('message_handle').notNull(),
+    status: text('status').notNull(),
+    sendblueSentAt: timestamp('sendblue_sent_at', { withTimezone: true }),
+    sendblueUpdatedAt: timestamp('sendblue_updated_at', { withTimezone: true }),
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('outbound_status_events_handle_idx').on(t.messageHandle)],
+);
+
 export type OutboundDeliveryRow = typeof outboundDeliveries.$inferSelect;
 
 /** Run history for schedules (scheduling D-SC5: retained for inspection). */

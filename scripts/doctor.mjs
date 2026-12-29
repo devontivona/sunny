@@ -20,7 +20,7 @@ function check(name, required, ok, hint) {
 
 // --- required env ------------------------------------------------------------
 const envHint = (v, why) => `set ${v} in .env (${why})`;
-check('env: ANTHROPIC_API_KEY', true, !!process.env.ANTHROPIC_API_KEY, envHint('ANTHROPIC_API_KEY', 'the agent cannot call the model'));
+check('env: OPENROUTER_API_KEY', true, !!process.env.OPENROUTER_API_KEY, envHint('OPENROUTER_API_KEY', 'the agent cannot call the model; key from app.router.com/keys or `python3 add_router.py key-create`'));
 check('env: DATABASE_URL', true, !!process.env.DATABASE_URL, envHint('DATABASE_URL', 'Postgres for messages/schedules'));
 check('env: WORKFLOW_TARGET_WORLD', true, !!process.env.WORKFLOW_TARGET_WORLD, envHint('WORKFLOW_TARGET_WORLD', 'durable workflows need the postgres world, e.g. @workflow/world-postgres'));
 check('env: WORKFLOW_POSTGRES_URL', true, !!(process.env.WORKFLOW_POSTGRES_URL ?? process.env.DATABASE_URL), envHint('WORKFLOW_POSTGRES_URL', 'where WDK durable state lives (DATABASE_URL is used as fallback)'));

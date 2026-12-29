@@ -24,6 +24,7 @@ const PLACEHOLDER = '[REDACTED]';
  * the Service Account token that resolves them.
  */
 export const SECRET_ENV_KEYS = [
+  'OPENROUTER_API_KEY',
   'ANTHROPIC_API_KEY',
   'SENDBLUE_API_KEY',
   'SENDBLUE_API_SECRET',

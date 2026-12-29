@@ -45,15 +45,13 @@ export const DELEGATE_TASK_SPEC = {
           'like a suspicious page or email).',
       ),
     model: z
-      .enum(['sonnet', 'opus', 'haiku'])
+      .enum(['sonnet', 'haiku'])
       .optional()
       .describe(
-        'Which model the child runs on (D-DS9): "sonnet" (the default — bounded, well-specified ' +
-          'work: research, reads, extraction, single-purpose subtasks), "opus" (hard reasoning, ' +
-          'synthesis, or high-stakes/adversarial verification), "haiku" (cheap + fast for simple, ' +
-          'high-volume classification/extraction). Tier deliberately — a strong lead delegating ' +
-          'to cheaper workers is the cost-effective shape; reserve opus for children whose ' +
-          'judgement quality actually matters.',
+        'Which model the child runs on (D-DS9): "sonnet" (the default — research, reads, ' +
+          'extraction, synthesis, single-purpose subtasks), "haiku" (cheap + fast for simple, ' +
+          'high-volume classification/extraction). Opus is not offered: it costs about twice ' +
+          'Sonnet and is used only when the owner names it explicitly.',
       ),
   }),
 } as const;
@@ -62,9 +60,8 @@ export const DELEGATE_TASK_SPEC = {
  *  `haiku` aligns with the recovery model). Keeps the agent-facing tool surface stable even
  *  if the underlying ids change. */
 export const CHILD_MODELS = {
-  sonnet: 'claude-sonnet-5',
-  opus: 'claude-opus-4-8',
-  haiku: 'claude-haiku-4-5',
+  sonnet: 'deepseek/deepseek-v4.1-flash-1214',
+  haiku: 'deepseek/deepseek-v4.1-flash-1214',
 } as const;
 
 export type ChildModelName = keyof typeof CHILD_MODELS;

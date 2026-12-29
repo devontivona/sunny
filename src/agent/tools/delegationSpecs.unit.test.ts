@@ -5,9 +5,9 @@ import { CHILD_MODELS, resolveChildModel } from './delegationSpecs.js';
  *  codebase's concrete model ids, and anything else falls back to the child's default. */
 describe('resolveChildModel', () => {
   it('maps friendly names to model ids', () => {
-    expect(resolveChildModel('sonnet')).toBe('claude-sonnet-5');
-    expect(resolveChildModel('opus')).toBe('claude-opus-4-8');
-    expect(resolveChildModel('haiku')).toBe('claude-haiku-4-5');
+    expect(resolveChildModel('sonnet')).toBe('deepseek/deepseek-v4.1-flash-1214');
+    expect(resolveChildModel('opus')).toBeUndefined(); // Opus is not offered to delegation
+    expect(resolveChildModel('haiku')).toBe('deepseek/deepseek-v4.1-flash-1214');
   });
 
   it('returns undefined (→ default model) for absent or unknown names', () => {
@@ -17,6 +17,7 @@ describe('resolveChildModel', () => {
   });
 
   it('haiku aligns with the recovery-model lineup', () => {
-    expect(CHILD_MODELS.haiku).toBe('claude-haiku-4-5');
+    expect(CHILD_MODELS).not.toHaveProperty('opus');
+    expect(CHILD_MODELS.haiku).toBe('deepseek/deepseek-v4.1-flash-1214');
   });
 });

@@ -40,6 +40,9 @@ export interface OutboundStatusPayload {
   message_handle: string;
   status: string;
   error_message?: string;
+  /** Sendblue's own clock: when the message was created and when this status changed. */
+  date_sent?: string;
+  date_updated?: string;
 }
 
 /** True for the webhook bodies the gateway must intercept (the adapter ignores them). */
@@ -61,6 +64,7 @@ export interface DeliveryTrackerDeps {
     | 'completeOutboundRetry'
     | 'markOutboundFailed'
     | 'markTurnUndelivered'
+    | 'recordOutboundStatusEvent'
   >;
   /** Post `text` to `threadId` again (raw transport send, no persist, no re-tracking);
    *  resolves to the new message_handle, or null when the provider returned none. */
@@ -69,6 +73,13 @@ export interface DeliveryTrackerDeps {
   notifyOwner: (text: string) => Promise<void>;
   /** Injectable delay (tests pass an immediate resolver). */
   wait?: (ms: number) => Promise<void>;
+}
+
+/** Parse a Sendblue ISO timestamp; null when absent or malformed. */
+export function parseSendblueDate(raw: string | undefined): Date | null {
+  if (!raw) return null;
+  const d = new Date(raw);
+  return Number.isNaN(d.getTime()) ? null : d;
 }
 
 export class DeliveryTracker {
@@ -87,6 +98,7 @@ export class DeliveryTracker {
   async handleStatus(payload: OutboundStatusPayload): Promise<void> {
     const { message_handle: handle, status } = payload;
     try {
+      await this.recordEvent(payload);
       if (SUCCESS_STATUSES.has(status)) {
         await this.deps.store.markOutboundDelivered(handle, status);
         return;
@@ -98,6 +110,25 @@ export class DeliveryTracker {
       await this.handleFailure(handle, status, payload.error_message);
     } catch (err) {
       log.error('outbound status handling failed', { handle, status, err: String(err) });
+    }
+  }
+
+  /** Measurement only: keep every status with Sendblue's timestamps. Never throws, so a
+   *  failed write can't stop the status from being handled. */
+  private async recordEvent(payload: OutboundStatusPayload): Promise<void> {
+    try {
+      await this.deps.store.recordOutboundStatusEvent(
+        payload.message_handle,
+        payload.status,
+        parseSendblueDate(payload.date_sent),
+        parseSendblueDate(payload.date_updated),
+      );
+    } catch (err) {
+      log.warn('outbound status event not recorded', {
+        handle: payload.message_handle,
+        status: payload.status,
+        err: String(err),
+      });
     }
   }
 

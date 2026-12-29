@@ -15,7 +15,7 @@ export default defineConfig({
   plugins: [workflow()],
   test: {
     include: ['tests/workflow/**/*.workflow.test.ts'],
-    // Loads ANTHROPIC_API_KEY etc. so module imports that read env don't throw; the turn
+    // Loads OPENROUTER_API_KEY etc. so module imports that read env don't throw; the turn
     // model itself is mocked via the test seam, so no live model is called.
     setupFiles: ['./tests/setup/env.ts'],
     testTimeout: 60_000,

@@ -14,4 +14,9 @@ describe('anthropicProviderOptions', () => {
     expect(opts.anthropic.thinking).toEqual({ type: 'disabled' });
     expect('effort' in opts.anthropic).toBe(false);
   });
+
+  it('lets a caller override the effort tier (conversation turns use conversationEffort)', () => {
+    const opts = anthropicProviderOptions(makeConfig({ effort: 'high', conversationEffort: 'low' }), 'low');
+    expect(opts.anthropic.effort).toBe('low');
+  });
 });

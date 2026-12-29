@@ -9,7 +9,10 @@ import { MESSAGE_SPEC } from '../src/agent/tools/messageSpec.js';
 import { RUNS_TOOL_SPECS, scheduleToolSpecs } from '../src/agent/tools/scheduleSpecs.js';
 import type { McpToolDef } from '../src/mcp/turnTools.js';
 import { DELEGATE_TASK_SPEC, type ChildModelName } from '../src/agent/tools/delegationSpecs.js';
-import { OAUTH_CALLBACK_SPEC, type OauthCallbackInput } from '../src/agent/tools/oauthCallbackSpec.js';
+import {
+  OAUTH_CALLBACK_SPEC,
+  type OauthCallbackInput,
+} from '../src/agent/tools/oauthCallbackSpec.js';
 import { MAX_CONCURRENT_CHILDREN } from '../src/agent/limits.js';
 import {
   GROUP_AUTHORITY,
@@ -19,7 +22,7 @@ import {
   type Authority,
 } from '../src/agent/audience.js';
 import type { ChildToolset } from './subagent.js';
-import { isGroupThreadId } from '../src/gateway/threadId.js';
+import { isGroupThreadId, triggerForThread } from '../src/gateway/threadId.js';
 import {
   assistantUIMessageFromResponse,
   buildTurnRecord,
@@ -117,10 +120,15 @@ export async function runConversation(input: ConversationInput): Promise<void> {
   const subject = setup.subjectName ?? ownerName;
   const { result, usage, foldedIds, translatorUpdates } = await streamAgent({
     // `observe` gives the turn exactly-once generation spans in Langfuse (session = thread).
-    model: buildTurnModel(setup.modelId, setup.testModelResponses, {
-      functionId: 'agent-turn',
-      sessionId: threadId,
-    }),
+    model: buildTurnModel(
+      setup.modelId,
+      setup.testModelResponses,
+      {
+        functionId: 'agent-turn',
+        sessionId: threadId,
+      },
+      { trigger: triggerForThread(threadId) },
+    ),
     instructions: setup.instructions,
     tools: buildTools({
       threadId,
@@ -417,7 +425,8 @@ function buildTools(ctx: {
       ? {
           message: tool({
             ...MESSAGE_SPEC,
-            execute: ({ recipient, text, image }) => relayToPerson(threadId, recipient, text, image),
+            execute: ({ recipient, text, image }) =>
+              relayToPerson(threadId, recipient, text, image),
           }),
           // Public OAuth-redirect hosting (callback-hosting spec): mints live endpoints on
           // Sunny's public domain and its captured params flow back into this thread, so it
@@ -526,7 +535,7 @@ async function setupTurn(threadId: string, isGroup: boolean): Promise<TurnSetup>
   return {
     instructions: assembleTurnInstructions(config, people),
     modelId: config.modelId,
-    providerOptions: anthropicProviderOptions(config),
+    providerOptions: anthropicProviderOptions(config, config.conversationEffort),
     translatorEveryNSteps: config.translatorEveryNSteps,
     ownerName: config.owner.name,
     timezone: config.timezone,
@@ -583,20 +592,8 @@ async function loadPending(threadId: string, isGroup: boolean): Promise<PendingT
     const compaction = await store.latestCompaction(threadId);
     if (compaction) {
       messages = [summaryMessage(compaction.summary, compaction.boundaryCreatedAt), ...messages];
-      // Window-tail breakpoint: the last window message is the stable prefix boundary a
-      // multi-step turn re-reads at cached price (generated content appends after it).
-      const last = messages[messages.length - 1]!;
-      messages[messages.length - 1] = {
-        ...last,
-        providerOptions: {
-          ...last.providerOptions,
-          anthropic: {
-            ...(last.providerOptions?.anthropic as Record<string, unknown> | undefined),
-            cacheControl: { type: 'ephemeral' },
-          },
-        },
-      } as ModelMessage;
     }
+    messages = markHistoryBreakpoints(messages);
   }
   // Derive the mark-answered id set from the SAME window snapshot the prompt was built from
   // (R6). A second `windowUserIds` query is a separate DB read: a message inserted in the gap
@@ -609,8 +606,50 @@ async function loadPending(threadId: string, isGroup: boolean): Promise<PendingT
   return { messages, windowUserIds, hasUnanswered };
 }
 
+/**
+ * Prompt-cache breakpoints over the history window (Anthropic caps a request at 4: system +
+ * these two + the moving in-turn breakpoint in runShell).
+ *
+ * - Window TAIL: the prefix a multi-step turn re-reads at cached price, and the entry the NEXT
+ *   turn reads back.
+ * - PREVIOUS TAIL: the message just before the latest reply's assistant/tool run — where the
+ *   previous turn's tail breakpoint sat. A cache hit needs an earlier entry within ~20 content
+ *   blocks of a breakpoint; a tool-heavy past turn adds more blocks than that, so without this
+ *   marker the history (tens of thousands of tokens) re-wrote every turn. The window start is
+ *   stepped (store `windowStepRows`), so this prefix is byte-identical to last turn's.
+ *
+ * The compaction summary carries no marker of its own: it sits inside both cached prefixes.
+ */
+function markHistoryBreakpoints(messages: ModelMessage[]): ModelMessage[] {
+  const out = [...messages];
+  const mark = (i: number) => {
+    const m = out[i]!;
+    out[i] = {
+      ...m,
+      providerOptions: {
+        ...m.providerOptions,
+        anthropic: {
+          ...(m.providerOptions?.anthropic as Record<string, unknown> | undefined),
+          cacheControl: { type: 'ephemeral' },
+        },
+      },
+    } as ModelMessage;
+  };
+  const tail = out.length - 1;
+  mark(tail);
+  // Walk back over the newest inbound messages, then over the latest reply's assistant/tool
+  // run (a tool-using turn renders as assistant → tool → … → assistant); what precedes that
+  // run was the previous turn's window tail.
+  const isReply = (i: number) => out[i]!.role === 'assistant' || out[i]!.role === 'tool';
+  let i = tail;
+  while (i >= 0 && !isReply(i)) i--;
+  while (i >= 0 && isReply(i)) i--;
+  if (i >= 0 && i !== tail) mark(i);
+  return out;
+}
+
 /** The compaction summary as a directly-built user `ModelMessage`: bracketed
- *  data-not-instructions framing + a cache breakpoint (stable between dreams). */
+ *  data-not-instructions framing (stable between dreams; cached inside the history prefix). */
 function summaryMessage(summary: string, coveredThrough: Date): ModelMessage {
   return {
     role: 'user',
@@ -624,7 +663,6 @@ function summaryMessage(summary: string, coveredThrough: Date): ModelMessage {
           `remain searchable via recall_history.]\n${summary}\n[END COMPACTED HISTORY]`,
       },
     ],
-    providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
   };
 }
 
@@ -709,7 +747,7 @@ async function recoverDelivery(
     const { getUtilityModel } = await import('../src/agent/model.js');
     const { runBackstopPass } = await import('../src/agent/recovery.js');
     return await runBackstopPass({
-      model: getUtilityModel(rt.config),
+      model: getUtilityModel(rt.config, 'turn-backstop', { trigger: triggerForThread(threadId) }),
       ownerName,
       messages,
       notes,
@@ -781,7 +819,9 @@ async function translateStep(
   const { runTranslatorPass } = await import('../src/agent/translator.js');
   try {
     const update = await runTranslatorPass({
-      model: getUtilityModel(rt.config),
+      model: getUtilityModel(rt.config, 'progress-translator', {
+        trigger: triggerForThread(threadId),
+      }),
       subject,
       interim,
       recentUpdates,
@@ -1010,9 +1050,8 @@ async function oauthCallbackStep(threadId: string, args: OauthCallbackInput): Pr
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
-  const { mintCallback, checkCallback, cancelCallback } = await import(
-    '../src/gateway/callbacks.js'
-  );
+  const { mintCallback, checkCallback, cancelCallback } =
+    await import('../src/gateway/callbacks.js');
   const { db } = await getRuntime();
 
   try {

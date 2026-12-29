@@ -16,6 +16,7 @@ import type { Db } from '../db/client.js';
 import {
   messages,
   outboundDeliveries,
+  outboundStatusEvents,
   threadCompactions,
   type OutboundDeliveryRow,
   type ThreadCompactionRow,
@@ -99,6 +100,12 @@ export class ConversationStore {
     /** Post-watermark verbatim-tail row cap for COMPACTED threads (context-lifecycle);
      *  threads with no compaction row keep the legacy `windowSize` behavior. */
     private readonly compactedWindowMaxRows: number = 120,
+    /** Window-start step (prompt-cache stability). The window's FIRST row only advances in
+     *  jumps of this many rows, so the history prefix stays byte-identical across turns and
+     *  re-reads at cached price; the window then holds between `cap - step + 1` and `cap` rows
+     *  (the cap stays a hard ceiling). Clamped to a quarter of the cap. `1` = legacy behavior
+     *  (pure sliding window — every new message shifts the start and misses the cache). */
+    private readonly windowStepRows: number = 1,
   ) {}
 
   /**
@@ -334,6 +341,21 @@ export class ConversationStore {
       .onConflictDoNothing();
   }
 
+  /** Record one Sendblue outbound status callback with Sendblue's own timestamps. */
+  async recordOutboundStatusEvent(
+    handle: string,
+    status: string,
+    sentAt: Date | null,
+    updatedAt: Date | null,
+  ): Promise<void> {
+    await this.db.insert(outboundStatusEvents).values({
+      messageHandle: handle,
+      status,
+      sendblueSentAt: sentAt,
+      sendblueUpdatedAt: updatedAt,
+    });
+  }
+
   /** Look up a tracked send by its current handle (tracker dispatch + tests). */
   async outboundDeliveryByHandle(handle: string): Promise<OutboundDeliveryRow | null> {
     const rows = await this.db
@@ -497,6 +519,18 @@ export class ConversationStore {
         sql`(${messages.createdAt}, ${messages.messageId}) > (SELECT tc.boundary_created_at, tc.boundary_message_id FROM ${threadCompactions} tc WHERE tc.id = ${compaction.id})`,
       );
     }
+    const cap = compaction ? this.compactedWindowMaxRows : this.windowSize;
+    const step = Math.max(1, Math.min(this.windowStepRows, Math.floor(cap / 4)));
+    // Stepped window start: skip a multiple of `step` rows from the oldest end, just enough to
+    // fit under the cap. Between jumps the first row is fixed, so consecutive turns share the
+    // whole history prefix (Anthropic prompt caching matches exact prefixes — a sliding start
+    // invalidated the entire cached history on every message).
+    const [counted] = await this.db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(messages)
+      .where(and(...conds));
+    const total = counted?.total ?? 0;
+    const skip = total > cap ? Math.ceil((total - cap) / step) * step : 0;
     const rows = await this.db
       .select()
       .from(messages)
@@ -505,9 +539,10 @@ export class ConversationStore {
       // fast machine — flaked CI), and ties order arbitrarily. `messageId` is a stable secondary
       // key so the window is deterministic. (For real traffic createdAt rarely ties; on a tie the
       // two are effectively simultaneous, so any stable order is fine.)
-      .orderBy(desc(messages.createdAt), desc(messages.messageId))
-      .limit(compaction ? this.compactedWindowMaxRows : this.windowSize);
-    return rows.reverse().map(toStored);
+      .orderBy(asc(messages.createdAt), asc(messages.messageId))
+      .offset(skip)
+      .limit(cap);
+    return rows.map(toStored);
   }
 
   /** Fetch ONE stored row by its message id — `recall_expand`'s deep-fetch

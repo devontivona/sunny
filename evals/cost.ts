@@ -17,6 +17,19 @@ interface Price {
 // Base input / output / cache-read (hit) USD per MTok, per the Anthropic pricing
 // docs (platform.claude.com/docs/en/about-claude/pricing, fetched 2026-07-02).
 const PRICES: Record<string, Price> = {
+  // 5.5 generation, per docs.router.com/supported-models (fetched 2026-12-13); cache-read
+  // assumed at 0.1x input, matching Anthropic's usual ratio.
+  'anthropic/claude-opus-5.5': { inPerMTok: 4, outPerMTok: 20, cachedInPerMTok: 0.4 },
+  'anthropic/claude-sonnet-5.5': { inPerMTok: 2, outPerMTok: 10, cachedInPerMTok: 0.2 },
+  // OpenRouter list prices, 2026-12-24 (per MTok): $0.012 in, $0.12 out, $0.01 cache read.
+  'deepseek/deepseek-v4.1-flash-1214': {
+    inPerMTok: 0.012,
+    outPerMTok: 0.12,
+    cachedInPerMTok: 0.01,
+  },
+  // 5.6 (OpenRouter list prices, 2026-12-24): same as 5.5.
+  'anthropic/claude-sonnet-5.6': { inPerMTok: 2, outPerMTok: 10, cachedInPerMTok: 0.2 },
+  'anthropic/claude-haiku-5.5': { inPerMTok: 0.1, outPerMTok: 0.5, cachedInPerMTok: 0.01 },
   'claude-opus-4-8': { inPerMTok: 5, outPerMTok: 25, cachedInPerMTok: 0.5 },
   // Sonnet 5 introductory pricing (through 2026-08-31); reverts to 3 / 15 / 0.3 on 2026-09-01.
   'claude-sonnet-5': { inPerMTok: 2, outPerMTok: 10, cachedInPerMTok: 0.2 },

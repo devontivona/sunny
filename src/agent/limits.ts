@@ -37,8 +37,8 @@ export const SUBAGENT_STEP_LIMIT = 400;
 export const SUBAGENT_MAX_RUNTIME_MS = 4 * 60 * 60 * 1000;
 
 /**
- * Dollar rates for the child budget meter, per MILLION tokens (claude-sonnet-5 intro pricing,
- * through 2026-08-31; revisit if DEFAULT_CHILD_MODEL changes). When a step's usage lacks the
+ * Dollar rates for the child budget meter, per MILLION tokens (anthropic/claude-sonnet-5.6 pricing, same as 5.5,
+ * same rates as Sonnet 5 per docs.router.com; revisit if DEFAULT_CHILD_MODEL changes). When a step's usage lacks the
  * input split, the meter prices ALL its input at the cache-write rate — on a hard budget,
  * overcounting beats undercounting.
  */

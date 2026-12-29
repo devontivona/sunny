@@ -1,4 +1,4 @@
-import { anthropic } from '@ai-sdk/anthropic';
+import { openrouterModel, type OpenRouterTags } from './openrouterModel.js';
 import type { LanguageModel } from 'ai';
 import type { SunnyConfig } from '../config/index.js';
 
@@ -7,8 +7,12 @@ import type { SunnyConfig } from '../config/index.js';
  * backstop (a turn that ended without final reply text — step limit, length cap, or an
  * error finish). Defaults to Haiku; overridable via `config.utilityModelId`.
  */
-export function getUtilityModel(config: SunnyConfig): LanguageModel {
-  return anthropic(config.utilityModelId);
+export function getUtilityModel(
+  config: SunnyConfig,
+  feature: string,
+  tags?: OpenRouterTags,
+): LanguageModel {
+  return openrouterModel(config.utilityModelId, { feature, ...tags });
 }
 
 /**
@@ -18,14 +22,17 @@ export function getUtilityModel(config: SunnyConfig): LanguageModel {
  *   `config.thinking === 'off'` (no native private reasoning channel; the model's
  *   plain-text scratchpad becomes its reasoning space).
  */
-export function anthropicProviderOptions(config: SunnyConfig) {
+export function anthropicProviderOptions(
+  config: SunnyConfig,
+  effort: SunnyConfig['effort'] = config.effort,
+) {
   if (config.thinking === 'off') {
     return { anthropic: { thinking: { type: 'disabled' as const } } };
   }
   return {
     anthropic: {
       thinking: { type: 'adaptive' as const, display: 'omitted' as const },
-      effort: config.effort,
+      effort,
     },
   };
 }

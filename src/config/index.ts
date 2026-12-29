@@ -6,18 +6,21 @@ import { readSeedFile } from '../agentDir.js';
 
 /**
  * Non-secret configuration (D-PS5). Lives in `~/.sunny/config.json`, hand-editable.
- * Secrets are env-only (ANTHROPIC_API_KEY, SENDBLUE_*) and never appear here.
+ * Secrets are env-only (OPENROUTER_API_KEY, SENDBLUE_*) and never appear here.
  */
 export const ConfigSchema = z.object({
   /** AI SDK model id (D-PS3). Provider-agnostic; Sonnet 5 is the default. */
-  modelId: z.string().default('claude-sonnet-5'),
+  modelId: z.string().default('deepseek/deepseek-v4.1-flash-1214'),
   /** The cheap utility model: powers the interim-progress translator and the
    *  abnormal-turn-end backstop (src/agent/recovery.ts). Defaults to Haiku. */
-  utilityModelId: z.string().default('claude-haiku-4-5'),
+  utilityModelId: z.string().default('deepseek/deepseek-v4.1-flash-1214'),
   /** Extended thinking for conversational turns: `adaptive` (default) or `off`. */
   thinking: z.enum(['adaptive', 'off']).default('adaptive'),
   /** Reasoning effort for agentic turns when thinking is on (D-PS3). */
   effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('high'),
+  /** Reasoning effort for conversational (chat) turns when thinking is on. Scheduled and
+   *  delegated work keeps `effort`. Lower = faster first token. */
+  conversationEffort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('low'),
   /**
    * Interim-progress translator cadence (text delivery mode only). On a multi-step turn a
    * cheap model relays short progress updates to the user: the first fires on the FIRST
@@ -86,6 +89,10 @@ export const ConfigSchema = z.object({
   /** Post-watermark verbatim-tail row cap for COMPACTED threads (context-lifecycle).
    *  Overflow falls off oldest-first (recall-reachable; folded in by the next dream). */
   compactedWindowMaxRows: z.number().int().positive().default(120),
+  /** Prompt-cache stability: the history window's start advances in jumps of this many rows
+   *  (clamped to a quarter of the active cap) instead of sliding one row per message, so the
+   *  cached history prefix survives across turns. `1` restores the pure sliding window. */
+  windowStepRows: z.number().int().positive().default(30),
   /** Verbatim-tail token target (chars/4 estimate) used by `dream digest` to SUGGEST a
    *  compaction boundary — a ceiling the dream cuts at-or-before, never hard truncation. */
   windowTailTokenTarget: z.number().int().positive().default(100_000),
@@ -142,6 +149,15 @@ export const ConfigSchema = z.object({
       gcDays: z.number().int().positive().default(14),
     })
     .default({ gcDays: 14 }),
+  /** Workflow history retention (workflow-retention): the Workflow DevKit tables
+   *  (`workflow_runs` + its events/steps/stream_chunks) have NO built-in expiry and grow
+   *  unbounded. Terminal runs older than `retentionDays` are pruned at boot and daily;
+   *  active (pending/running) runs are never touched. Set to 0 to disable the sweep. */
+  workflow: z
+    .object({
+      retentionDays: z.number().int().nonnegative().default(30),
+    })
+    .default({ retentionDays: 30 }),
   /** Always-on skills index budget (agent-skills D-SK2) + optional dedicated repo (D-SK8). */
   skills: z
     .object({
