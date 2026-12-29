@@ -49,6 +49,7 @@
     "@opentelemetry/sdk-node": "^0.219.0",
     "@workflow/world-postgres": "^4.2.0",
     "ai": "^7.0.4",
+    "ajv": "^8.20.0",
     "chat": "^4.34.0",
     "chat-adapter-sendblue": "^0.2.0",
     "cron-parser": "^5.5.0",

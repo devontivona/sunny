@@ -1,0 +1,178 @@
+{
+  "search_library": {
+    "type": "object",
+    "properties": {
+      "scope": {
+        "default": "mine",
+        "type": "string",
+        "enum": [
+          "mine",
+          "friends",
+          "everyone"
+        ]
+      },
+      "friend_ids": {
+        "description": "Limit to these friends (see get_profile)",
+        "maxItems": 50,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "query": {
+        "description": "Words in the name, address, category, tags or notes",
+        "type": "string",
+        "maxLength": 200
+      },
+      "city": {
+        "type": "string"
+      },
+      "country": {
+        "type": "string"
+      },
+      "categories": {
+        "description": "e.g. ['Coffee', 'Bar']",
+        "maxItems": 20,
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "tags": {
+        "maxItems": 20,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        }
+      },
+      "ratings": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "wanna_go",
+            "not_great",
+            "like_it",
+            "love_it",
+            "been_unrated"
+          ]
+        }
+      },
+      "prices": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "$",
+            "$$",
+            "$$$",
+            "$$$$"
+          ]
+        }
+      },
+      "min_google_rating": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 5
+      },
+      "open_now": {
+        "type": "boolean"
+      },
+      "list_id": {
+        "description": "Only places the user added to this list",
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "near": {
+        "type": "object",
+        "properties": {
+          "latitude": {
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "longitude": {
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "radius_km": {
+            "default": 2,
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 500
+          }
+        },
+        "required": [
+          "latitude",
+          "longitude"
+        ]
+      },
+      "sort": {
+        "type": "string",
+        "enum": [
+          "recent",
+          "name",
+          "distance",
+          "google_rating"
+        ]
+      },
+      "limit": {
+        "default": 25,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100
+      },
+      "offset": {
+        "default": 0,
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      }
+    },
+    "$schema": "http://json-schema.org/draft-07/schema#"
+  },
+  "log_visit": {
+    "type": "object",
+    "properties": {
+      "place_id": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "visited_at": {
+        "description": "Defaults to now",
+        "type": "string",
+        "format": "date-time",
+        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+      },
+      "note": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 5000
+      },
+      "rating": {
+        "type": "string",
+        "enum": [
+          "not_great",
+          "like_it",
+          "love_it",
+          "been_unrated"
+        ]
+      },
+      "notify_friends": {
+        "default": true,
+        "type": "boolean"
+      }
+    },
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "required": [
+      "place_id"
+    ]
+  }
+}
