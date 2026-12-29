@@ -71,6 +71,8 @@ function placementSection(): string[] {
     `Where files go — three homes under ~/.sunny:`,
     `- ~/.sunny/scratch/ — temporary working files: downloads, intermediate outputs, one-off`,
     `  scripts. Machine-local and garbage-collected after ~2 weeks; assume it can vanish.`,
+    `  Helper scripts and query files go HERE, never in the sunny repo ($SUNNY_REPO) — it is`,
+    `  source code, and stray files there get committed or break builds.`,
     `- ~/.sunny/data/ — durable artifacts you author: sites → data/sites/<slug>/, code projects →`,
     `  data/projects/<name>/, plus any structured working state a skill keeps across runs.`,
     `  Versioned and synced automatically — just write files; never run git there yourself.`,
