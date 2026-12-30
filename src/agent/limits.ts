@@ -7,6 +7,12 @@
  *
  * Pure constant (no imports) so it is safe to import from workflow/sandbox code.
  */
+/** `speechMode: 'direct'`: quiet tool steps before the model is reminded to tell the person what it
+ *  is doing. The first reminder comes early (nothing heard yet), later ones only on a long grind.
+ *  Prompt wording alone produced no acknowledgments on long jobs (replay, 2026-12-30). */
+export const QUIET_STEPS_BEFORE_FIRST_WORD = 3;
+export const QUIET_STEPS_BETWEEN_UPDATES = 12;
+
 export const AGENT_STEP_LIMIT = 1000;
 
 /** Bounded fan-out + depth (D-DS8): defaults guarded against the "depth 5 × branching 3 = 243

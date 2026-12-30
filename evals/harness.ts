@@ -46,6 +46,8 @@ export function envRunConfig(env: NodeJS.ProcessEnv = process.env): Partial<Sunn
   // The translator-history mini-axis and the translator cadence.
   if (env.EVAL_TRANSLATOR_HISTORY)
     rc.translatorHistory = env.EVAL_TRANSLATOR_HISTORY as SunnyConfig['translatorHistory'];
+  // A/B the delivery design: `direct` (send all text) vs `narrated` (hidden notes + translator).
+  if (env.EVAL_SPEECH_MODE) rc.speechMode = env.EVAL_SPEECH_MODE as SunnyConfig['speechMode'];
   if (env.EVAL_TRANSLATOR_N) rc.translatorEveryNSteps = Number(env.EVAL_TRANSLATOR_N);
   return rc;
 }
@@ -265,6 +267,7 @@ async function buildTrajectory(
     metadata?: {
       delivered?: Trajectory['delivered'];
       recovered?: boolean;
+      speech?: string;
       usage?: { in?: number | null; out?: number | null; cached?: number | null };
     };
   };
@@ -274,7 +277,9 @@ async function buildTrajectory(
     .filter((p) => p.type.startsWith('tool-'))
     .map((p) => ({ name: p.type.slice('tool-'.length), input: p.input }));
 
-  const interimText = extractInterimText(uiParts);
+  // Under `direct` there is no hidden text: everything written was sent, so nothing is scratch.
+  const interimText =
+    payload.metadata?.speech === 'direct' ? '' : extractInterimText(uiParts);
   const scratch = interimText;
   const parsedFinal = finalizeSpeech(extractFinalText(uiParts), 'speaker');
   const finalText = parsedFinal.final;

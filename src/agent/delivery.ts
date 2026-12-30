@@ -331,6 +331,18 @@ export function extractTranslatorUpdates(
     .filter((d): d is { text: string; step: number } => typeof d?.text === 'string');
 }
 
+/** Turn metadata marking a row written under `speechMode: 'direct'`: every text part in it was
+ *  sent to the person (bar a closing silence sentinel), so readers need no interim/final split. */
+export function isDirectSpeech(metadata: unknown): boolean {
+  return (metadata as { speech?: string } | undefined)?.speech === 'direct';
+}
+
+/** Text the model wrote mid-turn that never reached the person (the send failed). Kept as a
+ *  `data-*` part for inspection, so history never replays it as something that was said. */
+export function unsentPart(text: string): UIMessage['parts'][number] {
+  return { type: 'data-unsent', data: { text } } as UIMessage['parts'][number];
+}
+
 /** LEGACY-ROW helper: the delivered bubbles of a pre-text-migration turn (each
  *  `send_message` call's text input). Read paths only — no live turn produces these. */
 export function extractSends(parts: UIMessage['parts']): string[] {
@@ -422,6 +434,7 @@ export function buildTurnRecord(
     recovered: boolean;
     steps: number;
     createdAt?: string;
+    speech?: 'direct';
   },
 ): UIMessage {
   return {
@@ -435,6 +448,7 @@ export function buildTurnRecord(
       delivered: meta.delivered,
       recovered: meta.recovered,
       steps: meta.steps,
+      ...(meta.speech ? { speech: meta.speech } : {}),
     },
   };
 }

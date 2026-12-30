@@ -11,6 +11,7 @@ import {
   setTurnModel,
   setupTestRuntime,
   teardownTestRuntime,
+  type MockResponseDescriptor,
   type TestRuntimeCtx,
 } from './harness.js';
 import { makeChannelEvent } from '../factories.js';
@@ -576,7 +577,7 @@ describe('runConversation (workflow integration — real Local World)', () => {
 
   it('text mode: empty final with interim narration takes the recovery backstop (recovered=true)', async () => {
     ctx = await setupTestRuntime(
-      {},
+      { speechMode: 'narrated' },
       {
         recoverOverride: (scratch: string) => `composed from notes: ${scratch.slice(0, 20)}`,
         translateOverride: () => '', // keep the cadence step from reaching a live model
@@ -619,7 +620,7 @@ describe('runConversation (workflow integration — real Local World)', () => {
   it('text mode: translator relays narration on the first non-terminal step, persists data-translator', async () => {
     const composed: string[] = [];
     ctx = await setupTestRuntime(
-      { translatorEveryNSteps: 3 },
+      { speechMode: 'narrated', translatorEveryNSteps: 3 },
       {
         translateOverride: (interim: string) => {
           composed.push(interim);
@@ -668,7 +669,7 @@ describe('runConversation (workflow integration — real Local World)', () => {
 
   it('text mode: a declined update (translator silence) relays nothing and persists no part', async () => {
     ctx = await setupTestRuntime(
-      {},
+      { speechMode: 'narrated' },
       {
         translateOverride: () => '',
       },
@@ -701,7 +702,7 @@ describe('runConversation (workflow integration — real Local World)', () => {
     // the last SENT update, plus the step counters the prompt needs.
     const beats: Array<{ interim: string; step?: number; since?: number }> = [];
     ctx = await setupTestRuntime(
-      { translatorEveryNSteps: 2 },
+      { speechMode: 'narrated', translatorEveryNSteps: 2 },
       {
         translateOverride: (interim: string, _r: string[], step?: number, since?: number) => {
           beats.push({ interim, step, since });
@@ -736,7 +737,7 @@ describe('runConversation (workflow integration — real Local World)', () => {
   it('text mode: translator cadence — fires at steps 1 and 1+N, not in between', async () => {
     const firedAt: string[] = [];
     ctx = await setupTestRuntime(
-      { translatorEveryNSteps: 2 },
+      { speechMode: 'narrated', translatorEveryNSteps: 2 },
       {
         translateOverride: (interim: string) => {
           firedAt.push(interim);
@@ -790,7 +791,7 @@ describe('runConversation (workflow integration — real Local World)', () => {
   it('translator: updates that finish mid-step never corrupt the replay', async () => {
     let n = 0;
     ctx = await setupTestRuntime(
-      { translatorEveryNSteps: 1 },
+      { speechMode: 'narrated', translatorEveryNSteps: 1 },
       { translateOverride: () => `u${++n}` },
     );
     // Vary how long each send takes so its completion lands at different points of the main loop.
@@ -882,7 +883,7 @@ describe('runConversation (workflow integration — real Local World)', () => {
     // nothing), the turn delivered nothing: the inbound must stay unanswered for a re-run, never
     // be silently stamped answered-with-no-reply.
     ctx = await setupTestRuntime(
-      {},
+      { speechMode: 'narrated' },
       {
         recoverOverride: () => {
           throw new Error('backstop model unavailable');
@@ -944,5 +945,147 @@ describe('runConversation (workflow integration — real Local World)', () => {
     expect(img?.attachment).toEqual({ pathOrUrl: '/home/tivona/work/chart.png', required: true });
     expect(img?.text).toBe('this week');
     expect(ctx.gateway.texts()).toContain('chart sent — red line is spend');
+  });
+
+  describe("speechMode: 'direct' (all text is sent)", () => {
+    const bash = (command: string, text?: string, parallel?: number): MockResponseDescriptor => ({
+      type: 'tool-call',
+      toolName: 'bash',
+      input: JSON.stringify({ command }),
+      text,
+      parallel,
+    });
+    /** Record sends and tool runs in one list, so their order can be asserted. */
+    async function setup(
+      opts: { beforeSend?: (n: number) => Promise<void>; extras?: Record<string, unknown> } = {},
+    ) {
+      const events: string[] = [];
+      ctx = await setupTestRuntime(
+        {},
+        {
+          hostToolOverride: (_tool: string, args: unknown) => {
+            events.push(`ran ${(args as { command: string }).command}`);
+            return 'exit: 0';
+          },
+          ...opts.extras,
+        },
+      );
+      let sends = 0;
+      const send = ctx.gateway.send.bind(ctx.gateway);
+      vi.spyOn(ctx.gateway, 'send').mockImplementation(async (...args) => {
+        await opts.beforeSend?.(sends++);
+        const result = await send(...args);
+        events.push(`sent ${args[1].text}`);
+        return result;
+      });
+      return events;
+    }
+    async function turn(responses: MockResponseDescriptor[], over: { senderId?: string } = {}) {
+      const event = makeChannelEvent({
+        text: 'log this please',
+        ...(over.senderId ? { senderId: over.senderId, isOwner: false } : {}),
+      });
+      await ctx.store.appendInbound(event);
+      setTurnModel(responses);
+      const run = await start(runConversation, [{ threadId: event.threadId }]);
+      await run.returnValue;
+      expect(await run.status).toBe('completed');
+      const window = await ctx.store.recentWindow(event.threadId);
+      return {
+        threadId: event.threadId,
+        payload: window.find((m) => m.role === 'assistant')?.payload as UIMessage,
+      };
+    }
+    const texts = (m: UIMessage) =>
+      m.parts.flatMap((p) => (p.type === 'text' ? [(p as { text: string }).text] : []));
+
+    it('sends the acknowledgment BEFORE the tool runs, then the outcome', async () => {
+      const events = await setup();
+      const { payload } = await turn([
+        bash('research', 'Looking into it.'),
+        { type: 'text', text: 'Here is what I found.' },
+      ]);
+      expect(events).toEqual([
+        'sent Looking into it.',
+        'ran research',
+        'sent Here is what I found.',
+      ]);
+      expect(texts(payload)).toEqual(['Looking into it.', 'Here is what I found.']);
+      expect(payload.metadata).toMatchObject({ delivered: 'text', speech: 'direct' });
+      expect(payload.parts.some((p) => p.type === 'data-translator')).toBe(false);
+    });
+
+    it('work done, then silence: asks once for the outcome and sends it', async () => {
+      await setup();
+      const { payload } = await turn([
+        bash('save'),
+        { type: 'text', text: '<no-reply/>' },
+        { type: 'text', text: 'Saved for you.' },
+      ]);
+      expect(ctx.gateway.texts()).toEqual(['Saved for you.']);
+      expect(JSON.stringify(capturedPrompts().at(-1))).toContain('has received NOTHING this turn');
+      // The rejected silence and the notice are not part of the record.
+      expect(texts(payload)).toEqual(['Saved for you.']);
+      expect(JSON.stringify(payload)).not.toContain('DELIVERY NOTICE');
+    });
+
+    it('work done, then an empty ending: same check, then the backstop', async () => {
+      await setup({ extras: { recoverOverride: () => 'Here is where I got to.' } });
+      // The mock picks its response by assistant-message count and an empty reply adds none, so
+      // the second ask comes back empty too: exactly the case the backstop exists for.
+      await turn([bash('save', 'On it.'), { type: 'text', text: '' }]);
+      expect(capturedPrompts()).toHaveLength(3);
+      expect(JSON.stringify(capturedPrompts().at(-1))).toContain('- On it.');
+      expect(ctx.gateway.texts()).toEqual(['On it.', 'Here is where I got to.']);
+    });
+
+    it('silence is still allowed: once confirmed, and at once with no tools or no person', async () => {
+      await setup();
+      await turn([bash('save'), { type: 'text', text: '<no-reply/>' }]);
+      expect(ctx.gateway.sendCount).toBe(0);
+      expect(capturedPrompts()).toHaveLength(3); // asked exactly once more
+      await teardownTestRuntime(ctx);
+
+      await setup();
+      await turn([{ type: 'text', text: '<no-reply/>' }]);
+      expect(capturedPrompts()).toHaveLength(1);
+      await teardownTestRuntime(ctx);
+
+      // A scheduled run's report, not a person: a turn may absorb it.
+      await setup();
+      await turn([bash('check'), { type: 'text', text: '<no-reply/>' }], { senderId: 'heartbeat' });
+      expect(ctx.gateway.sendCount).toBe(0);
+      expect(capturedPrompts()).toHaveLength(2);
+    });
+
+    it('a long quiet stretch prompts one word to the person; quick jobs never see it', async () => {
+      await setup();
+      await turn([
+        ...Array.from({ length: 5 }, (_, i) => bash(`s${i}`)),
+        { type: 'text', text: 'Done.' },
+      ]);
+      const seen = capturedPrompts().map((p) => JSON.stringify(p).split('QUIET NOTICE').length - 1);
+      expect(seen).toEqual([0, 0, 0, 1, 1, 1]); // added at the fourth step, once
+    });
+
+    it('a failed mid-turn send is recorded as unsent and does not stop the work', async () => {
+      const events = await setup({
+        beforeSend: async (n) => {
+          if (n === 0) throw new Error('carrier down');
+        },
+      });
+      const { payload } = await turn([bash('work', 'On it.'), { type: 'text', text: 'Done.' }]);
+      expect(events).toContain('ran work');
+      expect(texts(payload)).toEqual(['Done.']);
+      expect(payload.parts).toContainEqual({ type: 'data-unsent', data: { text: 'On it.' } });
+    });
+
+    // The CORRUPTED_EVENT_LOG class (2026-12-30): sends of varying speed against parallel tools.
+    it('slow sends and parallel tools never corrupt the replay or send twice', async () => {
+      await setup({ beforeSend: (n) => new Promise((r) => setTimeout(r, (n * 37) % 260)) });
+      const said = Array.from({ length: 10 }, (_, i) => `t${i}`);
+      await turn([...said.map((t) => bash(`echo ${t}`, t, 3)), { type: 'text', text: 'done' }]);
+      expect(ctx.gateway.texts()).toEqual([...said, 'done']);
+    });
   });
 });

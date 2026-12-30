@@ -77,7 +77,7 @@ function Bubble({ m }: { m: ConversationMessage }) {
         )}
       </div>
       {showParts ? (
-        <MessageParts parts={m.parts ?? []} />
+        <MessageParts parts={m.parts ?? []} allTextSent={m.allTextSent} />
       ) : m.delivered.length > 0 ? (
         <div className="text-fg">
           {m.delivered.map((text, i) => (
