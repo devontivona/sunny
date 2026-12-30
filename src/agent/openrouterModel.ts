@@ -35,10 +35,10 @@ export const OPENROUTER_PROVIDER_PREFERENCES = { sort: 'latency' } as const;
 /**
  * Output cap for calls that don't set their own. Without one, `@ai-sdk/anthropic` sends
  * `max_tokens: 4096` for every model id it doesn't recognize (all of ours, e.g. DeepSeek and
- * Opus 5.5), and thinking counts against it, so long answers were silently cut off. 32k is
- * within what every provider serving our models accepts, so it doesn't narrow routing.
+ * Opus 5.5), and thinking counts against it, so long answers were silently cut off. 64k is
+ * accepted by 72 of the 73 OpenRouter endpoints serving our DeepSeek model (2026-12-30).
  */
-export const DEFAULT_MAX_OUTPUT_TOKENS = 32_000;
+export const DEFAULT_MAX_OUTPUT_TOKENS = 64_000;
 
 /** Spend-attribution tags. snake_case keys, short stable string values. `session_id` is special. */
 export type OpenRouterTags = Record<string, string>;
