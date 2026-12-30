@@ -88,6 +88,9 @@ export interface StreamAgentOpts {
   steering?: SteeringConfig;
   /** Present for the text-mode conversational turn; omit everywhere else. */
   translator?: TranslatorConfig;
+  /** Stream chunks to the run's live pane (default). `streamReporter`'s resume turns it off,
+   *  because the first pass already closed the run's stream. */
+  live?: boolean;
   /**
    * Mid-task `<report>…</report>` block delivery (subagent text-unification): present for
    * the delegated-child profile only. Each step's freshly generated text is scanned for
@@ -186,7 +189,7 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
   try {
     result = await agent.stream({
       messages: opts.messages,
-      writable: getWritable<ModelCallStreamPart>(),
+      ...(opts.live === false ? {} : { writable: getWritable<ModelCallStreamPart>() }),
       stopWhen: ({ steps }) =>
         steps.length >= stepLimit ||
         (budget != null && estimateStepsCostUsd(steps, budget.rates) >= budget.usd),
@@ -306,6 +309,100 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
   if (lastUpdate) await lastUpdate;
 
   return { result, usage, foldedIds, translatorUpdates, reportsSent };
+}
+
+/** Steps the one resume may take: enough to save a file and write the report, not to start over. */
+const RESUME_STEP_LIMIT = 30;
+
+/**
+ * Run a REPORTER (delegated child, scheduled job) to a finished report. If the model hits its
+ * output limit, resume ONCE with everything gathered so far still in context and tell it to write
+ * the report. On 2026-12-30 a child had collected all its data, spent its whole allowance on
+ * private reasoning, and the work was thrown away. `cutOff` is set when the run still ended
+ * without finishing; `text` is then whatever partial text the last step left.
+ */
+export async function streamReporter(opts: StreamAgentOpts): Promise<{
+  text: string;
+  cutOff: string | undefined;
+  /** Text written between tool calls across the whole run: the fallback when `text` is empty. */
+  notes: string;
+  foldedIds: string[];
+  reportsSent: string[];
+}> {
+  const first = await streamAgent(opts);
+  const runs = [first];
+  if (first.result.steps.at(-1)?.finishReason === 'length') {
+    const partial = lastStepText(first.result.steps);
+    runs.push(
+      await streamAgent({
+        ...opts,
+        live: false,
+        messages: [
+          // The returned history leads with the system prompt; `instructions` re-adds it.
+          ...first.result.messages.filter((m) => m.role !== 'system'),
+          ...(partial ? [{ role: 'assistant' as const, content: partial }] : []),
+          {
+            role: 'user' as const,
+            content:
+              `[OUTPUT LIMIT NOTICE: your last response was cut off because it hit the output ` +
+              `limit, and none of it was delivered. Everything you gathered is above. Do not ` +
+              `redo that work or re-analyze it at length: save any file the task asks for, then ` +
+              `write your complete final report now.]`,
+          },
+        ],
+        limits: { ...opts.limits, stepLimit: RESUME_STEP_LIMIT },
+        ...(opts.steering
+          ? {
+              steering: {
+                ...opts.steering,
+                baseExcludeIds: [...opts.steering.baseExcludeIds, ...first.foldedIds],
+              },
+            }
+          : {}),
+      }),
+    );
+  }
+  const { result } = runs[runs.length - 1]!;
+  const cutOff = cutOffReason(result.steps.at(-1)?.finishReason);
+  return {
+    text: cutOff ? lastStepText(result.steps) : finalAssistantText(result.messages),
+    cutOff,
+    notes: runs
+      .map((r) => stepNarrationText(r.result.steps))
+      .filter(Boolean)
+      .join('\n')
+      .trim(),
+    foldedIds: runs.flatMap((r) => r.foldedIds),
+    reportsSent: runs.flatMap((r) => r.reportsSent),
+  };
+}
+
+/** Why a run ended before finishing its report, or undefined for a normal end. A last step that
+ *  still wanted tools means the step/budget limit stopped the loop. */
+function cutOffReason(finishReason: string | undefined): string | undefined {
+  switch (finishReason) {
+    case 'length':
+      return 'it ran out of output length';
+    case 'tool-calls':
+      return 'it hit its step or budget limit mid-task';
+    case 'error':
+    case 'content-filter':
+      return `its last model call ended abnormally (${finishReason})`;
+    default:
+      return undefined;
+  }
+}
+
+/** Label what survives an unfinished run, so Sunny neither treats it as a result nor tells the
+ *  user the work is still going. */
+export function incompleteReport(reason: string, text: string): string {
+  return (
+    `[INCOMPLETE: this run has ended without finishing its report because ${reason}. Nothing is ` +
+    `still working on it: start it again if it is still wanted, or say it did not finish. ` +
+    (text
+      ? `What follows is partial text or working notes, not a finished result.]\n\n${text}`
+      : `It left no notes.]`)
+  );
 }
 
 /** The plain narration TEXT of a run of steps (no tool-call log lines) — the report-block
@@ -511,7 +608,7 @@ export async function markAnsweredStep(threadId: string, messageIds: string[]): 
 
 /** Final assistant text from a run's messages — the terminal report/deliver payload (D-DS14
  *  `recoverOnMiss: rawtext`). Shared by job/scheduled/child finalize. */
-export function finalAssistantText(messages: ModelMessage[]): string {
+function finalAssistantText(messages: ModelMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (!m || m.role !== 'assistant') continue;
@@ -528,7 +625,7 @@ export function finalAssistantText(messages: ModelMessage[]): string {
 /** The text of a run's LAST step. A step cut off mid-generation (`length`, `error`) is never
  *  added to `result.messages`, so its partial text is only here; `finalAssistantText` would
  *  return an earlier step's narration instead. */
-export function lastStepText(
+function lastStepText(
   steps: ReadonlyArray<{ content: ReadonlyArray<{ type: string; text?: string }> }>,
 ): string {
   return stepNarrationText(steps.slice(-1)).trim();

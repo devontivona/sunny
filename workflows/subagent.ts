@@ -10,11 +10,10 @@ import type { McpToolDef } from '../src/mcp/turnTools.js';
 import { finalizeSpeech } from '../src/agent/voice.js';
 import {
   deliver,
-  finalAssistantText,
   grantTools,
-  lastStepText,
+  incompleteReport,
   markAnsweredStep,
-  streamAgent,
+  streamReporter,
 } from './runShell.js';
 
 /**
@@ -82,7 +81,7 @@ export async function runSubagent(input: SubagentInput): Promise<void> {
     mailbox: { by: 'thread', threadId: input.parentThreadId },
   } as const;
   const identity: RunIdentity = { name: input.label ?? 'subagent', kind: 'subagent' };
-  const { result, foldedIds, reportsSent } = await streamAgent({
+  const { text, cutOff, notes, foldedIds, reportsSent } = await streamReporter({
     // `observe` gives the child exactly-once generation spans in Langfuse, sessioned under the
     // PARENT thread so the whole delegation tree groups with the conversation that spawned it.
     model: buildTurnModel(
@@ -136,15 +135,11 @@ export async function runSubagent(input: SubagentInput): Promise<void> {
   // An empty final WITHOUT the sentinel falls back to the raw interim narration (a
   // parent-agent reads messy notes better than a placeholder; no model pass). That fallback, and
   // any report from a run that was CUT OFF, is labeled incomplete so the parent never mistakes
-  // it for a finished result. If the parent `cancel_run`'d this child mid-flight (link no longer `running`),
-  // SUPPRESS all terminal delivery — "it will stop reporting" must be true, not a lie. Then
+  // it for a finished result. If the parent `cancel_run`'d this child mid-flight (link no longer
+  // `running`), SUPPRESS all terminal delivery — "it will stop reporting" must be true, not a lie. Then
   // close the link (D-DS7; `completeLink` no-ops on a cancelled link).
   const stillRunning = await linkRunningStep(input.childThreadId);
-  const cutOff = cutOffReason(result.steps.at(-1)?.finishReason);
-  const speech = finalizeSpeech(
-    cutOff ? lastStepText(result.steps) : finalAssistantText(result.messages),
-    'reporter',
-  );
+  const speech = finalizeSpeech(text, 'reporter');
   let delivered: 'text' | 'silence' | 'fallback_text' = 'silence';
   if (stillRunning) {
     for (const report of speech.reports) {
@@ -158,7 +153,6 @@ export async function runSubagent(input: SubagentInput): Promise<void> {
       !speech.sentinel &&
       (cutOff || (speech.reports.length === 0 && reportsSent.length === 0))
     ) {
-      const notes = interimNarration(result);
       await deliver(
         parentAudience,
         incompleteReport(cutOff ?? 'it ended without writing a report', notes),
@@ -170,45 +164,6 @@ export async function runSubagent(input: SubagentInput): Promise<void> {
   // Mark any folded steers answered + close the link (recording the delivery telemetry).
   await markAnsweredStep(input.childThreadId, foldedIds);
   await closeLinkStep(input.childThreadId, delivered);
-}
-
-/** Why the run was cut off before finishing its report, or undefined for a normal end. A last
- *  step that still wanted tools means the step/budget limit stopped the loop. */
-function cutOffReason(finishReason: string | undefined): string | undefined {
-  switch (finishReason) {
-    case 'length':
-      return 'it hit the output length limit while writing';
-    case 'tool-calls':
-      return 'it hit its step or budget limit mid-task';
-    case 'error':
-    case 'content-filter':
-      return `its last model call ended abnormally (${finishReason})`;
-    default:
-      return undefined;
-  }
-}
-
-/** Label whatever text survives an incomplete run, so the parent reads it as leftovers. */
-function incompleteReport(reason: string, text: string): string {
-  return (
-    `[INCOMPLETE: this subagent did not finish its report because ${reason}. ` +
-    (text
-      ? `What follows is partial text or working notes, not a finished result.]\n\n${text}`
-      : `It left no notes.]`)
-  );
-}
-
-/** The child's interim narration (text written between tool calls, all steps but any final
- *  reply) — the empty-final fallback report (D-DS14 recoverOnMiss: rawtext posture). */
-function interimNarration(result: { steps: Array<{ content: unknown }> }): string {
-  const texts: string[] = [];
-  for (const s of result.steps) {
-    if (!Array.isArray(s.content)) continue;
-    for (const p of s.content as Array<{ type: string; text?: string }>) {
-      if (p.type === 'text' && p.text?.trim()) texts.push(p.text.trim());
-    }
-  }
-  return texts.join('\n').trim();
 }
 
 /** Whether this child's link is still `running` — false once the parent `cancel_run`'d it, so the
