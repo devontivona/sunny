@@ -12,6 +12,7 @@ import {
   deliver,
   finalAssistantText,
   grantTools,
+  lastStepText,
   markAnsweredStep,
   streamAgent,
 } from './runShell.js';
@@ -133,29 +134,68 @@ export async function runSubagent(input: SubagentInput): Promise<void> {
   // then the remaining text as the report. A final containing <no-report/> delivers nothing
   // (sentinel presence means silence — working notes around the token are never delivered).
   // An empty final WITHOUT the sentinel falls back to the raw interim narration (a
-  // parent-agent reads messy notes better than a placeholder; no model pass), then the fixed
-  // notice. If the parent `cancel_run`'d this child mid-flight (link no longer `running`),
+  // parent-agent reads messy notes better than a placeholder; no model pass). That fallback, and
+  // any report from a run that was CUT OFF, is labeled incomplete so the parent never mistakes
+  // it for a finished result. If the parent `cancel_run`'d this child mid-flight (link no longer `running`),
   // SUPPRESS all terminal delivery — "it will stop reporting" must be true, not a lie. Then
   // close the link (D-DS7; `completeLink` no-ops on a cancelled link).
   const stillRunning = await linkRunningStep(input.childThreadId);
-  const speech = finalizeSpeech(finalAssistantText(result.messages), 'reporter');
+  const cutOff = cutOffReason(result.steps.at(-1)?.finishReason);
+  const speech = finalizeSpeech(
+    cutOff ? lastStepText(result.steps) : finalAssistantText(result.messages),
+    'reporter',
+  );
   let delivered: 'text' | 'silence' | 'fallback_text' = 'silence';
   if (stillRunning) {
     for (const report of speech.reports) {
       await deliver(parentAudience, report, identity);
     }
     if (speech.final) {
-      await deliver(parentAudience, speech.final, identity);
+      const report = cutOff ? incompleteReport(cutOff, speech.final) : speech.final;
+      await deliver(parentAudience, report, identity);
       delivered = 'text';
-    } else if (!speech.sentinel && speech.reports.length === 0 && reportsSent.length === 0) {
-      const fallback = interimNarration(result) || '(the subagent produced no result)';
-      await deliver(parentAudience, fallback, identity);
+    } else if (
+      !speech.sentinel &&
+      (cutOff || (speech.reports.length === 0 && reportsSent.length === 0))
+    ) {
+      const notes = interimNarration(result);
+      await deliver(
+        parentAudience,
+        incompleteReport(cutOff ?? 'it ended without writing a report', notes),
+        identity,
+      );
       delivered = 'fallback_text';
     }
   }
   // Mark any folded steers answered + close the link (recording the delivery telemetry).
   await markAnsweredStep(input.childThreadId, foldedIds);
   await closeLinkStep(input.childThreadId, delivered);
+}
+
+/** Why the run was cut off before finishing its report, or undefined for a normal end. A last
+ *  step that still wanted tools means the step/budget limit stopped the loop. */
+function cutOffReason(finishReason: string | undefined): string | undefined {
+  switch (finishReason) {
+    case 'length':
+      return 'it hit the output length limit while writing';
+    case 'tool-calls':
+      return 'it hit its step or budget limit mid-task';
+    case 'error':
+    case 'content-filter':
+      return `its last model call ended abnormally (${finishReason})`;
+    default:
+      return undefined;
+  }
+}
+
+/** Label whatever text survives an incomplete run, so the parent reads it as leftovers. */
+function incompleteReport(reason: string, text: string): string {
+  return (
+    `[INCOMPLETE: this subagent did not finish its report because ${reason}. ` +
+    (text
+      ? `What follows is partial text or working notes, not a finished result.]\n\n${text}`
+      : `It left no notes.]`)
+  );
 }
 
 /** The child's interim narration (text written between tool calls, all steps but any final

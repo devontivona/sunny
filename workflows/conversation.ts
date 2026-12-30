@@ -115,8 +115,8 @@ export async function runConversation(input: ConversationInput): Promise<void> {
   // from plus steers already folded — so only genuinely new arrivals come back. The telemetry-off
   // + writable + step-limit wiring lives in `streamAgent` (shared by every profile). `foldedIds`
   // (the steers this turn absorbed) and `usage` come back so we can mark + record exactly them.
-  // In text mode a translator relays interim progress on the cadence steps (Phase 3): compose
-  // (`translateStep`) and send are SEPARATE memoized steps, so a replay never re-relays.
+  // In text mode a translator relays interim progress on the cadence steps (Phase 3), as ONE
+  // memoized step per update (`relayProgressStep`), so a replay never re-relays.
   const subject = setup.subjectName ?? ownerName;
   const { result, usage, foldedIds, translatorUpdates } = await streamAgent({
     // `observe` gives the turn exactly-once generation spans in Langfuse (session = thread).
@@ -148,15 +148,8 @@ export async function runConversation(input: ConversationInput): Promise<void> {
     },
     translator: {
       everyNSteps: setup.translatorEveryNSteps,
-      compose: (interim, recentUpdates, stepNumber, stepsSinceUpdate) =>
-        translateStep(threadId, subject, interim, recentUpdates, stepNumber, stepsSinceUpdate),
-      // Two journaled steps per relayed update: the real delivery, then a best-effort
-      // live-pane publish (translator sends never ride the model stream, so without
-      // this the dashboard's live view can't show them).
-      send: async (text) => {
-        await deliver(chatAudience(threadId), text);
-        await publishTranslatorLiveStep(threadId, text);
-      },
+      relay: (interim, recentUpdates, stepNumber, stepsSinceUpdate) =>
+        relayProgressStep(threadId, subject, interim, recentUpdates, stepNumber, stepsSinceUpdate),
     },
   });
 
@@ -766,11 +759,10 @@ async function recoverDelivery(
 }
 
 /** Best-effort live-pane publish of a relayed translator update (a `data-translator`
- *  chunk onto the thread's running turn). Journaled, so a replay never re-publishes;
- *  display-only — failures never affect the turn. */
-async function publishTranslatorLiveStep(threadId: string, text: string): Promise<void> {
-  'use step';
-
+ *  chunk onto the thread's running turn; translator sends never ride the model stream, so
+ *  without this the dashboard's live view can't show them). Runs inside `relayProgressStep`.
+ *  Display-only — failures never affect the turn. */
+async function publishTranslatorLive(threadId: string, text: string): Promise<void> {
   try {
     const { getLiveBus } = await import('../src/observability/live.js');
     getLiveBus().publishThreadChunk(threadId, {
@@ -783,14 +775,18 @@ async function publishTranslatorLiveStep(threadId: string, text: string): Promis
 }
 
 /**
- * Compose one interim progress update (text-delivery Phase 3) as a step: the cheap
- * utility model summarizes the turn's narration since the last update, or declines
- * ('' — silence is the translator's default). Journaled, so a replay reuses the composed
- * text; the SEND is a separate memoized step (never re-relays). Best-effort by design: a
- * translator failure must never fail the turn, so errors collapse to silence.
- * `translateOverride` on the runtime is the test seam.
+ * Relay one interim progress update as ONE journaled step: compose, send, publish to the live
+ * pane. Returns the sent text, or '' if nothing was sent.
+ *
+ * Deliberately not three steps. This runs concurrently with the model/tool loop, so a step
+ * created when the previous one finishes lands at a nondeterministic point in the event log. On
+ * replay the order flipped, the run died with CORRUPTED_EVENT_LOG, and the router restarted the
+ * turn and re-texted its progress (2026-12-30). One step, created at a fixed point, can't reorder.
+ *
+ * An update is disposable, so a failed send is logged and dropped: retrying the step would
+ * compose and possibly text it twice.
  */
-async function translateStep(
+async function relayProgressStep(
   threadId: string,
   subject: string,
   interim: string,
@@ -800,6 +796,42 @@ async function translateStep(
 ): Promise<string> {
   'use step';
 
+  const { getRuntime } = await import('../src/runtime.js');
+  const { logger } = await import('../src/logger.js');
+  const update = (
+    await composeProgress(threadId, subject, interim, recentUpdates, stepNumber, stepsSinceUpdate)
+  ).trim();
+  if (!update) return '';
+  try {
+    const { gateway } = await getRuntime();
+    await gateway.send(threadId, { text: update }, { persist: false });
+  } catch (err) {
+    logger('translator').warn('progress update send failed (dropping it)', {
+      threadId,
+      stepNumber,
+      err: String(err),
+    });
+    return '';
+  }
+  await publishTranslatorLive(threadId, update);
+  return update;
+}
+
+/**
+ * Compose one interim progress update (text-delivery Phase 3): the cheap utility model
+ * summarizes the turn's narration since the last update, or declines ('' — silence is the
+ * translator's default). Runs inside `relayProgressStep`. Best-effort by design: a translator
+ * failure must never fail the turn, so errors collapse to silence. `translateOverride` on the
+ * runtime is the test seam.
+ */
+async function composeProgress(
+  threadId: string,
+  subject: string,
+  interim: string,
+  recentUpdates: string[],
+  stepNumber: number,
+  stepsSinceUpdate: number,
+): Promise<string> {
   const { getRuntime } = await import('../src/runtime.js');
   const { logger } = await import('../src/logger.js');
   const rt = (await getRuntime()) as Awaited<

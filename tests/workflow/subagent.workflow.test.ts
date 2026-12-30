@@ -160,4 +160,42 @@ describe('runSubagent (workflow integration — real Local World)', () => {
     expect(reports).toHaveLength(1);
     expect(reports[0]?.text).toContain('port is 8080');
   });
+
+  // 2026-12-30: a child hit the output cap while writing its report. Its opening line ("I'll start
+  // by reading the email skill…") reached the parent as if it were the finished report, and the
+  // relay turn went off redoing unrelated work.
+  it.each([
+    { name: 'no report text', final: '', expected: "I'll start by reading the skill" },
+    { name: 'half a report', final: 'Top senders: 1. Acme', expected: 'Top senders: 1. Acme' },
+  ])('marks a run cut off by the output cap as incomplete ($name)', async ({ final, expected }) => {
+    ctx = await setupTestRuntime();
+    await createLink(ctx.db.db, {
+      parentThreadId: PARENT,
+      childThreadId: 'subagent:test-5',
+      task: 'audit',
+      depth: 1,
+      orchestrator: false,
+    });
+    setTurnModel([
+      {
+        type: 'tool-call',
+        toolName: 'file_read',
+        input: JSON.stringify({ path: '/tmp/x' }),
+        text: "I'll start by reading the skill",
+      },
+      { type: 'text', text: final, finishReason: 'length' },
+    ]);
+
+    const run = await start(runSubagent, [
+      { childThreadId: 'subagent:test-5', parentThreadId: PARENT, task: 'audit', label: 'auditor' },
+    ]);
+    await run.returnValue;
+
+    const reports = (await ctx.store.recentWindow(PARENT)).filter(
+      (m) => m.role === 'user' && m.senderName === 'auditor',
+    );
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.text).toContain('INCOMPLETE');
+    expect(reports[0]?.text).toContain(expected);
+  });
 });

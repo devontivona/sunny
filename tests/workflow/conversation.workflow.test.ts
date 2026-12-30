@@ -784,6 +784,44 @@ describe('runConversation (workflow integration — real Local World)', () => {
     expect(seq).toEqual(['T:n0', 'U:u1', 'T:n1', 'T:n2', 'U:u2', 'T:n3', 'T:done — final answer']);
   });
 
+  // Production 2026-12-30 (and three earlier turns): compose → send → publish were three chained
+  // steps racing the model/tool loop. When their order flipped on replay, the run died with
+  // CORRUPTED_EVENT_LOG and the router restarted the whole turn, re-texting its progress.
+  it('translator: updates that finish mid-step never corrupt the replay', async () => {
+    let n = 0;
+    ctx = await setupTestRuntime(
+      { translatorEveryNSteps: 1 },
+      { translateOverride: () => `u${++n}` },
+    );
+    // Vary how long each send takes so its completion lands at different points of the main loop.
+    const send = ctx.gateway.send.bind(ctx.gateway);
+    let sends = 0;
+    vi.spyOn(ctx.gateway, 'send').mockImplementation(async (...args) => {
+      await new Promise((r) => setTimeout(r, (sends++ * 37) % 260));
+      return send(...args);
+    });
+    const event = makeChannelEvent({ text: 'long task' });
+    await ctx.store.appendInbound(event);
+    const toolSteps = 14;
+    setTurnModel([
+      ...Array.from({ length: toolSteps }, (_, i) => ({
+        type: 'tool-call' as const,
+        toolName: 'bash',
+        input: `{"command":"echo ${i}"}`,
+        text: `n${i}`,
+      })),
+      { type: 'text', text: 'done' },
+    ]);
+
+    const run = await start(runConversation, [{ threadId: event.threadId }]);
+    await run.returnValue;
+    expect(await run.status).toBe('completed');
+    expect(ctx.gateway.texts()).toEqual([
+      ...Array.from({ length: toolSteps }, (_, i) => `u${i + 1}`),
+      'done',
+    ]);
+  });
+
   it('text mode: delivers the reply EXACTLY ONCE when a post-send step fails and the workflow replays', async () => {
     ctx = await setupTestRuntime();
     const event = makeChannelEvent({ text: 'crash test' });

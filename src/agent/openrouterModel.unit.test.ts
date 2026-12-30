@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { OpenRouterLanguageModel, openrouterMetadata, taggingFetch } from './openrouterModel.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_MAX_OUTPUT_TOKENS,
+  OpenRouterLanguageModel,
+  openrouterMetadata,
+  taggingFetch,
+} from './openrouterModel.js';
 
 const capture = () => {
   const seen: { url?: string; body?: Record<string, unknown> } = {};
@@ -102,5 +107,45 @@ describe('OpenRouterLanguageModel serialization', () => {
       modelId: 'anthropic/claude-sonnet-5.5',
       tags: { feature: 'agent-turn' },
     });
+  });
+});
+
+describe('OpenRouterLanguageModel output cap', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  /** Run one call through the REAL Anthropic provider and return the `max_tokens` it sent. */
+  async function sentMaxTokens(
+    modelId: string,
+    method: 'doGenerate' | 'doStream',
+    maxOutputTokens?: number,
+  ): Promise<unknown> {
+    let body: Record<string, unknown> | undefined;
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-key');
+    // The tagging fetch captures the global at construction, so stub before building the model.
+    vi.stubGlobal('fetch', async (_url: unknown, init?: RequestInit) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response('{}', { status: 400 });
+    });
+    const model = new OpenRouterLanguageModel(modelId, { feature: 'agent-turn' });
+    const prompt = [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'hi' }] }];
+    await Promise.resolve(model[method]({ prompt, maxOutputTokens })).catch(() => undefined);
+    return body?.max_tokens;
+  }
+
+  // The provider caps any model id it doesn't recognize at 4096 output tokens, thinking included.
+  it.each(['deepseek/deepseek-v4.1-flash-1214', 'anthropic/claude-opus-5.5'])(
+    'does not inherit the provider 4096 default for %s',
+    async (modelId) => {
+      expect(DEFAULT_MAX_OUTPUT_TOKENS).toBeGreaterThan(4096);
+      expect(await sentMaxTokens(modelId, 'doStream')).toBe(DEFAULT_MAX_OUTPUT_TOKENS);
+      expect(await sentMaxTokens(modelId, 'doGenerate')).toBe(DEFAULT_MAX_OUTPUT_TOKENS);
+    },
+  );
+
+  it('keeps an explicit maxOutputTokens', async () => {
+    expect(await sentMaxTokens('deepseek/deepseek-v4.1-flash-1214', 'doStream', 500)).toBe(500);
   });
 });
