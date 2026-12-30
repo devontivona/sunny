@@ -4,7 +4,7 @@ import { MESSAGE_SPEC } from '../src/agent/tools/messageSpec.js';
 import { type Audience, type RunIdentity, subjectName } from '../src/agent/audience.js';
 import { finalizeSpeech } from '../src/agent/voice.js';
 import type { McpToolDef } from '../src/mcp/turnTools.js';
-import { deliver, finalAssistantText, grantTools, streamAgent } from './runShell.js';
+import { deliver, grantTools, incompleteReport, streamReporter } from './runShell.js';
 
 /**
  * Durable job for a fired schedule — the scheduled-job PROFILE of the shared run shell
@@ -81,7 +81,7 @@ export async function runScheduledJob(input: ScheduledJobInput): Promise<void> {
       ? input.audience.mailbox.threadId
       : undefined;
 
-  const { result } = await streamAgent({
+  const { text, cutOff, notes } = await streamReporter({
     // `observe` gives the fired run exactly-once generation spans in Langfuse. Session = the
     // audience's thread when it has one; otherwise group the schedule's firings together.
     model: buildTurnModel(
@@ -136,10 +136,11 @@ export async function runScheduledJob(input: ScheduledJobInput): Promise<void> {
   // step-boundary scan) are folded into the terminal report rather than delivered separately —
   // each agent delivery wakes the relay loop, so N separate sends could drive N relay turns
   // (code-review 2026-07-15).
-  const text = finalAssistantText(result.messages);
-  await recordRun(input.runId, text);
+  // A run that never finished is recorded and reported as incomplete, not passed off as done.
+  await recordRun(input.runId, cutOff ? incompleteReport(cutOff, text || notes) : text);
   const speech = finalizeSpeech(text, 'reporter');
-  const terminal = [...speech.reports, speech.final].filter(Boolean).join('\n\n');
+  const spoken = [...speech.reports, speech.final].filter(Boolean).join('\n\n');
+  const terminal = cutOff && !speech.sentinel ? incompleteReport(cutOff, spoken || notes) : spoken;
   await deliver(input.audience, terminal, identity);
 }
 

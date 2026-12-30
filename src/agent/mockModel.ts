@@ -18,7 +18,8 @@ import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from '@workflow/serde';
  */
 
 export type MockResponseDescriptor =
-  | { type: 'text'; text: string }
+  /** `finishReason` defaults to a clean `stop`; `length` scripts an output-cap cutoff. */
+  | { type: 'text'; text: string; finishReason?: 'stop' | 'length' }
   /** One step: an optional narration `text` emitted BEFORE the tool call (the text-delivery
    *  mode's interim notes — the translator's source material), then the call. */
   | { type: 'tool-call'; toolName: string; input: string; text?: string };
@@ -59,7 +60,11 @@ function buildInner(responses: MockResponseDescriptor[]): MockLanguageModelV4 {
               { type: 'text-start', id: '1' },
               { type: 'text-delta', id: '1', delta: r.text },
               { type: 'text-end', id: '1' },
-              { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
+              {
+                type: 'finish',
+                finishReason: { unified: r.finishReason ?? 'stop', raw: r.finishReason ?? 'stop' },
+                usage,
+              },
             ]
           : [
               { type: 'stream-start', warnings: [] },

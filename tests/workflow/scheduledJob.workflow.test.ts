@@ -72,6 +72,40 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
     expect(row?.output).toBe('tidied 3 facts');
   });
 
+  it.each([
+    {
+      name: 'resumes after an output cutoff and records the finished report',
+      after: [{ type: 'text' as const, text: 'tidied 3 facts' }],
+      check: (out: string) => expect(out).toBe('tidied 3 facts'),
+    },
+    {
+      name: 'records INCOMPLETE when the resume is cut off too',
+      after: [],
+      check: (out: string) => {
+        expect(out).toContain('INCOMPLETE');
+        expect(out).toContain('tidied 1');
+      },
+    },
+  ])('$name', async ({ after, check }) => {
+    ctx = await setupTestRuntime();
+    const { runId } = await seedScheduleRun('nobody');
+    setTurnModel([{ type: 'text', text: 'tidied 1', finishReason: 'length' }, ...after]);
+
+    const run = await start(runScheduledJob, [
+      {
+        scheduleId: 's',
+        runId,
+        prompt: 'consolidate memory',
+        ownerName: 'Devon',
+        audience: { kind: 'nobody' },
+      },
+    ]);
+    await run.returnValue;
+    expect(await run.status).toBe('completed');
+    const [row] = await ctx.db.db.select().from(scheduleRuns).where(eq(scheduleRuns.id, runId));
+    check(row?.output ?? '');
+  });
+
   it('one speaker (D-VL1): a delivering run REPORTS to its thread — attributed inbound + wake, no gateway send', async () => {
     ctx = await setupTestRuntime();
     const { runId } = await seedScheduleRun();

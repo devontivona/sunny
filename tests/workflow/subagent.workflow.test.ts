@@ -5,6 +5,7 @@ import { runSubagent } from '../../workflows/subagent.js';
 import { createLink, getLinkByChildThread } from '../../src/agent/delegation.js';
 import { subagentLinks } from '../../src/db/schema.js';
 import {
+  capturedPrompts,
   setTurnModel,
   setupTestRuntime,
   teardownTestRuntime,
@@ -159,5 +160,85 @@ describe('runSubagent (workflow integration — real Local World)', () => {
     // The raw notes reach the parent (an agent reads messy notes better than a placeholder).
     expect(reports).toHaveLength(1);
     expect(reports[0]?.text).toContain('port is 8080');
+  });
+
+  // 2026-12-30: a child hit the output cap while writing its report. Its opening line ("I'll start
+  // by reading the email skill…") reached the parent as if it were the finished report, and the
+  // relay turn went off redoing unrelated work.
+  it.each([
+    { name: 'no report text', final: '', expected: "I'll start by reading the skill" },
+    { name: 'half a report', final: 'Top senders: 1. Acme', expected: 'Top senders: 1. Acme' },
+  ])('marks a run cut off by the output cap as incomplete ($name)', async ({ final, expected }) => {
+    ctx = await setupTestRuntime();
+    await createLink(ctx.db.db, {
+      parentThreadId: PARENT,
+      childThreadId: 'subagent:test-5',
+      task: 'audit',
+      depth: 1,
+      orchestrator: false,
+    });
+    setTurnModel([
+      {
+        type: 'tool-call',
+        toolName: 'file_read',
+        input: JSON.stringify({ path: '/tmp/x' }),
+        text: "I'll start by reading the skill",
+      },
+      { type: 'text', text: final, finishReason: 'length' },
+    ]);
+
+    const run = await start(runSubagent, [
+      { childThreadId: 'subagent:test-5', parentThreadId: PARENT, task: 'audit', label: 'auditor' },
+    ]);
+    await run.returnValue;
+
+    const reports = (await ctx.store.recentWindow(PARENT)).filter(
+      (m) => m.role === 'user' && m.senderName === 'auditor',
+    );
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.text).toContain('INCOMPLETE');
+    // The parent once told the user a dead child was "still chugging": say outright that it ended.
+    expect(reports[0]?.text).toContain('has ended');
+    expect(reports[0]?.text).toContain(expected);
+  });
+
+  // The 2026-12-30 audit had gathered all its data, then spent its whole output allowance on
+  // thinking. That work must turn into a report, not be thrown away.
+  it('resumes once after an output cutoff and delivers the finished report', async () => {
+    ctx = await setupTestRuntime();
+    await createLink(ctx.db.db, {
+      parentThreadId: PARENT,
+      childThreadId: 'subagent:test-6',
+      task: 'audit',
+      depth: 1,
+      orchestrator: false,
+    });
+    setTurnModel([
+      {
+        type: 'tool-call',
+        toolName: 'file_read',
+        input: JSON.stringify({ path: '/tmp/x' }),
+        text: 'gathered 7000 envelopes',
+      },
+      { type: 'text', text: 'Top senders: 1. Ac', finishReason: 'length' },
+      { type: 'text', text: 'Top senders: 1. Acme 2. Globex' },
+    ]);
+
+    const run = await start(runSubagent, [
+      { childThreadId: 'subagent:test-6', parentThreadId: PARENT, task: 'audit', label: 'auditor' },
+    ]);
+    await run.returnValue;
+
+    const reports = (await ctx.store.recentWindow(PARENT)).filter(
+      (m) => m.role === 'user' && m.senderName === 'auditor',
+    );
+    expect(reports.map((r) => r.text)).toEqual([
+      'auditor (subagent): Top senders: 1. Acme 2. Globex',
+    ]);
+    // The resumed call still had the original brief and the work done so far.
+    const resumed = JSON.stringify(capturedPrompts().at(-1));
+    expect(resumed).toContain('audit');
+    expect(resumed).toContain('gathered 7000 envelopes');
+    expect(resumed).toContain('OUTPUT LIMIT NOTICE');
   });
 });

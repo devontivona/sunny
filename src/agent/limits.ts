@@ -25,9 +25,9 @@ export const MAX_DELEGATION_DEPTH = 2;
 export const SUBAGENT_BUDGET_USD = 50;
 export const SUBAGENT_BUDGET_SOFT_FRACTION = 0.9;
 
-/** Child step backstop — secondary to the dollar budget (~$50 ≈ 400 steps at the measured
- *  child profile with caching working). The conversation keeps AGENT_STEP_LIMIT. */
-export const SUBAGENT_STEP_LIMIT = 400;
+/** Child step backstop — secondary to the dollar budget. Raised from 400 (2026-12-30): on
+ *  DeepSeek 400 steps cost a few dollars, so the backstop would cut real work off first. */
+export const SUBAGENT_STEP_LIMIT = AGENT_STEP_LIMIT;
 
 /**
  * Child wall-clock cap (supervisor-enforced): catches a run that is NOT burning budget but
@@ -37,14 +37,16 @@ export const SUBAGENT_STEP_LIMIT = 400;
 export const SUBAGENT_MAX_RUNTIME_MS = 4 * 60 * 60 * 1000;
 
 /**
- * Dollar rates for the child budget meter, per MILLION tokens (anthropic/claude-sonnet-5.6 pricing, same as 5.5,
- * same rates as Sonnet 5 per docs.router.com; revisit if DEFAULT_CHILD_MODEL changes). When a step's usage lacks the
- * input split, the meter prices ALL its input at the cache-write rate — on a hard budget,
- * overcounting beats undercounting.
+ * Dollar rates for the child budget meter, per MILLION tokens: `deepseek/deepseek-v4.1-flash-1214`
+ * at the MOST EXPENSIVE OpenRouter provider (2026-12-30). We route by latency, so any provider can
+ * serve a call; the median one costs about a ninth of this. Pricing at the top keeps
+ * SUBAGENT_BUDGET_USD a true ceiling. Revisit if DEFAULT_CHILD_MODEL or CHILD_MODELS change. When a
+ * step's usage lacks the input split, the meter prices ALL its input at the cache-write rate: on a
+ * hard budget, overcounting beats undercounting.
  */
 export const SUBAGENT_TOKEN_RATES_USD_PER_MTOK = {
-  input: 2,
-  cacheRead: 0.2,
-  cacheWrite: 2.5,
-  output: 10,
+  input: 0.9,
+  cacheRead: 0.09,
+  cacheWrite: 0.9,
+  output: 3.65,
 } as const;

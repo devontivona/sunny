@@ -32,6 +32,14 @@ export const OPENROUTER_API_KEY_ENV = 'OPENROUTER_API_KEY';
 /** OpenRouter provider routing: pick the lowest-latency provider for each request. */
 export const OPENROUTER_PROVIDER_PREFERENCES = { sort: 'latency' } as const;
 
+/**
+ * Output cap for calls that don't set their own. Without one, `@ai-sdk/anthropic` sends
+ * `max_tokens: 4096` for every model id it doesn't recognize (all of ours, e.g. DeepSeek and
+ * Opus 5.5), and thinking counts against it, so long answers were silently cut off. 64k is
+ * accepted by 72 of the 73 OpenRouter endpoints serving our DeepSeek model (2026-12-30).
+ */
+export const DEFAULT_MAX_OUTPUT_TOKENS = 64_000;
+
 /** Spend-attribution tags. snake_case keys, short stable string values. `session_id` is special. */
 export type OpenRouterTags = Record<string, string>;
 
@@ -103,6 +111,10 @@ export function createOpenRouterAnthropicModel(
   })(modelId) as LanguageModelV4;
 }
 
+function withOutputCap(options: LanguageModelV4CallOptions): LanguageModelV4CallOptions {
+  return { ...options, maxOutputTokens: options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS };
+}
+
 // Same as @ai-sdk/anthropic's provider: remote images/PDFs are passed by URL.
 const SUPPORTED_URLS: Record<string, RegExp[]> = {
   'image/*': [/^https?:\/\/.*$/],
@@ -131,11 +143,11 @@ export class OpenRouterLanguageModel implements LanguageModelV4 {
   }
 
   doGenerate(options: LanguageModelV4CallOptions): ReturnType<LanguageModelV4['doGenerate']> {
-    return this.inner.doGenerate(options);
+    return this.inner.doGenerate(withOutputCap(options));
   }
 
   async doStream(options: LanguageModelV4CallOptions): Promise<LanguageModelV4StreamResult> {
-    return await this.inner.doStream(options);
+    return await this.inner.doStream(withOutputCap(options));
   }
 
   static [WORKFLOW_SERIALIZE](model: OpenRouterLanguageModel): {

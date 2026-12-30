@@ -55,26 +55,26 @@ export interface SteeringConfig {
 /**
  * Interim-progress translator wiring (text-delivery migration, Phase 3). Only the
  * conversational turn in text delivery mode passes this; jobs/children omit it (zero
- * change). The closures are `'use step'` calls supplied by the entrypoint (compose =
- * `translateStep`, send = the memoized delivery step), so on replay the journaled
- * results are reused and an update is never re-composed or re-sent.
+ * change). `relay` is ONE `'use step'` call supplied by the entrypoint, so on replay the
+ * journaled result is reused and an update is never re-composed or re-sent.
  */
 export interface TranslatorConfig {
   /** Cadence N (config.translatorEveryNSteps, via the journaled TurnSetup): fires at
    *  `stepNumber >= 1 && (stepNumber - 1) % N === 0` — the FIRST non-terminal step
    *  (the user gets an immediate "on it…" beat), then every N steps (1, 1+N, …). */
   everyNSteps: number;
-  /** Compose one short update from the working notes + the last few relayed updates.
-   *  `stepsSinceUpdate` = steps since the last SENT update (or since the turn began).
-   *  Returns '' for silence (the translator's default). */
-  compose: (
+  /** Compose one short update from the working notes + the last few relayed updates, and send
+   *  it. `stepsSinceUpdate` = steps since the last SENT update (or since the turn began).
+   *  Returns the sent text, or '' for silence (the translator's default).
+   *  MUST be a single journaled step: it runs concurrently with the model/tool loop, and a
+   *  second step chained after it would be created at a nondeterministic point, which kills the
+   *  run on replay (CORRUPTED_EVENT_LOG, 2026-12-30). */
+  relay: (
     interim: string,
     recentUpdates: string[],
     stepNumber: number,
     stepsSinceUpdate: number,
   ) => Promise<string>;
-  /** Deliver a composed update (the memoized send step). */
-  send: (text: string) => Promise<unknown>;
 }
 
 export interface StreamAgentOpts {
@@ -88,6 +88,9 @@ export interface StreamAgentOpts {
   steering?: SteeringConfig;
   /** Present for the text-mode conversational turn; omit everywhere else. */
   translator?: TranslatorConfig;
+  /** Stream chunks to the run's live pane (default). `streamReporter`'s resume turns it off,
+   *  because the first pass already closed the run's stream. */
+  live?: boolean;
   /**
    * Mid-task `<report>…</report>` block delivery (subagent text-unification): present for
    * the delegated-child profile only. Each step's freshly generated text is scanned for
@@ -154,12 +157,12 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
   // `steps[].content` (see @ai-sdk/workflow dist, conversationPrompt assembly).
   const translatorUpdates: { text: string; step: number }[] = [];
   let translatorCursor = 0;
-  // The in-flight progress update (compose → send), launched on a cadence step WITHOUT blocking
+  // The in-flight progress update (one `relay` step), launched on a cadence step WITHOUT blocking
   // that step's model call: it runs concurrently with the next `doStreamStep` (it used to add
   // ~1.5s of serialized Haiku latency per update). At most one is in flight: every
   // `prepareStep` settles it first, and the run settles it before returning, so translator
   // state only changes at deterministic points and an update always lands before the final
-  // reply. Detached step chains replay in event-log order (WDK common-patterns).
+  // reply. Only a SINGLE step may be detached like this: see `TranslatorConfig.relay`.
   let pendingTranslator: Promise<void> | null = null;
   // Read through a function: TS can't see the closure assignment and would narrow to `null`.
   const inFlightTranslator = (): Promise<void> | null => pendingTranslator;
@@ -186,7 +189,7 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
   try {
     result = await agent.stream({
       messages: opts.messages,
-      writable: getWritable<ModelCallStreamPart>(),
+      ...(opts.live === false ? {} : { writable: getWritable<ModelCallStreamPart>() }),
       stopWhen: ({ steps }) =>
         steps.length >= stepLimit ||
         (budget != null && estimateStepsCostUsd(steps, budget.rates) >= budget.usd),
@@ -246,10 +249,9 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
             const cursorAtLaunch = steps.length;
             pendingTranslator = (async () => {
               const update = (
-                await tr.compose(interim, recent, stepNumber, stepNumber - lastUpdateStep)
+                await tr.relay(interim, recent, stepNumber, stepNumber - lastUpdateStep)
               ).trim();
               if (update) {
-                await tr.send(update);
                 translatorUpdates.push({ text: update, step: stepNumber });
                 translatorCursor = cursorAtLaunch;
               }
@@ -307,6 +309,100 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
   if (lastUpdate) await lastUpdate;
 
   return { result, usage, foldedIds, translatorUpdates, reportsSent };
+}
+
+/** Steps the one resume may take: enough to save a file and write the report, not to start over. */
+const RESUME_STEP_LIMIT = 30;
+
+/**
+ * Run a REPORTER (delegated child, scheduled job) to a finished report. If the model hits its
+ * output limit, resume ONCE with everything gathered so far still in context and tell it to write
+ * the report. On 2026-12-30 a child had collected all its data, spent its whole allowance on
+ * private reasoning, and the work was thrown away. `cutOff` is set when the run still ended
+ * without finishing; `text` is then whatever partial text the last step left.
+ */
+export async function streamReporter(opts: StreamAgentOpts): Promise<{
+  text: string;
+  cutOff: string | undefined;
+  /** Text written between tool calls across the whole run: the fallback when `text` is empty. */
+  notes: string;
+  foldedIds: string[];
+  reportsSent: string[];
+}> {
+  const first = await streamAgent(opts);
+  const runs = [first];
+  if (first.result.steps.at(-1)?.finishReason === 'length') {
+    const partial = lastStepText(first.result.steps);
+    runs.push(
+      await streamAgent({
+        ...opts,
+        live: false,
+        messages: [
+          // The returned history leads with the system prompt; `instructions` re-adds it.
+          ...first.result.messages.filter((m) => m.role !== 'system'),
+          ...(partial ? [{ role: 'assistant' as const, content: partial }] : []),
+          {
+            role: 'user' as const,
+            content:
+              `[OUTPUT LIMIT NOTICE: your last response was cut off because it hit the output ` +
+              `limit, and none of it was delivered. Everything you gathered is above. Do not ` +
+              `redo that work or re-analyze it at length: save any file the task asks for, then ` +
+              `write your complete final report now.]`,
+          },
+        ],
+        limits: { ...opts.limits, stepLimit: RESUME_STEP_LIMIT },
+        ...(opts.steering
+          ? {
+              steering: {
+                ...opts.steering,
+                baseExcludeIds: [...opts.steering.baseExcludeIds, ...first.foldedIds],
+              },
+            }
+          : {}),
+      }),
+    );
+  }
+  const { result } = runs[runs.length - 1]!;
+  const cutOff = cutOffReason(result.steps.at(-1)?.finishReason);
+  return {
+    text: cutOff ? lastStepText(result.steps) : finalAssistantText(result.messages),
+    cutOff,
+    notes: runs
+      .map((r) => stepNarrationText(r.result.steps))
+      .filter(Boolean)
+      .join('\n')
+      .trim(),
+    foldedIds: runs.flatMap((r) => r.foldedIds),
+    reportsSent: runs.flatMap((r) => r.reportsSent),
+  };
+}
+
+/** Why a run ended before finishing its report, or undefined for a normal end. A last step that
+ *  still wanted tools means the step/budget limit stopped the loop. */
+function cutOffReason(finishReason: string | undefined): string | undefined {
+  switch (finishReason) {
+    case 'length':
+      return 'it ran out of output length';
+    case 'tool-calls':
+      return 'it hit its step or budget limit mid-task';
+    case 'error':
+    case 'content-filter':
+      return `its last model call ended abnormally (${finishReason})`;
+    default:
+      return undefined;
+  }
+}
+
+/** Label what survives an unfinished run, so Sunny neither treats it as a result nor tells the
+ *  user the work is still going. */
+export function incompleteReport(reason: string, text: string): string {
+  return (
+    `[INCOMPLETE: this run has ended without finishing its report because ${reason}. Nothing is ` +
+    `still working on it: start it again if it is still wanted, or say it did not finish. ` +
+    (text
+      ? `What follows is partial text or working notes, not a finished result.]\n\n${text}`
+      : `It left no notes.]`)
+  );
 }
 
 /** The plain narration TEXT of a run of steps (no tool-call log lines) — the report-block
@@ -512,7 +608,7 @@ export async function markAnsweredStep(threadId: string, messageIds: string[]): 
 
 /** Final assistant text from a run's messages — the terminal report/deliver payload (D-DS14
  *  `recoverOnMiss: rawtext`). Shared by job/scheduled/child finalize. */
-export function finalAssistantText(messages: ModelMessage[]): string {
+function finalAssistantText(messages: ModelMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (!m || m.role !== 'assistant') continue;
@@ -524,6 +620,15 @@ export function finalAssistantText(messages: ModelMessage[]): string {
       .trim();
   }
   return '';
+}
+
+/** The text of a run's LAST step. A step cut off mid-generation (`length`, `error`) is never
+ *  added to `result.messages`, so its partial text is only here; `finalAssistantText` would
+ *  return an earlier step's narration instead. */
+function lastStepText(
+  steps: ReadonlyArray<{ content: ReadonlyArray<{ type: string; text?: string }> }>,
+): string {
+  return stepNarrationText(steps.slice(-1)).trim();
 }
 
 /** Run a host shell command as a durable step (shared host-tool execute). */
