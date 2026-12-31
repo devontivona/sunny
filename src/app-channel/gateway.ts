@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { DataUIPart } from 'ai';
 import { and, asc, desc, eq, gt, isNotNull, lt } from 'drizzle-orm';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
@@ -31,8 +32,14 @@ export interface AppMessage {
   media: AppMedia[];
   /** The task this message is about, as it was named when sent. */
   task: MessageTask | null;
+  parts: AppPart[];
   createdAt: string;
 }
+/** Native UI inside the conversation, in the AI SDK's data part format. Apps skip unknown types. */
+export type AppPart = DataUIPart<{
+  /** Something they did to `task` in the Tasks tab. */
+  'task-action': { action: 'create' | 'start' | 'reopen' | 'done' | 'dismiss'; note?: string };
+}>;
 export interface MessageTask {
   id: string;
   title: string;
@@ -45,6 +52,7 @@ const toMessage = (r: AppMessageRow): AppMessage => ({
   text: r.text,
   media: r.media as AppMedia[],
   task: r.task as MessageTask | null,
+  parts: r.parts as AppPart[],
   createdAt: r.createdAt.toISOString(),
 });
 
@@ -156,6 +164,7 @@ export class AppGateway implements Gateway {
     );
     if (isNew) {
       this.emit(threadId, { type: 'message', message });
+      this.liveFor(threadId).asked(message.task);
       this.liveFor(threadId).setTyping(true);
       this.handle(event);
     }
@@ -163,12 +172,26 @@ export class AppGateway implements Gateway {
   }
 
   /**
-   * Something they did in the app that Sunny should act on. It carries their authority, like a
-   * message, but isn't shown as one. Idempotent on `id`.
+   * Something they did to a task in the app. The conversation shows it as `part`, and Sunny gets
+   * `text` with their authority, like a message (null: nothing for Sunny to do). Idempotent on `id`.
    */
-  async tap(person: AppPerson, id: string, text: string): Promise<void> {
-    const event = this.inboundEvent(person, id, text, new Date());
-    if (await this.deps.store.appendInbound(event)) this.handle(event);
+  async tap(
+    person: AppPerson,
+    id: string,
+    tap: { task: MessageTask; part: AppPart; text: string | null },
+  ): Promise<void> {
+    const { threadId } = person;
+    const [row] = await this.deps.db
+      .insert(appMessages)
+      .values({ id, threadId, role: 'user', text: '', task: tap.task, parts: [tap.part] })
+      .onConflictDoNothing()
+      .returning();
+    if (row) this.emit(threadId, { type: 'message', message: toMessage(row) });
+    if (tap.text === null) return;
+    const event = this.inboundEvent(person, id, tap.text, new Date());
+    if (!(await this.deps.store.appendInbound(event))) return;
+    this.liveFor(threadId).asked(tap.task);
+    this.handle(event);
   }
 
   private inboundEvent(
@@ -245,8 +268,12 @@ export class AppGateway implements Gateway {
     return () => void this.listeners.delete(listener);
   }
 
-  /** Tell this person's connected phones to fetch their task list again. */
-  tasksChanged(threadId: string): void {
+  /**
+   * Tell this person's connected phones to fetch their task list again. `task`: the one Sunny
+   * changed during this conversation's turn, which the turn's messages are then about.
+   */
+  tasksChanged(threadId: string, task?: MessageTask): void {
+    if (task) this.liveFor(threadId).touched(task);
     this.emit(threadId, { type: 'tasks' });
   }
 
@@ -286,6 +313,7 @@ export class AppGateway implements Gateway {
         role: 'assistant',
         text: sanitizePgText(message.text),
         media: media ? [media] : [],
+        task: this.liveFor(threadId).about(),
       })
       .returning();
     const draftId = this.liveFor(threadId).sent(message.text);

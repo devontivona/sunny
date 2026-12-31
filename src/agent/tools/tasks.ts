@@ -118,6 +118,6 @@ export async function execTaskWrite(
     );
   }
   if (!task) return 'ERROR: that task no longer exists.';
-  asAppGateway(gateway)?.tasksChanged(person.threadId);
+  asAppGateway(gateway)?.tasksChanged(person.threadId, scope.unattended ? undefined : task);
   return `${id ? 'Updated' : 'Created'}${note}: ${taskLine(task)}`;
 }

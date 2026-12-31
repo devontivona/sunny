@@ -188,7 +188,11 @@ export default defineEventHandler(async (event) => {
         { ...input.fields, title: input.fields.title, status: 'in_progress', source: 'You' },
         { id: input.id },
       );
-      await app.tap(person, `task-${task.id}-created`, tapText('start', task, ''));
+      await app.tap(person, `task-${task.id}-created`, {
+        task: { id: task.id, title: task.title },
+        part: { type: 'data-task-action', data: { action: 'create' } },
+        text: tapText('start', task, ''),
+      });
       app.tasksChanged(person.threadId);
       return { task };
     }
@@ -209,9 +213,17 @@ export default defineEventHandler(async (event) => {
       const before = await getTask(db, list.key, taskId);
       if (!before) return json(404, { error: 'That task is gone.' });
       const task = await actOnTask(db, list.key, taskId, action, note);
-      // Turning down an idea leaves nothing for Sunny to do.
-      if (task && !(action === 'dismiss' && before.status === 'suggested'))
-        await app.tap(person, randomUUID(), tapText(action, task, note));
+      if (task) {
+        const reopened = action === 'start' && before.status !== 'suggested';
+        const shown = reopened ? 'reopen' : SHOWN[action];
+        // Turning down an idea leaves nothing for Sunny to do.
+        const silent = action === 'dismiss' && before.status === 'suggested';
+        await app.tap(person, randomUUID(), {
+          task: { id: task.id, title: task.title },
+          part: { type: 'data-task-action', data: { action: shown, ...(note ? { note } : {}) } },
+          text: silent ? null : tapText(action, task, note),
+        });
+      }
       app.tasksChanged(person.threadId);
       return { task: task ?? before };
     }
@@ -241,6 +253,9 @@ export default defineEventHandler(async (event) => {
     return json(500, { error: 'Something went wrong on Sunny’s side.' });
   }
 });
+
+/** How a tap in the Tasks tab is shown in the conversation. */
+const SHOWN = { start: 'start', did_it: 'done', finish: 'done', dismiss: 'dismiss' } as const;
 
 /** How a tap in the Tasks tab reads to Sunny. See the Tasks section of the system prompt. */
 function tapText(action: TaskAction, task: Task, note: string): string {

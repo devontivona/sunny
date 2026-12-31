@@ -98,3 +98,37 @@ it('describes tools without exposing their input', () => {
   expect(activityFor('bash')).toBe('Working on it');
   expect(activityFor('recall_history')).toBe('Checking memory');
 });
+
+describe('which task a message is about', () => {
+  const ferry = { id: 'aaaaaaaa', title: 'Book the ferry' };
+  const lamp = { id: 'bbbbbbbb', title: 'Return the lamp' };
+  const next = (id: string) => live.handle({ type: 'status', run: run(id) });
+  const done = (id: string) => live.handle({ type: 'done', run: run(id, 'finished') });
+
+  it('is the one the run was asked about, for that run only', () => {
+    done('r1');
+    live.asked(ferry);
+    expect(live.about()).toBeNull();
+    next('r2');
+    expect(live.about()).toEqual(ferry);
+    done('r2');
+    next('r3');
+    expect(live.about()).toBeNull();
+  });
+
+  it('is the one the run changed, unless it changed several', () => {
+    live.touched(ferry);
+    live.touched({ ...ferry });
+    expect(live.about()).toEqual(ferry);
+    live.touched(lamp);
+    expect(live.about()).toBeNull();
+  });
+
+  it('is none once they have moved on to something else', () => {
+    done('r1');
+    live.asked(ferry);
+    live.asked(null);
+    next('r2');
+    expect(live.about()).toBeNull();
+  });
+});
