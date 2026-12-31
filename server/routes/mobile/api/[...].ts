@@ -262,7 +262,7 @@ function tapText(action: TaskAction, task: Task, note: string): string {
   const which = `the task "${task.title.replace(/\s+/g, ' ')}" (${task.id})`;
   const said = {
     start: `Start ${which}. Do it as the task describes.`,
-    did_it: `I did what you asked for on ${which}. Take it from here.`,
+    did_it: `I did what you asked for on ${which}. Check that against the task's updates, then carry on with anything left. If nothing is, close it without a message.`,
     finish: `${which} is already taken care of. Nothing left to do on it.`,
     dismiss: `I don't want ${which} done anymore. Drop it.`,
   }[action];
