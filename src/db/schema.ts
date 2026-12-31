@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   bigserial,
   boolean,
@@ -95,7 +96,8 @@ export const schedules = pgTable(
  * ERROR/INTERNAL_ERROR) arrives later on the webhook, which previously nobody consumed —
  * a failed send left the turn recorded `delivered: 'text'` while the person got nothing
  * (the Kate phantom-send incidents, Jul 05 + Jul 07). `message_handle` is re-keyed to the
- * newest handle on each retry, so one row tracks a logical message across resends.
+ * newest handle on each retry, so one row tracks a logical message across resends; the handles
+ * it replaced stay in `earlier_handles`, because a send Sendblue called failed can still arrive.
  */
 export const outboundDeliveries = pgTable(
   'outbound_deliveries',
@@ -110,6 +112,13 @@ export const outboundDeliveries = pgTable(
     attempts: integer('attempts').notNull().default(1),
     /** The most recent raw Sendblue status seen (observability). */
     lastStatus: text('last_status'),
+    /** Handles of earlier sends of this message, so a late DELIVERED for one still counts. */
+    earlierHandles: text('earlier_handles')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    /** While `retrying`: when to resend (or give up). Null once that has been acted on. */
+    retryAt: timestamp('retry_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

@@ -151,7 +151,8 @@ export class SendblueGateway implements Gateway {
         const ownerThread =
           (await this.store.findDmThreadForSender(normalize(ownerId))) ??
           sendblueDmThreadId(fromNumber, normalize(ownerId));
-        await this.send(ownerThread, { text }, { persist: true });
+        // Untracked: an alert that fails must not be resent or raise another alert.
+        await this.send(ownerThread, { text }, { persist: true, track: false });
       },
     });
 
@@ -166,6 +167,7 @@ export class SendblueGateway implements Gateway {
     if (this.started) return;
     await this.chat.initialize();
     this.started = true;
+    await this.tracker.resumePending();
     log.info('Sendblue gateway initialized');
   }
 
@@ -211,7 +213,7 @@ export class SendblueGateway implements Gateway {
   async send(
     threadId: string,
     message: OutboundMessage,
-    opts?: { persist?: boolean },
+    opts?: { persist?: boolean; track?: boolean },
   ): Promise<SendResult> {
     return runSerial(this.sendChain, threadId, () => this.doSend(threadId, message, opts));
   }
@@ -219,7 +221,7 @@ export class SendblueGateway implements Gateway {
   private async doSend(
     threadId: string,
     message: OutboundMessage,
-    opts?: { persist?: boolean },
+    opts?: { persist?: boolean; track?: boolean },
   ): Promise<SendResult> {
     const isGroup = isGroupThreadId(threadId);
     // Decide how the optional attachment is delivered (D-MM5/6/7): native media in
@@ -330,7 +332,8 @@ export class SendblueGateway implements Gateway {
     // Track the send for delivery-status correlation (delivery-status-tracking).
     // Best-effort by design — tracking must never fail or delay a delivered message.
     // Tracks the WIRE text: a redelivery must resend exactly what was on the wire.
-    if (providerHandle && wireText) await this.tracker.track(providerHandle, threadId, wireText);
+    if (providerHandle && wireText && opts?.track !== false)
+      await this.tracker.track(providerHandle, threadId, wireText);
     // Record the delivery time so the typing driver can suppress the indicator right
     // after a message lands (durable-main-loop typing fix).
     this.sentAt.set(threadId, Date.now());
