@@ -118,7 +118,7 @@ export async function runConversation(input: ConversationInput): Promise<void> {
   const setup = await setupTurn(threadId, isGroup);
   const ownerName = setup.ownerName;
 
-  const pending = await loadPending(threadId, isGroup);
+  const pending = await loadPending(threadId, isGroup, setup.subjectName ?? ownerName);
   if (!pending.hasUnanswered || pending.messages.length === 0) return; // nothing to answer
 
   // The conversation is a STEERABLE run (R12 double-text): `streamAgent` folds any message that
@@ -558,6 +558,7 @@ function buildTools(ctx: {
       ownerScope: ownerPresent,
       runs: { threadId, subject },
       mcpTools,
+      ...(trustedDm ? { tasks: { who: subject, unattended: false } } : {}),
     }),
     // Delegation (durable-subagents): spawn an isolated child that reports back, and steer one
     // that is still working. Non-blocking — a child's report arrives as a later inbound the
@@ -728,12 +729,17 @@ async function setupTurn(threadId: string, isGroup: boolean): Promise<TurnSetup>
  * breakpoints go on the summary (stable between dreams) and the window tail (stable within
  * a turn's steps), alongside the existing system-prompt breakpoint.
  */
-async function loadPending(threadId: string, isGroup: boolean): Promise<PendingTurn> {
+async function loadPending(
+  threadId: string,
+  isGroup: boolean,
+  subject: string,
+): Promise<PendingTurn> {
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
   const { toModelMessages, trimTrailingNonUser } = await import('../src/agent/turn.js');
-  const { store, config } = await getRuntime();
+  const { openTasks, openTasksNote, taskPerson } = await import('../src/tasks/index.js');
+  const { store, config, db } = await getRuntime();
   const window = await store.recentWindow(threadId);
   let messages = trimTrailingNonUser(
     await toModelMessages(window, isGroup, {
@@ -750,6 +756,10 @@ async function loadPending(threadId: string, isGroup: boolean): Promise<PendingT
       messages = [summaryMessage(compaction.summary, compaction.boundaryCreatedAt), ...messages];
     }
     messages = markHistoryBreakpoints(messages);
+    // After the breakpoints: this note is never stored, so next turn's prefix still matches.
+    const person = isGroup ? null : taskPerson(config, subject);
+    const note = person && openTasksNote(person.name, await openTasks(db, person.key));
+    if (note) messages.push({ role: 'user', content: note });
   }
   // Derive the mark-answered id set from the SAME window snapshot the prompt was built from
   // (R6). A second `windowUserIds` query is a separate DB read: a message inserted in the gap

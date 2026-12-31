@@ -1,3 +1,4 @@
+import { createTask, getTask } from '../../src/tasks/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -163,7 +164,11 @@ describe('runConversation (workflow integration — real Local World)', () => {
     await ctx.store.markProcessedMany('imessage', [old.messageId]);
     await ctx.store.appendTurn(
       threadId,
-      { id: 'old-turn', role: 'assistant', parts: [{ type: 'text', text: 'filed jointly in April' }] },
+      {
+        id: 'old-turn',
+        role: 'assistant',
+        parts: [{ type: 'text', text: 'filed jointly in April' }],
+      },
       'filed jointly in April',
     );
     // Compact at the assistant turn — the boundary tuple is copied in SQL from the row
@@ -200,6 +205,37 @@ describe('runConversation (workflow integration — real Local World)', () => {
     // markAnswered marked ONLY the real fresh id — the summary block carries no message ids.
     expect(await ctx.store.hasUnansweredInbound(threadId)).toBe(false);
     expect((await ctx.store.findUnprocessedInbound()).map((e) => e.messageId)).toEqual([]);
+  });
+
+  it('shows the open tasks after the cached history, and lets the turn change them', async () => {
+    ctx = await setupTestRuntime();
+    const { db } = ctx.db;
+    const status = 'in_progress';
+    const mine = await createTask(db, 'owner', { title: 'Book the ferry', status });
+    await createTask(db, '+15550000099', { title: 'someone else’s', status });
+    await ctx.store.appendInbound(makeChannelEvent({ text: 'ferry is sorted' }));
+    setTurnModel([
+      {
+        type: 'tool-call',
+        toolName: 'task_write',
+        input: JSON.stringify({ id: mine.id, status: 'done' }),
+      },
+      { type: 'text', text: 'Nice.' },
+    ]);
+    const { threadId } = makeChannelEvent({});
+    await (
+      await start(runConversation, [{ threadId }])
+    ).returnValue;
+
+    const prompt = capturedPrompts()[0]!;
+    const flat = JSON.stringify(prompt);
+    expect(flat).toContain(`[${mine.id}] Book the ferry (in progress)`);
+    expect(flat).not.toContain('someone else’s');
+    expect(await getTask(db, 'owner', mine.id)).toMatchObject({ status: 'done' });
+    expect(ctx.gateway.texts()).toEqual(['Nice.']);
+    // Never stored: next turn's prompt must start with exactly what this one cached.
+    const rows = await ctx.store.recentWindow(threadId);
+    expect(JSON.stringify(rows)).not.toContain('CONTEXT, not a message');
   });
 
   it('is a no-op when there is no unanswered inbound', async () => {
@@ -466,7 +502,10 @@ describe('runConversation (workflow integration — real Local World)', () => {
     // The relayed message + its image attachment landed on KATE's thread.
     const toKate = ctx.gateway.sent.find((s) => s.threadId === kateThread);
     expect(toKate?.text).toBe('Devon wanted you to see this 🦁');
-    expect(toKate?.attachment).toEqual({ pathOrUrl: '/home/tivona/work/leo_lion.jpg', required: true });
+    expect(toKate?.attachment).toEqual({
+      pathOrUrl: '/home/tivona/work/leo_lion.jpg',
+      required: true,
+    });
     expect(toKate?.persist).toBe(true);
   });
 

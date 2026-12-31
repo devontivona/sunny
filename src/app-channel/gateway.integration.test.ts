@@ -64,6 +64,37 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+describe('tasks', () => {
+  it('tells only the apps that know about tasks, and only that person', async () => {
+    const seen: Record<string, string[]> = { new: [], old: [], kate: [] };
+    const watch = (who: string, threadId: string, tasks: boolean) =>
+      app.follow(threadId, who, 0, (e) => seen[who]!.push(e.type), { tasks });
+    await watch('new', OWNER_THREAD, true);
+    await watch('old', OWNER_THREAD, false);
+    await watch('kate', kate.threadId, true);
+    app.tasksChanged(OWNER_THREAD);
+    expect(seen.new).toContain('tasks');
+    expect(seen.old).not.toContain('tasks');
+    expect(seen.kate).not.toContain('tasks');
+  });
+
+  it('tells Sunny which task a message is about, and shows the person only their words', async () => {
+    const task = { id: 'abcd1234', title: 'Book the ferry' };
+    const sent = await app.receive(owner, { id: 'client-id-9', text: 'go', media: [], task });
+    expect(sent).toMatchObject({ text: 'go', task });
+    const [row] = await tdb.db.select().from(messages);
+    expect(row!.text).toBe('[About the task "Book the ferry" (abcd1234)]\ngo');
+  });
+});
+
+it('passes a tap to Sunny once, with their authority, and keeps it out of the chat', async () => {
+  await app.tap(owner, 'task-abcd1234-created', 'Start it');
+  await app.tap(owner, 'task-abcd1234-created', 'Start it');
+  expect(inbound).toHaveBeenCalledTimes(1);
+  expect((await tdb.db.select().from(messages))[0]).toMatchObject({ isOwner: true });
+  expect(await app.history(OWNER_THREAD, 10)).toEqual([]);
+});
+
 describe('conversation', () => {
   it('accepts a retried message once, as the owner', async () => {
     await app.receive(owner, { id: 'client-id-1', text: 'hi', media: [] });

@@ -13,11 +13,14 @@ export type AppEvent =
   /** A draft that was never sent (e.g. Sunny chose silence). */
   | { type: 'discard'; id: string }
   | { type: 'typing'; on: boolean; activity?: string }
+  /** The task list changed; fetch it again. Only for apps that asked: older ones crash on it. */
+  | { type: 'tasks' }
   /** Everything missed has been sent; drafts not re-sent after this are stale. */
   | { type: 'ready' };
 
 const ACTIVITY: [RegExp, string][] = [
   [/^(recall|read_topic|memory)/, 'Checking memory'],
+  [/^task_/, 'Updating tasks'],
   [/^delegate/, 'Handing off to a helper'],
   [/^schedule|^cancel_run|^list_runs/, 'Checking schedules'],
   [/^(send|view)_(image|video)/, 'Working on media'],

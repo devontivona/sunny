@@ -68,6 +68,8 @@ export async function runSubagent(input: SubagentInput): Promise<void> {
     input.model ?? DEFAULT_CHILD_MODEL,
     input.label ?? 'subagent',
     grants,
+    input.parentThreadId,
+    input.ownerScope ?? false,
   );
 
   // Steerable run (D-DS4): fold parent→child steers (`message`) that arrive on the child's own
@@ -102,6 +104,7 @@ export async function runSubagent(input: SubagentInput): Promise<void> {
       ownerScope: input.ownerScope ?? false,
       runs: { threadId: input.parentThreadId, subject: input.label ?? 'subagent' },
       mcpTools: setup.mcpTools,
+      ...(setup.subject ? { tasks: { who: setup.subject, unattended: true } } : {}),
     }),
     providerOptions: {
       anthropic: { thinking: { type: 'adaptive', display: 'omitted' }, effort: 'high' },
@@ -181,6 +184,8 @@ async function linkRunningStep(childThreadId: string): Promise<boolean> {
 interface ChildSetup {
   instructions: string;
   modelId: string;
+  /** Whose conversation spawned the child, when that is one person. */
+  subject?: string;
   /** Live MCP server tool defs — discovered here only when the child holds the `mcp` grant
    *  (i.e. a host child of an owner-scoped parent); plain data, journals across the boundary. */
   mcpTools?: McpToolDef[];
@@ -192,7 +197,13 @@ interface ChildSetup {
  *  Includes the full SKILLS index — a child acts on skills exactly like every other profile.
  *  When the child holds the `mcp` grant, the enabled MCP servers' tools are discovered here
  *  (journaled defs; failures log and degrade to no tools). */
-async function buildSetup(modelId: string, label: string, grants: string[]): Promise<ChildSetup> {
+async function buildSetup(
+  modelId: string,
+  label: string,
+  grants: string[],
+  parentThreadId: string,
+  ownerScope: boolean,
+): Promise<ChildSetup> {
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
@@ -200,7 +211,11 @@ async function buildSetup(modelId: string, label: string, grants: string[]): Pro
   const { loadAllSkills, renderSkillIndex } = await import('../src/skills/index.js');
   const { buildSubagentPrompt } = await import('../src/agent/prompt.js');
   const { testModelResponses } = await import('../src/agent/turnModel.js');
+  const { rosterMemberOfThread } = await import('../src/agent/audience.js');
   const { config } = await getRuntime();
+  const subject =
+    rosterMemberOfThread(parentThreadId, config)?.name ??
+    (ownerScope ? config.owner.name : undefined);
   const core = loadCore(memoryPaths(config.runtimeDir));
   const skillsIndex = renderSkillIndex(loadAllSkills(config), config.skills);
 
@@ -217,6 +232,7 @@ async function buildSetup(modelId: string, label: string, grants: string[]): Pro
   return {
     instructions: buildSubagentPrompt(config, core, label, skillsIndex),
     modelId,
+    subject,
     mcpTools,
     testModelResponses: testModelResponses(),
   };

@@ -29,7 +29,13 @@ export interface AppMessage {
   role: 'user' | 'assistant';
   text: string;
   media: AppMedia[];
+  /** The task this message is about, as it was named when sent. */
+  task: MessageTask | null;
   createdAt: string;
+}
+export interface MessageTask {
+  id: string;
+  title: string;
 }
 
 const toMessage = (r: AppMessageRow): AppMessage => ({
@@ -38,6 +44,7 @@ const toMessage = (r: AppMessageRow): AppMessage => ({
   role: r.role as AppMessage['role'],
   text: r.text,
   media: r.media as AppMedia[],
+  task: r.task as MessageTask | null,
   createdAt: r.createdAt.toISOString(),
 });
 
@@ -62,7 +69,7 @@ export class AppGateway implements Gateway {
   private readonly live = new Map<string, LiveFolder>();
   private readonly listeners = new Map<
     (e: AppEvent) => void,
-    { deviceId: string; threadId: string }
+    { deviceId: string; threadId: string; tasks: boolean }
   >();
   private readonly sentAt = new Map<string, number>();
   private readonly sendChain = new Map<string, Promise<unknown>>();
@@ -112,7 +119,7 @@ export class AppGateway implements Gateway {
   /** Accept a message. Idempotent on `id`, so the app can safely retry. */
   async receive(
     person: AppPerson,
-    input: { id: string; text: string; media: AppMedia[] },
+    input: { id: string; text: string; media: AppMedia[]; task?: MessageTask | null },
   ): Promise<AppMessage> {
     const { threadId } = person;
     const { config, store, db } = this.deps;
@@ -124,6 +131,7 @@ export class AppGateway implements Gateway {
         role: 'user',
         text: sanitizePgText(input.text),
         media: input.media,
+        task: input.task ?? null,
       })
       .onConflictDoNothing()
       .returning();
@@ -137,20 +145,10 @@ export class AppGateway implements Gateway {
       )[0];
     if (!saved) throw new Error('message id belongs to another conversation');
     const message = toMessage(saved);
-    const event: ChannelEvent = {
-      channel: this.channel,
-      threadId,
-      messageId: input.id,
-      senderId: person.senderId,
-      senderName: person.name,
-      text: message.text,
-      attachments: [],
-      timestamp: saved.createdAt,
-      isGroup: false,
-      isOwner: person.isOwner,
-      isTrusted: true,
-      senderRole: person.isOwner ? 'owner' : 'family',
-    };
+    const text = message.task
+      ? `[About the task "${message.task.title}" (${message.task.id})]\n${message.text}`
+      : message.text;
+    const event = this.inboundEvent(person, input.id, text, saved.createdAt);
     // Also deduped, and run even on a retry: a crash between the two inserts must not lose it.
     const isNew = await store.appendInbound(
       event,
@@ -159,11 +157,46 @@ export class AppGateway implements Gateway {
     if (isNew) {
       this.emit(threadId, { type: 'message', message });
       this.liveFor(threadId).setTyping(true);
-      void this.inbound?.(event).catch((err) =>
-        log.error('app inbound handler failed', { err: String(err) }),
-      );
+      this.handle(event);
     }
     return message;
+  }
+
+  /**
+   * Something they did in the app that Sunny should act on. It carries their authority, like a
+   * message, but isn't shown as one. Idempotent on `id`.
+   */
+  async tap(person: AppPerson, id: string, text: string): Promise<void> {
+    const event = this.inboundEvent(person, id, text, new Date());
+    if (await this.deps.store.appendInbound(event)) this.handle(event);
+  }
+
+  private inboundEvent(
+    person: AppPerson,
+    messageId: string,
+    text: string,
+    timestamp: Date,
+  ): ChannelEvent {
+    return {
+      channel: this.channel,
+      threadId: person.threadId,
+      messageId,
+      senderId: person.senderId,
+      senderName: person.name,
+      text,
+      attachments: [],
+      timestamp,
+      isGroup: false,
+      isOwner: person.isOwner,
+      isTrusted: true,
+      senderRole: person.isOwner ? 'owner' : 'family',
+    };
+  }
+
+  private handle(event: ChannelEvent): void {
+    void this.inbound?.(event).catch((err) =>
+      log.error('app inbound handler failed', { err: String(err) }),
+    );
   }
 
   /** Messages before `before` (or the newest), oldest first. */
@@ -188,10 +221,11 @@ export class AppGateway implements Gateway {
     deviceId: string,
     afterSeq: number,
     push: (e: AppEvent) => void,
+    opts: { tasks?: boolean } = {},
   ): Promise<() => void> {
     let queue: AppEvent[] | null = [];
     const listener = (e: AppEvent) => (queue ? queue.push(e) : push(e));
-    this.listeners.set(listener, { deviceId, threadId });
+    this.listeners.set(listener, { deviceId, threadId, tasks: opts.tasks ?? false });
     try {
       const missed = await this.deps.db
         .select()
@@ -200,7 +234,7 @@ export class AppGateway implements Gateway {
         .orderBy(asc(appMessages.seq))
         .limit(500);
       for (const r of missed) push({ type: 'message', message: toMessage(r) });
-      for (const e of queue) if (e.type === 'message') push(e);
+      for (const e of queue) if (e.type === 'message' || e.type === 'tasks') push(e);
       for (const e of this.liveFor(threadId).snapshot()) push(e);
       push({ type: 'ready' });
       queue = null;
@@ -209,6 +243,11 @@ export class AppGateway implements Gateway {
       throw err;
     }
     return () => void this.listeners.delete(listener);
+  }
+
+  /** Tell this person's connected phones to fetch their task list again. */
+  tasksChanged(threadId: string): void {
+    this.emit(threadId, { type: 'tasks' });
   }
 
   // --- to the phone ---------------------------------------------------------
@@ -313,7 +352,7 @@ export class AppGateway implements Gateway {
 
   private emit(threadId: string, e: AppEvent): void {
     for (const [fn, listener] of this.listeners) {
-      if (listener.threadId !== threadId) continue;
+      if (listener.threadId !== threadId || (e.type === 'tasks' && !listener.tasks)) continue;
       try {
         fn(e);
       } catch {
@@ -323,9 +362,11 @@ export class AppGateway implements Gateway {
   }
 }
 
-/** The app driver behind the runtime gateway, when it is enabled. */
+/**
+ * The app driver behind the runtime gateway, when it is enabled. Found by channel, not
+ * `instanceof`: workflow steps are bundled with their own copy of the class.
+ */
 export function asAppGateway(gateway: unknown): AppGateway | undefined {
   const g = gateway as { driverFor?: (c: string) => unknown } | null;
-  const driver = g?.driverFor?.('app');
-  return driver instanceof AppGateway ? driver : undefined;
+  return g?.driverFor?.('app') as AppGateway | undefined;
 }
