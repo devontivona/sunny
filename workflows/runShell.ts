@@ -593,6 +593,12 @@ export async function deliver(
 
   if (audience.kind === 'agent') {
     if (!from) throw new Error('agent-audience delivery requires the reporting run identity');
+    // A schedule firing is Sunny starting the conversation; a subagent's report answers one, so
+    // it goes back where the work was asked for.
+    if (from.kind === 'scheduled') {
+      const { proactiveThread } = await import('../src/app-channel/proactive.js');
+      threadId = await proactiveThread(runtime, threadId);
+    }
     // reportToParent appends the attributed report and wakes a REAL conversation thread's
     // run-supply; a detached (`subagent:`) inbox is appended without waking (an in-flight
     // recipient folds it via `loadSteers`, a finished one is run-to-completion).
@@ -643,7 +649,8 @@ async function notifyOwnerUndeliverable(
     const from = process.env.SENDBLUE_FROM_NUMBER;
     if (!ownerId || !from) return;
     const ownerThread = sendblueDmThreadId(from, normalize(ownerId));
-    await runtime.gateway.send(ownerThread, {
+    const { proactiveThread } = await import('../src/app-channel/proactive.js');
+    await runtime.gateway.send(await proactiveThread(runtime, ownerThread), {
       text: `I couldn't reach "${person}" (no conversation with them yet), so this went undelivered: ${text}`,
     });
   } catch {
