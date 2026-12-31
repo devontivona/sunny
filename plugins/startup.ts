@@ -33,6 +33,10 @@ export default async (): Promise<void> => {
     );
   }
 
+  // Before the world starts: a step longer than 5 minutes must not be run twice, then dropped.
+  const { installWorkflowQueueTransport } = await import('../src/workflow/queueTransport.js');
+  installWorkflowQueueTransport();
+
   const { getWorld } = await import('workflow/runtime');
   await getWorld().start?.();
 

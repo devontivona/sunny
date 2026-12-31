@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { start } from 'workflow/api';
 import { runSubagent } from '../../workflows/subagent.js';
 import { createLink, getLinkByChildThread } from '../../src/agent/delegation.js';
+import { readRunTrail } from '../../src/agent/runTrail.js';
 import { subagentLinks } from '../../src/db/schema.js';
 import {
   capturedPrompts,
@@ -99,6 +100,26 @@ describe('runSubagent (workflow integration — real Local World)', () => {
       .from(subagentLinks)
       .where(eq(subagentLinks.childThreadId, 'subagent:test-2'));
     expect(link?.status).toBe('done');
+  });
+
+  it('leaves a trail that a restarted run can be briefed from', async () => {
+    ctx = await setupTestRuntime();
+    setTurnModel([
+      {
+        type: 'tool-call',
+        toolName: 'file_read',
+        input: JSON.stringify({ path: '/tmp/no-such-file-for-trail' }),
+      },
+      { type: 'text', text: 'done' },
+    ]);
+    const run = await start(runSubagent, [
+      { childThreadId: 'subagent:trail', parentThreadId: PARENT, task: 'read it' },
+    ]);
+    await run.returnValue;
+
+    const trail = await readRunTrail(run.runId);
+    expect(trail).toContain('file_read: {"path":"/tmp/no-such-file-for-trail"}');
+    expect(trail).toMatch(/→ .*ERROR/);
   });
 
   it('a bare <no-report/> final delivers nothing and still closes the link done', async () => {

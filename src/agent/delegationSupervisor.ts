@@ -7,7 +7,7 @@ import {
   MAX_CONCURRENT_CHILDREN,
   MAX_DELEGATION_DEPTH,
   activeChildCount,
-  appendInterRunMessage,
+  claimRestart,
   completeLink,
   createLink,
   getLinkByChildThread,
@@ -15,7 +15,8 @@ import {
   reportToParent,
   setChildRunId,
 } from './delegation.js';
-import { SUBAGENT_MAX_RUNTIME_MS } from './limits.js';
+import { JOB_RESTART_DELAYS_MS, MAX_JOB_RESTARTS, SUBAGENT_MAX_RUNTIME_MS } from './limits.js';
+import { continuationBrief } from './runTrail.js';
 import { logger } from '../logger.js';
 
 const log = logger('delegation-supervisor');
@@ -67,8 +68,14 @@ export class DelegationSupervisor {
     private readonly runControl?: {
       cancelRun: (runId: string) => Promise<void>;
       maxRuntimeMs?: number;
+      /** What a dead run did, for the brief of the run that replaces it. */
+      readTrail?: (runId: string) => Promise<string>;
+      restartDelaysMs?: readonly number[];
     },
   ) {}
+
+  /** Children being restarted right now (including the wait beforehand). */
+  private readonly recovering = new Set<string>();
 
   /** Per-parent serial chains: makes each parent's cap-check → createLink atomic in-process. */
   private readonly spawnChain = new Map<string, Promise<unknown>>();
@@ -103,6 +110,16 @@ export class DelegationSupervisor {
     const childAuthority = attenuate(authorityForToolset(input.toolset), input.parentAuthority);
 
     const childThreadId = newChildThreadId();
+    const childInput: SubagentInput = {
+      childThreadId,
+      parentThreadId: input.parentThreadId,
+      task: input.task,
+      toolset: input.toolset,
+      authority: childAuthority,
+      ownerScope: input.ownerScope ?? false,
+      model: input.model,
+      label: input.label,
+    };
     await createLink(this.db, {
       parentThreadId: input.parentThreadId,
       childThreadId,
@@ -110,6 +127,7 @@ export class DelegationSupervisor {
       depth: input.depth,
       orchestrator: input.orchestrator ?? false,
       model: input.model,
+      input: childInput,
     });
 
     // The link now holds a concurrency slot (status 'running'). If starting the child throws, that
@@ -118,16 +136,7 @@ export class DelegationSupervisor {
     // whole spawn; freeing the slot keeps the retry from piling up leaked links (DelegSpawn).
     let run: ChildRunHandle;
     try {
-      run = await this.startSubagent({
-        childThreadId,
-        parentThreadId: input.parentThreadId,
-        task: input.task,
-        toolset: input.toolset,
-        authority: childAuthority,
-        ownerScope: input.ownerScope ?? false,
-        model: input.model,
-        label: input.label,
-      });
+      run = await this.startSubagent(childInput);
     } catch (err) {
       await completeLink(this.db, childThreadId, 'failed').catch(() => {});
       throw err;
@@ -208,6 +217,8 @@ export class DelegationSupervisor {
     clearTimeout(timer);
 
     if (outcome === 'cap') {
+      const link = await getLinkByChildThread(this.db, childThreadId).catch(() => undefined);
+      if (link && isReplaced(link, runId)) return;
       log.error('child exceeded max runtime — cancelling', { childThreadId, runId, capMs });
       // Link first (same ordering as cancel_run): the cancel makes returnValue reject, and the
       // failure branch below must find the link already terminal so it stays silent.
@@ -233,18 +244,109 @@ export class DelegationSupervisor {
     // before cancelling) — the parent was told by whoever cancelled; a failure report here
     // would be a spurious second death notice.
     const link = await getLinkByChildThread(this.db, childThreadId).catch(() => undefined);
+    if (link && isReplaced(link, runId)) return;
     if (link && link.status !== 'running') {
       log.info('child ended after its link closed (intentional cancel)', { childThreadId });
       return;
     }
     log.error('child failed', { childThreadId, err: String(outcome.err) });
-    await completeLink(this.db, childThreadId, 'failed').catch(() => {});
-    await reportToParent(
-      { store: this.store, wakeThread: this.wake },
-      { threadId: parentThreadId, fromId: 'watchdog', fromName: label },
-      `[failed before it could report: ${truncate(String(outcome.err))}]`,
-    ).catch(() => {});
+    await this.recover(childThreadId, runId, String(outcome.err));
   }
+
+  /**
+   * A child died, or (`hung`) will never finish: start it again with a record of what it already
+   * did, up to MAX_JOB_RESTARTS times. Past that, or if it can't be restarted, close the link and
+   * tell the parent. Safe to call twice for the same child.
+   */
+  async recover(
+    childThreadId: string,
+    runId: string | undefined,
+    reason: string,
+    opts: { hung?: boolean } = {},
+  ): Promise<void> {
+    if (this.recovering.has(childThreadId)) return;
+    this.recovering.add(childThreadId);
+    try {
+      const current = await getLinkByChildThread(this.db, childThreadId).catch(() => undefined);
+      if (current && isReplaced(current, runId)) return;
+      if (await this.tryRestart(childThreadId, runId, reason, opts.hung ?? false)) return;
+      const link = await getLinkByChildThread(this.db, childThreadId).catch(() => undefined);
+      if (link && link.status !== 'running') return; // cancelled or finished meanwhile
+      await completeLink(this.db, childThreadId, 'failed').catch(() => {});
+      // A hung run we give up on must not keep working (or report later).
+      if (opts.hung && runId) await this.runControl?.cancelRun(runId).catch(() => {});
+      if (!link) return;
+      const tries = link.restarts > 0 ? ` after ${link.restarts} automatic restart(s)` : '';
+      await reportToParent(
+        { store: this.store, wakeThread: this.wake },
+        { threadId: link.parentThreadId, fromId: 'watchdog', fromName: labelOf(link) },
+        `[failed before it could report${tries}: ${truncate(reason)}]`,
+      ).catch(() => {});
+    } finally {
+      this.recovering.delete(childThreadId);
+    }
+  }
+
+  private async tryRestart(
+    childThreadId: string,
+    runId: string | undefined,
+    reason: string,
+    hung: boolean,
+  ): Promise<boolean> {
+    try {
+      const link = await getLinkByChildThread(this.db, childThreadId);
+      if (!link || link.status !== 'running' || !link.input) return false;
+      if (link.restarts >= MAX_JOB_RESTARTS) return false;
+
+      if (hung && runId) {
+        // Two live runs on one task is worse than none, so no cancel means no restart.
+        if (!this.runControl) return false;
+        await this.runControl.cancelRun(runId);
+      }
+      const trail = runId ? await this.runControl?.readTrail?.(runId).catch(() => '') : '';
+      const delays = this.runControl?.restartDelaysMs ?? JOB_RESTART_DELAYS_MS;
+      await new Promise((r) => setTimeout(r, delays[link.restarts] ?? 0));
+
+      if (!(await claimRestart(this.db, link))) return true; // closed while we waited: stay quiet
+      const input = link.input as SubagentInput;
+      const run = await this.startSubagent({
+        ...input,
+        task: continuationBrief(input.task, reason, trail ?? ''),
+      });
+      await setChildRunId(this.db, childThreadId, run.runId).catch((err) => {
+        log.error('setChildRunId failed after restart', { childThreadId, err: String(err) });
+      });
+      log.warn('child restarted', {
+        childThreadId,
+        from: runId,
+        to: run.runId,
+        restart: link.restarts + 1,
+        reason: truncate(reason),
+      });
+      void this.watch(
+        childThreadId,
+        link.parentThreadId,
+        labelOf(link),
+        run.returnValue,
+        run.runId,
+        link.createdAt.getTime(), // the runtime cap covers all attempts together
+      );
+      return true;
+    } catch (err) {
+      log.error('child restart failed', { childThreadId, err: String(err) });
+      return false;
+    }
+  }
+}
+
+/** Whether a restart has already replaced this run, so news of its end is old news. */
+function isReplaced(link: { childRunId: string | null }, runId?: string): boolean {
+  return Boolean(runId && link.childRunId && link.childRunId !== runId);
+}
+
+/** The name a child reports under. */
+export function labelOf(link: { input: unknown }): string {
+  return (link.input as SubagentInput | null)?.label ?? 'subagent';
 }
 
 function truncate(s: string, n = 300): string {

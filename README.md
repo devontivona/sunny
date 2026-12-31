@@ -244,6 +244,23 @@ scheduler's clock; steerability and the failure watchdog ride this axis), and **
 a quality-cost dial (`sonnet` default for children, `opus` for scheduled runs) that never
 changes what a run may do or say.
 
+### When a background job goes wrong
+
+Nobody watches a delegated job or a fired schedule, so the server does (`src/agent/babysitter.ts`,
+rules in `runHealth.ts`, limits in `limits.ts`). Every minute it checks each running job:
+
+| What it finds | What it does |
+|---|---|
+| The run failed | Starts it again, briefed with what it already did. Twice at most, then Sunny is told. |
+| The queue lost the run | Puts it back; it resumes from its last finished step. If that changes nothing, restarts it. |
+| A step hung for 15 minutes | Cancels the run and restarts it. |
+| A shell command has run for 20 minutes | Leaves it alone and tells Sunny, who can cancel it (delegated jobs). |
+| A delegated job has worked for 30 minutes | Asks it to report progress, change approach or wrap up. Repeats every 30 minutes. |
+| 4 hours in total | Cancels it and says so. |
+
+A model call that goes silent for 4 minutes fails and retries by itself, in conversations too.
+Conversation turns have their own watchdog (`turnWatchdog.ts`).
+
 ## Capabilities
 
 | Capability | What it covers |
