@@ -52,6 +52,7 @@ export class LiveFolder {
   private open: { id: string; raw: string; shown: string } | null = null;
   private typing: { on: boolean; activity?: string } = { on: false };
   private runId = '';
+  private running = false;
   private step = 0;
 
   constructor(
@@ -71,12 +72,17 @@ export class LiveFolder {
 
   handle(ev: LiveEvent): void {
     if (ev.type === 'status' && ev.run.status === 'running') {
+      this.running = true;
       if (ev.run.runId !== this.runId) {
-        this.reset();
+        this.clearDrafts();
         this.runId = ev.run.runId;
+        this.setTyping(true);
       }
-    } else if (ev.type === 'done') this.reset();
-    else if (ev.type === 'chunk') this.chunk(ev.chunk);
+    } else if (ev.type === 'done') {
+      this.running = false;
+      this.clearDrafts();
+      this.setTyping(false);
+    } else if (ev.type === 'chunk') this.chunk(ev.chunk);
   }
 
   setTyping(on: boolean, activity?: string): void {
@@ -85,8 +91,17 @@ export class LiveFolder {
     this.emit({ type: 'typing', ...this.typing });
   }
 
-  /** The draft this outgoing message was streamed as, if any. It stops being a draft. */
-  claim(text: string): string | undefined {
+  /**
+   * A message went out. Returns the draft it was streamed as, if any. Mid-run this leaves typing
+   * alone: "on it" is often delivered after the tool it announces has already started.
+   */
+  sent(text: string): string | undefined {
+    const draftId = this.claim(text);
+    if (!this.running) this.setTyping(false);
+    return draftId;
+  }
+
+  private claim(text: string): string | undefined {
     const i = this.drafts.findIndex(
       (d) => finalizeSpeech(d.raw, 'speaker').final.trim() === text.trim(),
     );
@@ -119,11 +134,10 @@ export class LiveFolder {
     }
   }
 
-  private reset(): void {
+  private clearDrafts(): void {
     for (const d of this.drafts) if (d.shown) this.emit({ type: 'discard', id: d.id });
     this.drafts = [];
     this.open = null;
     this.step = 0;
-    this.setTyping(false);
   }
 }

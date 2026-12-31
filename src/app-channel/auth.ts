@@ -6,9 +6,9 @@ import type { Db } from '../db/client.js';
 import { appDevices, type AppDeviceRow } from '../db/schema.js';
 
 /**
- * Pairing and device tokens for the Sunny app. Reuses the dashboard's approval handshake (the
- * owner taps a one-time link texted to their iMessage), but issues its own tokens: they are signed
- * with keys derived per purpose, so a dashboard cookie can never act as the app, or vice versa.
+ * Pairing and device tokens for the Sunny app. Reuses the dashboard's approval handshake (tap a
+ * one-time link texted to your number), but issues its own tokens: they are signed with keys
+ * derived per purpose, so a dashboard cookie can never act as the app, or vice versa.
  */
 export class AppAuth {
   private readonly requests: AuthStore;
@@ -20,9 +20,12 @@ export class AppAuth {
     this.requests = new AuthStore(db);
   }
 
-  /** Begin pairing. `code` appears in both the app and the text, so the owner can match them. */
-  async begin(hint: string): Promise<{ pairToken: string; code: string; approvePath: string }> {
-    const row = await this.requests.createRequest(`Sunny app · ${hint}`);
+  /** Begin pairing as `identity`. `code` appears in both the app and the text, to match them. */
+  async begin(
+    hint: string,
+    identity: string,
+  ): Promise<{ pairToken: string; code: string; approvePath: string }> {
+    const row = await this.requests.createRequest(hint, identity);
     return {
       pairToken: signSession(row.id, `${this.secret}:app-pair`),
       code: pairCode(row.id),
@@ -35,14 +38,15 @@ export class AppAuth {
     pairToken: string,
   ): Promise<{ state: 'pending' | 'expired' } | { state: 'approved'; token: string }> {
     const id = verifySession(pairToken, `${this.secret}:app-pair`);
-    const row = id ? await this.requests.getRequest(id) : null;
+    const found = id ? await this.requests.getRequest(id) : null;
+    const row = found?.appIdentity ? found : null;
     if (row?.status === 'pending' && row.expiresAt.getTime() > Date.now())
       return { state: 'pending' };
     if (!row || row.status !== 'approved' || !(await this.requests.consumeApproved(row.id)))
       return { state: 'expired' };
     const [device] = await this.db
       .insert(appDevices)
-      .values({ deviceHint: row.deviceHint, lastSeenAt: new Date() })
+      .values({ deviceHint: row.deviceHint, identity: row.appIdentity, lastSeenAt: new Date() })
       .returning();
     return { state: 'approved', token: signSession(device!.id, `${this.secret}:app`) };
   }

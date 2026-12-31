@@ -18,12 +18,10 @@ import { logger } from '../logger.js';
 import { getLiveBus } from '../observability/live.js';
 import { LiveFolder, type AppEvent } from './live.js';
 import { attachmentRef, appMediaPath, importOutbound, type AppMedia } from './media.js';
+import { appPerson, type AppPerson } from './people.js';
 import { sendPush } from './push.js';
 
 const log = logger('gateway:app');
-
-/** The owner's one conversation in the app. Separate history from iMessage, by choice for now. */
-export const APP_THREAD = 'app:dm:owner';
 
 export interface AppMessage {
   id: string;
@@ -44,7 +42,8 @@ const toMessage = (r: AppMessageRow): AppMessage => ({
 });
 
 /**
- * The Sunny iOS app's channel. Same seam as every driver: inbound arrives from the authenticated
+ * The Sunny iOS app's channel: one conversation per person, separate from their iMessage thread by
+ * choice for now. Same seam as every driver: inbound arrives from the authenticated
  * `/mobile/api` routes instead of a webhook, and outbound is logged, streamed to connected phones,
  * and pushed to the rest.
  */
@@ -60,8 +59,11 @@ export class AppGateway implements Gateway {
   };
 
   private inbound: InboundHandler | null = null;
-  private readonly live: LiveFolder;
-  private readonly listeners = new Map<(e: AppEvent) => void, string>();
+  private readonly live = new Map<string, LiveFolder>();
+  private readonly listeners = new Map<
+    (e: AppEvent) => void,
+    { deviceId: string; threadId: string }
+  >();
   private readonly sentAt = new Map<string, number>();
   private readonly sendChain = new Map<string, Promise<unknown>>();
 
@@ -72,8 +74,18 @@ export class AppGateway implements Gateway {
       db: Db;
       push?: typeof sendPush;
     },
-  ) {
-    this.live = new LiveFolder((e) => this.emit(e), deps.config.speechMode === 'direct');
+  ) {}
+
+  private liveFor(threadId: string): LiveFolder {
+    let live = this.live.get(threadId);
+    if (!live) {
+      live = new LiveFolder(
+        (e) => this.emit(threadId, e),
+        this.deps.config.speechMode === 'direct',
+      );
+      this.live.set(threadId, live);
+    }
+    return live;
   }
 
   onInbound(handler: InboundHandler): void {
@@ -81,7 +93,13 @@ export class AppGateway implements Gateway {
   }
 
   async start(): Promise<void> {
-    getLiveBus().subscribeThread(APP_THREAD, (ev) => this.live.handle(ev));
+    const { owner, family } = this.deps.config;
+    const people = [null, ...family.flatMap((p) => p.identities.slice(0, 1))]
+      .map((identity) => appPerson(this.deps.config, identity))
+      .filter((p) => p !== null);
+    for (const { threadId } of people)
+      getLiveBus().subscribeThread(threadId, (ev) => this.liveFor(threadId).handle(ev));
+    if (people.length === 0) log.warn('no one can sign in to the app', { owner: owner.name });
     log.info('Sunny app channel ready');
   }
 
@@ -92,13 +110,17 @@ export class AppGateway implements Gateway {
   // --- from the phone -------------------------------------------------------
 
   /** Accept a message. Idempotent on `id`, so the app can safely retry. */
-  async receive(input: { id: string; text: string; media: AppMedia[] }): Promise<AppMessage> {
+  async receive(
+    person: AppPerson,
+    input: { id: string; text: string; media: AppMedia[] },
+  ): Promise<AppMessage> {
+    const { threadId } = person;
     const { config, store, db } = this.deps;
     const [row] = await db
       .insert(appMessages)
       .values({
         id: input.id,
-        threadId: APP_THREAD,
+        threadId,
         role: 'user',
         text: sanitizePgText(input.text),
         media: input.media,
@@ -106,21 +128,28 @@ export class AppGateway implements Gateway {
       .onConflictDoNothing()
       .returning();
     const saved =
-      row ?? (await db.select().from(appMessages).where(eq(appMessages.id, input.id)))[0]!;
+      row ??
+      (
+        await db
+          .select()
+          .from(appMessages)
+          .where(and(eq(appMessages.id, input.id), eq(appMessages.threadId, threadId)))
+      )[0];
+    if (!saved) throw new Error('message id belongs to another conversation');
     const message = toMessage(saved);
     const event: ChannelEvent = {
       channel: this.channel,
-      threadId: APP_THREAD,
+      threadId,
       messageId: input.id,
-      senderId: 'app-owner',
-      senderName: config.owner.name,
+      senderId: person.senderId,
+      senderName: person.name,
       text: message.text,
       attachments: [],
       timestamp: saved.createdAt,
       isGroup: false,
-      isOwner: true,
+      isOwner: person.isOwner,
       isTrusted: true,
-      senderRole: 'owner',
+      senderRole: person.isOwner ? 'owner' : 'family',
     };
     // Also deduped, and run even on a retry: a crash between the two inserts must not lose it.
     const isNew = await store.appendInbound(
@@ -128,8 +157,8 @@ export class AppGateway implements Gateway {
       message.media.map((m) => attachmentRef(config.runtimeDir, m)),
     );
     if (isNew) {
-      this.emit({ type: 'message', message });
-      this.live.setTyping(true);
+      this.emit(threadId, { type: 'message', message });
+      this.liveFor(threadId).setTyping(true);
       void this.inbound?.(event).catch((err) =>
         log.error('app inbound handler failed', { err: String(err) }),
       );
@@ -138,12 +167,12 @@ export class AppGateway implements Gateway {
   }
 
   /** Messages before `before` (or the newest), oldest first. */
-  async history(limit: number, before?: number): Promise<AppMessage[]> {
+  async history(threadId: string, limit: number, before?: number): Promise<AppMessage[]> {
     const rows = await this.deps.db
       .select()
       .from(appMessages)
       .where(
-        and(eq(appMessages.threadId, APP_THREAD), before ? lt(appMessages.seq, before) : undefined),
+        and(eq(appMessages.threadId, threadId), before ? lt(appMessages.seq, before) : undefined),
       )
       .orderBy(desc(appMessages.seq))
       .limit(limit);
@@ -155,23 +184,24 @@ export class AppGateway implements Gateway {
    * events. Listens BEFORE reading, so nothing can fall in the gap.
    */
   async follow(
+    threadId: string,
     deviceId: string,
     afterSeq: number,
     push: (e: AppEvent) => void,
   ): Promise<() => void> {
     let queue: AppEvent[] | null = [];
     const listener = (e: AppEvent) => (queue ? queue.push(e) : push(e));
-    this.listeners.set(listener, deviceId);
+    this.listeners.set(listener, { deviceId, threadId });
     try {
       const missed = await this.deps.db
         .select()
         .from(appMessages)
-        .where(and(eq(appMessages.threadId, APP_THREAD), gt(appMessages.seq, afterSeq)))
+        .where(and(eq(appMessages.threadId, threadId), gt(appMessages.seq, afterSeq)))
         .orderBy(asc(appMessages.seq))
         .limit(500);
       for (const r of missed) push({ type: 'message', message: toMessage(r) });
       for (const e of queue) if (e.type === 'message') push(e);
-      for (const e of this.live.snapshot()) push(e);
+      for (const e of this.liveFor(threadId).snapshot()) push(e);
       push({ type: 'ready' });
       queue = null;
     } catch (err) {
@@ -219,9 +249,12 @@ export class AppGateway implements Gateway {
         media: media ? [media] : [],
       })
       .returning();
-    const draftId = this.live.claim(message.text);
-    this.live.setTyping(false);
-    this.emit({ type: 'message', message: toMessage(row!), ...(draftId ? { draftId } : {}) });
+    const draftId = this.liveFor(threadId).sent(message.text);
+    this.emit(threadId, {
+      type: 'message',
+      message: toMessage(row!),
+      ...(draftId ? { draftId } : {}),
+    });
     this.sentAt.set(threadId, Date.now());
 
     const result = media && {
@@ -236,7 +269,7 @@ export class AppGateway implements Gateway {
         .appendOutbound(threadId, id, message.text, this.channel, result)
         .catch((err) => log.error('app outbound history row lost', { err: String(err) }));
     }
-    void this.notify(message.text, media);
+    void this.notify(threadId, message.text, media);
     log.info('app message sent', { id, media: media?.kind ?? 'none' });
     return {
       messageId: id,
@@ -245,15 +278,18 @@ export class AppGateway implements Gateway {
     };
   }
 
-  /** Push to paired phones that aren't looking at the conversation right now. */
-  private async notify(text: string, media?: AppMedia): Promise<void> {
+  /** Push to this person's phones that aren't looking at the conversation right now. */
+  private async notify(threadId: string, text: string, media?: AppMedia): Promise<void> {
     try {
-      const watching = new Set(this.listeners.values());
+      const watching = new Set([...this.listeners.values()].map((l) => l.deviceId));
       const devices = await this.deps.db
         .select()
         .from(appDevices)
         .where(and(eq(appDevices.revoked, false), isNotNull(appDevices.pushToken)));
-      const tokens = devices.filter((d) => !watching.has(d.id)).map((d) => d.pushToken!);
+      const tokens = devices
+        .filter((d) => appPerson(this.deps.config, d.identity)?.threadId === threadId)
+        .filter((d) => !watching.has(d.id))
+        .map((d) => d.pushToken!);
       if (tokens.length === 0) return;
       const body = text.trim() || (media?.kind === 'video' ? 'Sent a video' : 'Sent a photo');
       const dead = await (this.deps.push ?? sendPush)(tokens, body);
@@ -275,8 +311,9 @@ export class AppGateway implements Gateway {
     return this.sentAt.get(threadId);
   }
 
-  private emit(e: AppEvent): void {
-    for (const fn of this.listeners.keys()) {
+  private emit(threadId: string, e: AppEvent): void {
+    for (const [fn, listener] of this.listeners) {
+      if (listener.threadId !== threadId) continue;
       try {
         fn(e);
       } catch {

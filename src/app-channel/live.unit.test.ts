@@ -33,7 +33,7 @@ describe('LiveFolder', () => {
     say('lo ');
     say('there');
     expect(drafts().map((e) => e.text)).toEqual(['Hel', 'Hello', 'Hello there']);
-    expect(live.claim('Hello there')).toBe(drafts()[0]!.id);
+    expect(live.sent('Hello there')).toBe(drafts()[0]!.id);
     live.handle({ type: 'done', run: run('r1', 'finished') });
     expect(events.some((e) => e.type === 'discard')).toBe(false);
   });
@@ -56,9 +56,9 @@ describe('LiveFolder', () => {
     chunk({ type: 'start-step' });
     say('All done.');
     expect(new Set(drafts().map((e) => e.id)).size).toBe(2);
-    expect(live.claim('A scheduled reminder')).toBeUndefined();
-    expect(live.claim('On it.')).toBe(drafts()[0]!.id);
-    expect(live.claim('All done.')).toBe(drafts()[1]!.id);
+    expect(live.sent('A scheduled reminder')).toBeUndefined();
+    expect(live.sent('On it.')).toBe(drafts()[0]!.id);
+    expect(live.sent('All done.')).toBe(drafts()[1]!.id);
   });
 
   it('shows activity during tools and stops when the run ends', () => {
@@ -66,6 +66,13 @@ describe('LiveFolder', () => {
     expect(events.at(-1)).toEqual({ type: 'typing', on: true, activity: 'Using home assistant' });
     live.handle({ type: 'done', run: run('r1', 'finished') });
     expect(events.at(-1)).toEqual({ type: 'typing', on: false });
+  });
+
+  it('keeps showing activity when the message announcing a tool lands after it starts', () => {
+    say('On it.');
+    chunk({ type: 'tool-input-start', toolCallId: 'c', toolName: 'recall_history' });
+    live.sent('On it.');
+    expect(events.at(-1)).toEqual({ type: 'typing', on: true, activity: 'Checking memory' });
   });
 
   it('streams no private working notes in narrated mode', () => {

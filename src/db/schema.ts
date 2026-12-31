@@ -191,6 +191,9 @@ export const accessRequests = pgTable(
     /** One-time approval secret; only ever delivered to the owner's DM. */
     secret: text('secret').notNull(),
     deviceHint: text('device_hint'),
+    /** Set for a Sunny app sign-in: the roster identity asked to approve it. Null = a dashboard
+     *  request. One kind of approval must never be spent as the other. */
+    appIdentity: text('app_identity'),
     status: text('status').notNull().default('pending'), // 'pending' | 'approved' | 'denied' | 'expired' | 'consumed'
     /** The session minted when the approved request is exchanged (one-time). */
     sessionId: uuid('session_id'),
@@ -376,7 +379,9 @@ export const appMessages = pgTable(
 export const appDevices = pgTable('app_devices', {
   id: uuid('id').primaryKey().defaultRandom(),
   deviceHint: text('device_hint'),
-  /** Expo push token, once the owner allows notifications. */
+  /** Whose phone: a roster identity. Null = the owner. */
+  identity: text('identity'),
+  /** Expo push token, once they allow notifications. */
   pushToken: text('push_token'),
   revoked: boolean('revoked').notNull().default(false),
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
