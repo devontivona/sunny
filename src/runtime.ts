@@ -1,5 +1,5 @@
 import { getRun, start as startWorkflow } from 'workflow/api';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { runScheduledJob } from '../workflows/scheduledJob.js';
 import { DurableTurnRouter } from './agent/durableRouter.js';
 import { DelegationSupervisor, labelOf } from './agent/delegationSupervisor.js';
@@ -7,6 +7,7 @@ import { Babysitter } from './agent/babysitter.js';
 import { reportToParent } from './agent/delegation.js';
 import { readRunHealth } from './agent/runHealth.js';
 import { readRunTrail } from './agent/runTrail.js';
+import { listTurnsInFlight, type TurnInFlight } from './agent/turnsInFlight.js';
 import { ScheduledRunSupervisor } from './scheduler/runSupervisor.js';
 import { mkdirSync } from 'node:fs';
 import { loadConfig, scratchDir, type SunnyConfig } from './config/index.js';
@@ -309,7 +310,7 @@ async function start(): Promise<Runtime> {
     // inside its thread's serial worker, so the recovery pass below queues BEHIND it instead of
     // racing it into a duplicate reply (2026-07-05: the old 30s global await expired under a
     // healthy 7-minute orphan and recovery double-answered the same inbound — the PR #29 class).
-    await adoptOrphanConversationRuns(db, durableRouter);
+    await adoptOrphanConversationRuns(durableRouter);
     const unprocessed = await store.findUnprocessedInbound();
     if (unprocessed.length > 0) {
       log.info('recovering un-answered messages', { count: unprocessed.length });
@@ -515,33 +516,23 @@ async function reattachRunningChildren(db: Db, supervisor: DelegationSupervisor)
 }
 
 /**
- * Adopt any `runConversation` runs still RUNNING at startup into the router (durable-main-loop
+ * Adopt any `runConversation` runs still in flight at startup into the router (durable-main-loop
  * restart-orphan safety). A turn-run in flight when the gateway died resumes in the WDK world;
  * the router drives it exactly like a fresh turn (bridge/typing/watchdog) inside the thread's
- * serial worker, so recovery for that thread queues behind it — never a duplicate run. The
- * thread id comes from the run record's serialized input (the WDK devalue text format,
- * `devl[[…],{"threadId":"…"}…]`); a run whose thread id can't be recovered falls back to a
- * bounded bare await (the pre-adoption behavior). Failures (e.g. a code-change replay
- * divergence) surface through the router's normal turn-failure path; recovery then handles
- * those messages.
+ * serial worker, so recovery for that thread queues behind it — never a duplicate run. A run
+ * whose thread id can't be read falls back to a bounded bare await (the pre-adoption behavior).
+ * Failures (e.g. a code-change replay divergence) surface through the router's normal
+ * turn-failure path; recovery then handles those messages.
  */
-async function adoptOrphanConversationRuns(db: Db, router: DurableTurnRouter): Promise<void> {
-  let rows: { id: string; threadId?: string }[] = [];
+async function adoptOrphanConversationRuns(router: DurableTurnRouter): Promise<void> {
+  let rows: TurnInFlight[];
   try {
-    const res = await db.execute(sql`
-      select id, convert_from(input_cbor, 'utf8') as input_text from workflow.workflow_runs
-      where name like '%runConversation%' and status = 'running'
-      order by created_at asc limit 50
-    `);
-    rows = (
-      (res as unknown as { rows: { id: string; input_text: string | null }[] }).rows ?? []
-    ).map((r) => ({
-      id: String(r.id),
-      threadId: /"threadId":"([^"]+)"/.exec(r.input_text ?? '')?.[1],
-    }));
+    const { getWorld } = await import('workflow/runtime');
+    rows = await listTurnsInFlight(getWorld());
   } catch (err) {
-    // WDK tables absent (e.g. first boot) or unreadable — nothing to adopt.
-    log.debug('orphan-run query skipped', { err: String(err) });
+    // Expected once on a brand-new database, before the workflow tables exist. Otherwise startup
+    // continues, but any turn that was interrupted may now be answered twice.
+    log.warn('could not list in-flight conversation runs', { err: String(err) });
     return;
   }
   if (rows.length === 0) return;
@@ -551,10 +542,10 @@ async function adoptOrphanConversationRuns(db: Db, router: DurableTurnRouter): P
   });
   const unrouted: Promise<unknown>[] = [];
   for (const row of rows) {
-    const run = getRun(row.id);
+    const run = getRun(row.runId);
     if (row.threadId) {
       router.adoptRun(row.threadId, {
-        runId: row.id,
+        runId: row.runId,
         returnValue: run.returnValue as Promise<void>,
         cancel: () => (run as unknown as { cancel: () => Promise<void> }).cancel(),
       });
