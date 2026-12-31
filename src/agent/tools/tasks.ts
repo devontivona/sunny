@@ -13,7 +13,6 @@ import {
   type Task,
   type TaskPerson,
 } from '../../tasks/index.js';
-import { isDay } from '../../tasks/status.js';
 import type { TaskListInput, TaskScope, TaskWriteInput } from './taskSpecs.js';
 
 interface Deps {
@@ -70,8 +69,6 @@ export async function execTaskWrite(
   if (status === 'needs_you' && !ask)
     return 'ERROR: needs_you requires `ask`: the one thing you need them to do.';
   if (ask && status !== 'needs_you') return 'ERROR: `ask` only goes with status needs_you.';
-  const due = input.due === '' ? null : input.due;
-  if (due && !isDay(due)) return 'ERROR: due must be a real date as YYYY-MM-DD.';
   if (title !== undefined && !title.trim()) return 'ERROR: the title is empty.';
   const text = input.update?.trim();
   const update = text ? ({ by: 'sunny', text } as const) : undefined;
@@ -82,7 +79,6 @@ export async function execTaskWrite(
     ask,
     source,
     sourceUrl: sourceUrl === '' ? null : sourceUrl,
-    due,
   };
 
   let task: Task | null;
@@ -122,6 +118,6 @@ export async function execTaskWrite(
     );
   }
   if (!task) return 'ERROR: that task no longer exists.';
-  asAppGateway(gateway)?.tasksChanged(person.threadId);
+  asAppGateway(gateway)?.tasksChanged(person.threadId, scope.unattended ? undefined : task);
   return `${id ? 'Updated' : 'Created'}${note}: ${taskLine(task)}`;
 }

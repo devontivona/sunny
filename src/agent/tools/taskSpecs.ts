@@ -33,10 +33,6 @@ const write = z.object({
     .optional()
     .describe('Where it came from, in a few words: "Email from Ricky", "Chat", "Heartbeat".'),
   sourceUrl: z.string().optional().describe('A link to the source, if there is one.'),
-  due: z
-    .string()
-    .optional()
-    .describe('YYYY-MM-DD. Only a real deadline, never a guess. Empty string clears it.'),
   update: z
     .string()
     .optional()

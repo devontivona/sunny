@@ -2,7 +2,7 @@ import type { UIMessageChunk } from 'ai';
 import { NO_REPLY_SENTINEL } from '../agent/delivery.js';
 import { finalizeSpeech } from '../agent/voice.js';
 import type { LiveEvent } from '../observability/live.js';
-import type { AppMessage } from './gateway.js';
+import type { AppMessage, MessageTask } from './gateway.js';
 
 /** Server → app events, sent as SSE `data:` JSON. */
 export type AppEvent =
@@ -57,6 +57,9 @@ export class LiveFolder {
   private runId = '';
   private running = false;
   private step = 0;
+  /** The task the next run was asked about, then the ones this run is about, by id. */
+  private next: MessageTask | null = null;
+  private tasks = new Map<string, MessageTask>();
 
   constructor(
     private readonly emit: (e: AppEvent) => void,
@@ -79,13 +82,33 @@ export class LiveFolder {
       if (ev.run.runId !== this.runId) {
         this.clearDrafts();
         this.runId = ev.run.runId;
+        this.tasks.clear();
+        if (this.next) this.touched(this.next);
+        this.next = null;
         this.setTyping(true);
       }
     } else if (ev.type === 'done') {
       this.running = false;
+      this.tasks.clear();
       this.clearDrafts();
       this.setTyping(false);
     } else if (ev.type === 'chunk') this.chunk(ev.chunk);
+  }
+
+  /** They sent something, about this task or none. */
+  asked(task: MessageTask | null): void {
+    if (this.running && task) this.touched(task);
+    else this.next = task;
+  }
+
+  /** This run is about this task. */
+  touched({ id, title }: MessageTask): void {
+    this.tasks.set(id, { id, title });
+  }
+
+  /** The task to label a message with: only when the run is about exactly one. */
+  about(): MessageTask | null {
+    return this.running && this.tasks.size === 1 ? [...this.tasks.values()][0]! : null;
   }
 
   setTyping(on: boolean, activity?: string): void {

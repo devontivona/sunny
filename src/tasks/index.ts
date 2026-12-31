@@ -29,7 +29,7 @@ export interface Task {
   ask: string | null;
   source: string;
   sourceUrl: string | null;
-  /** YYYY-MM-DD */
+  /** YYYY-MM-DD. Not shown to Sunny or in the app for now; only kept. */
   due: string | null;
   updates: TaskUpdate[];
   createdAt: string;
@@ -93,13 +93,13 @@ const toTask = (r: TaskRow): Task => ({
   updatedAt: r.updatedAt.toISOString(),
 });
 
-/** Open tasks: due ones first by date, then the most recently touched. */
+/** Open tasks, the most recently touched first. */
 export async function openTasks(db: Db, person: string): Promise<Task[]> {
   const rows = await db
     .select()
     .from(tasks)
     .where(and(eq(tasks.person, person), inArray(tasks.status, [...OPEN_STATUSES])))
-    .orderBy(sql`${tasks.due} ASC NULLS LAST`, desc(tasks.updatedAt), asc(tasks.id))
+    .orderBy(desc(tasks.updatedAt), asc(tasks.id))
     .limit(MAX_OPEN);
   return rows.map(toTask);
 }
@@ -261,7 +261,7 @@ const NOTE_MAX = 40;
 export function taskLine(t: Task): string {
   const last = t.updates.at(-1);
   return [
-    `[${t.id}] ${t.title} (${t.status.replace('_', ' ')}${t.due ? `, due ${t.due}` : ''})`,
+    `[${t.id}] ${t.title} (${t.status.replace('_', ' ')})`,
     t.ask ? ` · you asked: ${t.ask.replace(/\s+/g, ' ').slice(0, 160)}` : '',
     last ? ` · ${last.at.slice(0, 10)}: ${last.text.replace(/\s+/g, ' ').slice(0, 160)}` : '',
   ].join('');

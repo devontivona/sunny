@@ -382,6 +382,8 @@ export const appMessages = pgTable(
     media: jsonb('media').notNull().default([]),
     /** The task this message is about: `{ id, title }`, as it was named when sent. */
     task: jsonb('task'),
+    /** Things shown other than text and media, as AI SDK data parts. See `AppPart`. */
+    parts: jsonb('parts').notNull().default([]),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('app_messages_thread_idx').on(t.threadId, t.seq)],

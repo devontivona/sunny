@@ -13,6 +13,7 @@ import { AuthStore } from '../dashboard/auth/store.js';
 import { accessRequests, appDevices, messages } from '../db/schema.js';
 import { videoSheetPath } from '../gateway/media.js';
 import { ConversationStore } from '../gateway/store.js';
+import { getLiveBus } from '../observability/live.js';
 import { AppAuth } from './auth.js';
 import { AppGateway } from './gateway.js';
 import type { AppEvent } from './live.js';
@@ -87,12 +88,40 @@ describe('tasks', () => {
   });
 });
 
-it('passes a tap to Sunny once, with their authority, and keeps it out of the chat', async () => {
-  await app.tap(owner, 'task-abcd1234-created', 'Start it');
-  await app.tap(owner, 'task-abcd1234-created', 'Start it');
-  expect(inbound).toHaveBeenCalledTimes(1);
-  expect((await tdb.db.select().from(messages))[0]).toMatchObject({ isOwner: true });
-  expect(await app.history(OWNER_THREAD, 10)).toEqual([]);
+describe('a tap on a task', () => {
+  const task = { id: 'abcd1234', title: 'Book the ferry' };
+  const part = { type: 'data-task-action', data: { action: 'done', note: 'Kate did' } } as const;
+
+  it('reaches Sunny once, with their authority, and shows as what they did', async () => {
+    await app.tap(owner, 'tap-1', { task, part, text: 'I did it' });
+    await app.tap(owner, 'tap-1', { task, part, text: 'I did it' });
+    expect(inbound).toHaveBeenCalledTimes(1);
+    const rows = await tdb.db.select().from(messages);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ isOwner: true, text: 'I did it' });
+    const shown = await app.history(OWNER_THREAD, 10);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({ role: 'user', text: '', task, parts: [part] });
+  });
+
+  it('can be shown without waking Sunny', async () => {
+    await app.tap(owner, 'tap-2', { task, part, text: null });
+    expect(inbound).not.toHaveBeenCalled();
+    expect(await app.history(OWNER_THREAD, 10)).toHaveLength(1);
+  });
+
+  it('labels the reply with the task', async () => {
+    await app.start();
+    await app.tap(owner, 'tap-3', { task, part, text: 'I did it' });
+    const bus = getLiveBus();
+    bus.registerTurn({ runId: 'tap-run', threadId: OWNER_THREAD, kind: 'conversation' } as never);
+    await app.send(OWNER_THREAD, { text: 'All set' });
+    bus.finishTurn('tap-run', 'finished');
+    await app.send(OWNER_THREAD, { text: 'Unrelated' });
+    const [, reply, later] = await app.history(OWNER_THREAD, 10);
+    expect(reply).toMatchObject({ text: 'All set', task });
+    expect(later!.task).toBeNull();
+  });
 });
 
 describe('conversation', () => {

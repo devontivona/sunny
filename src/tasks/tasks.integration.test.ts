@@ -33,13 +33,11 @@ const idOf = (result: string) => /\[([0-9a-f]{8})\]/.exec(result)![1]!;
 
 describe('task_write', () => {
   it('creates what a person asked for, and logs updates in order', async () => {
-    const id = idOf(
-      await execTaskWrite(deps, chat, { title: 'Book the ferry', due: '2027-01-09' }),
-    );
+    const id = idOf(await execTaskWrite(deps, chat, { title: 'Book the ferry' }));
     await execTaskWrite(deps, chat, { id, status: 'in_progress', update: 'Two sailings left' });
     await execTaskWrite(deps, chat, { id, update: 'Held the 9:40' });
     const task = (await getTask(tdb.db, 'owner', id))!;
-    expect(task).toMatchObject({ status: 'in_progress', due: '2027-01-09' });
+    expect(task).toMatchObject({ status: 'in_progress' });
     expect(task.updates.map((u) => u.text)).toEqual(['Two sailings left', 'Held the 9:40']);
     expect(await execTaskList(deps, chat, { id })).toContain('you: Held the 9:40');
   });
@@ -91,7 +89,6 @@ describe('task_write', () => {
   });
 
   it('refuses an impossible date and an empty title', async () => {
-    expect(await execTaskWrite(deps, chat, { title: 'x', due: '2027-02-30' })).toMatch(/^ERROR/);
     expect(await execTaskWrite(deps, chat, { title: '  ' })).toMatch(/^ERROR/);
     expect(isDay('tomorrow')).toBe(false);
   });
@@ -114,15 +111,14 @@ describe('whose list', () => {
   });
 });
 
-it('puts dated tasks first in the note, and nothing when there are none', async () => {
+it('puts the latest task first in the note, without its due date, and nothing when there are none', async () => {
   expect(openTasksNote('Devon', [])).toBeNull();
-  await createTask(tdb.db, 'owner', { title: 'someday', status: 'in_progress' });
-  await createTask(tdb.db, 'owner', { title: 'later', status: 'in_progress', due: '2027-03-01' });
-  await createTask(tdb.db, 'owner', { title: 'soon', status: 'in_progress', due: '2027-01-02' });
+  await createTask(tdb.db, 'owner', { title: 'older', status: 'in_progress', due: '2027-01-02' });
+  await createTask(tdb.db, 'owner', { title: 'newer', status: 'in_progress' });
   await createTask(tdb.db, 'owner', { title: 'over', status: 'done' });
   const open = await openTasks(tdb.db, 'owner');
-  expect(open.map((t) => t.title)).toEqual(['soon', 'later', 'someday']);
-  expect(openTasksNote('Devon', open)).toContain('soon (in progress, due 2027-01-02)');
+  expect(open.map((t) => t.title)).toEqual(['newer', 'older']);
+  expect(openTasksNote('Devon', open)).toContain('older (in progress)');
 });
 
 it('returns the same task when a phone retries, and refuses another person’s id', async () => {
