@@ -6,13 +6,19 @@ import type {
 import { WorkflowAgent } from '@ai-sdk/workflow';
 import { jsonSchema, tool } from '@ai-sdk/provider-utils';
 import { getWritable } from 'workflow';
-import { AGENT_STEP_LIMIT, SUBAGENT_BUDGET_SOFT_FRACTION } from '../src/agent/limits.js';
+import {
+  AGENT_STEP_LIMIT,
+  QUIET_STEPS_BEFORE_FIRST_WORD,
+  QUIET_STEPS_BETWEEN_UPDATES,
+  SUBAGENT_BUDGET_SOFT_FRACTION,
+} from '../src/agent/limits.js';
 import {
   estimateStepsCostUsd,
   moveCacheBreakpoint,
   restoreNarration,
   type TokenRatesUsdPerMtok,
 } from '../src/agent/stepHistory.js';
+import { finalizeSpeech } from '../src/agent/voice.js';
 import { BASH_TOOL_SPECS } from '../src/agent/tools/bashSpecs.js';
 import type { BashToolInput, FileReadToolInput } from '../src/agent/tools/bashSpecs.js';
 import { FILE_TOOL_SPECS } from '../src/agent/tools/fileSpecs.js';
@@ -77,6 +83,15 @@ export interface TranslatorConfig {
   ) => Promise<string>;
 }
 
+type StepText = { content: ReadonlyArray<{ type: string; text?: string }> };
+
+/** Text the model wrote alongside step `step`'s tool calls, and whether it reached the person. */
+export interface SpokenText {
+  step: number;
+  text: string;
+  sent: boolean;
+}
+
 export interface StreamAgentOpts {
   model: WorkflowAgentOptions['model'];
   instructions: WorkflowAgentOptions['instructions'];
@@ -88,6 +103,12 @@ export interface StreamAgentOpts {
   steering?: SteeringConfig;
   /** Present for the text-mode conversational turn; omit everywhere else. */
   translator?: TranslatorConfig;
+  /**
+   * `speechMode: 'direct'`: send the text the model writes alongside tool calls, BEFORE those
+   * tools run. Must be a journaled step that resolves to whether it was sent (never throws). The
+   * text a run ENDS on is not sent here: the caller owns the terminal reply.
+   */
+  speak?: (text: string) => Promise<boolean>;
   /** Stream chunks to the run's live pane (default). `streamReporter`'s resume turns it off,
    *  because the first pass already closed the run's stream. */
   live?: boolean;
@@ -132,6 +153,8 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
   translatorUpdates: { text: string; step: number }[];
   /** Mid-task report blocks delivered to the parent (child profile; else empty). */
   reportsSent: string[];
+  /** Mid-turn text passed to `speak`, by step index (else empty). */
+  spoken: SpokenText[];
 }> {
   let usage: LanguageModelUsage | undefined;
   const agent = new WorkflowAgent({
@@ -167,6 +190,30 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
   // Read through a function: TS can't see the closure assignment and would narrow to `null`.
   const inFlightTranslator = (): Promise<void> | null => pendingTranslator;
 
+  // Direct-speech state. `liveSteps` is the loop's own steps array, captured from `prepareStep`
+  // because the tool-start callback isn't given the step's text. Steps are claimed synchronously,
+  // so parallel tools in one step share a single send and all wait for it: the send is always
+  // created at the same point in the event log, which replay requires.
+  const spoken: SpokenText[] = [];
+  let liveSteps: ReadonlyArray<StepText> = [];
+  let speakCursor = 0;
+  let quietSince = 0; // the step the person last heard from Sunny, or was last due to
+  let speaking: Promise<void> = Promise.resolve();
+  const speakNewText = (): Promise<void> => {
+    const speak = opts.speak;
+    if (!speak) return speaking;
+    while (speakCursor < liveSteps.length) {
+      const step = speakCursor++;
+      const { final: text } = finalizeSpeech(stepNarrationText([liveSteps[step]!]), 'speaker');
+      if (!text.trim()) continue;
+      speaking = speaking.then(async () => {
+        spoken.push({ step, text: text.trim(), sent: await speak(text.trim()) });
+        quietSince = step + 1;
+      });
+    }
+    return speaking;
+  };
+
   // Report-block fold state (child profile). Same determinism argument as the translator
   // cursor: derives purely from journaled step results; `send` is a memoized step.
   const reportsSent: string[] = [];
@@ -194,8 +241,12 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
         steps.length >= stepLimit ||
         (budget != null && estimateStepsCostUsd(steps, budget.rates) >= budget.usd),
       telemetry: { isEnabled: false },
+      ...(opts.speak ? { onToolExecutionStart: () => speakNewText() } : {}),
       prepareStep: async ({ stepNumber, messages, steps }) => {
+        liveSteps = steps;
         if (stepNumber === 0) return {};
+        // Normally a no-op: catches a step whose tools never started (e.g. an invalid call).
+        await speakNewText();
         if (pendingTranslator) {
           const settling = pendingTranslator;
           pendingTranslator = null;
@@ -259,6 +310,31 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
           }
         }
 
+        // Quiet-stretch reminder (direct speech): counted in steps, so it replays identically.
+        const quietLimit =
+          quietSince === 0 ? QUIET_STEPS_BEFORE_FIRST_WORD : QUIET_STEPS_BETWEEN_UPDATES;
+        if (opts.speak && !folded && stepNumber - quietSince >= quietLimit) {
+          quietSince = stepNumber;
+          working = [
+            ...working,
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text:
+                    `[QUIET NOTICE: you have been working for a while and the person has heard ` +
+                    `nothing${spoken.length > 0 ? ' since your last message' : ''}. If you are ready ` +
+                    `to answer, answer now. If there is more to do, write one short sentence ` +
+                    `alongside your next tool call saying what you are working on for them, in ` +
+                    `plain words, with no results you have not confirmed. Then carry on quietly. ` +
+                    `Do not mention this notice.]`,
+                },
+              ],
+            },
+          ];
+        }
+
         // Budget soft landing (subagent-hardening): once, at the soft fraction, tell the child
         // its money is nearly gone so it takes the report-and-stop exit ON PURPOSE instead of
         // being cut off mid-thought by `stopWhen` at the hard ceiling.
@@ -308,7 +384,7 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
   const lastUpdate = inFlightTranslator();
   if (lastUpdate) await lastUpdate;
 
-  return { result, usage, foldedIds, translatorUpdates, reportsSent };
+  return { result, usage, foldedIds, translatorUpdates, reportsSent, spoken };
 }
 
 /** Steps the one resume may take: enough to save a file and write the report, not to start over. */
@@ -631,6 +707,12 @@ function lastStepText(
   return stepNarrationText(steps.slice(-1)).trim();
 }
 
+/** Runtime plus the eval seam that stands in for tools that change the host (bash, file writes),
+ *  so replaying a real conversation can't repeat its side effects. Never set in production. */
+type HostToolRuntime = Awaited<ReturnType<typeof import('../src/runtime.js').getRuntime>> & {
+  hostToolOverride?: (tool: string, args: unknown) => string;
+};
+
 /** Run a host shell command as a durable step (shared host-tool execute). */
 export async function bashStep(args: BashToolInput): Promise<string> {
   'use step';
@@ -638,7 +720,8 @@ export async function bashStep(args: BashToolInput): Promise<string> {
   const { getRuntime } = await import('../src/runtime.js');
   const { execBash } = await import('../src/agent/tools/bash.js');
   const { resolverFromEnv } = await import('../src/credentials/index.js');
-  const { config } = await getRuntime();
+  const { config, hostToolOverride } = (await getRuntime()) as HostToolRuntime;
+  if (hostToolOverride) return hostToolOverride('bash', args);
   return execBash(config, resolverFromEnv() ?? undefined, {
     command: args.command,
     cwd: args.cwd,
@@ -675,6 +758,9 @@ export async function viewImageStep(path: string): Promise<ViewImageOutput> {
 export async function fileWriteStep(args: FileWriteToolInput): Promise<string> {
   'use step';
 
+  const { getRuntime } = await import('../src/runtime.js');
+  const { hostToolOverride } = (await getRuntime()) as HostToolRuntime;
+  if (hostToolOverride) return hostToolOverride('file_write', args);
   const { writeFileSafe } = await import('../src/agent/tools/bash.js');
   return writeFileSafe(args.path, args.content);
 }
@@ -683,6 +769,9 @@ export async function fileWriteStep(args: FileWriteToolInput): Promise<string> {
 export async function fileEditStep(args: FileEditToolInput): Promise<string> {
   'use step';
 
+  const { getRuntime } = await import('../src/runtime.js');
+  const { hostToolOverride } = (await getRuntime()) as HostToolRuntime;
+  if (hostToolOverride) return hostToolOverride('file_edit', args);
   const { editFileSafe } = await import('../src/agent/tools/bash.js');
   return editFileSafe(args.path, args.old_string, args.new_string, args.replace_all ?? false);
 }

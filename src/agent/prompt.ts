@@ -206,7 +206,7 @@ export function buildSystemPrompt(
   const base = [
     ...identityIntro(owner),
     ``,
-    ...howYouSpeakText(owner),
+    ...howYouSpeakText(owner, config.speechMode),
     ``,
     ...imessageNorms(owner),
     ``,
@@ -357,9 +357,9 @@ export function buildSubagentPrompt(
  * comes from the shared voice layer (`voiceBlock`, unified-voice-layer D-VL3) — this function
  * only adds the interactive-conversation framing around it.
  */
-function howYouSpeakText(owner: string): string[] {
+function howYouSpeakText(owner: string, mode: SunnyConfig['speechMode']): string[] {
   return [
-    ...voiceBlock({ lane: 'speaker', subject: owner }),
+    ...voiceBlock({ lane: 'speaker', subject: owner, mode }),
     `- Your final text must stand on its own as the complete reply: by the time it arrives, the`,
     `  work is done — so never end a turn on "let me check…" or "one sec"; end it on the answer.`,
     `  (For genuinely long work, delegate it instead and say you're on it.)`,

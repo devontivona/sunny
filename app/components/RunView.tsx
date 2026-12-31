@@ -203,8 +203,16 @@ const NO_REPLY = '<no-reply/>';
  *  parts AFTER the last tool part render at full color; text between tool calls is
  *  interim working notes (dimmed). While streaming, the trailing text is the
  *  reply-in-progress — it renders full-color as it streams and re-dims if another
- *  tool call follows (the "currently speaking" effect, correct on both counts). */
-export function MessageParts({ parts }: { parts: readonly AnyPart[] }) {
+ *  tool call follows (the "currently speaking" effect, correct on both counts).
+ *
+ *  `allTextSent` (turns under `speechMode: 'direct'`): every text part was sent, so none dim. */
+export function MessageParts({
+  parts,
+  allTextSent = false,
+}: {
+  parts: readonly AnyPart[];
+  allTextSent?: boolean;
+}) {
   let lastToolIdx = -1;
   parts.forEach((p, i) => {
     if (p.type === 'dynamic-tool' || p.type.startsWith('tool-')) lastToolIdx = i;
@@ -212,7 +220,7 @@ export function MessageParts({ parts }: { parts: readonly AnyPart[] }) {
   return (
     <>
       {parts.map((part, i) => (
-        <Part key={i} part={part} delivered={i > lastToolIdx} />
+        <Part key={i} part={part} delivered={allTextSent || i > lastToolIdx} />
       ))}
     </>
   );
@@ -268,6 +276,11 @@ function Part({ part, delivered }: { part: AnyPart; delivered: boolean }) {
         {text}
       </div>
     ) : null;
+  }
+  // Mid-turn text whose send failed: the person never received it.
+  if (part.type === 'data-unsent') {
+    const text = (part as { data?: { text?: string } }).data?.text;
+    return text ? <div className="my-xs text-warning">[not sent] {text}</div> : null;
   }
   if (part.type === 'dynamic-tool' || part.type.startsWith('tool-')) {
     return <ToolPart part={part as unknown as ToolPartShape} />;

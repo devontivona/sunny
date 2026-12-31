@@ -26,6 +26,7 @@ import { defaultRedactor } from '../observability/redact.js';
 import {
   extractFinalText,
   extractInterimText,
+  isDirectSpeech,
   extractTranslatorUpdates,
 } from '../agent/delivery.js';
 
@@ -768,6 +769,7 @@ function toConversationMessage(row: typeof messages.$inferSelect, senderRole: Ro
       senderName: row.senderName ?? null,
       senderRole,
       delivered: [text || row.text].filter(Boolean),
+      allTextSent: false,
       attachments,
       scratch: null,
       delivery: null,
@@ -782,20 +784,29 @@ function toConversationMessage(row: typeof messages.$inferSelect, senderRole: Ro
   // parts in tool mode; the interim narration in text mode).
   const uiParts = parts as unknown as Parameters<typeof extractFinalText>[0];
   const textMode = meta.delivered === 'text';
-  const delivered = textMode
-    ? [
-        ...extractTranslatorUpdates(uiParts).map((u) => u.text),
-        // The <no-reply/> sentinel persists in the row but was never delivered.
-        ...[finalizeSpeech(extractFinalText(uiParts), 'speaker').final].filter(Boolean),
-      ]
-    : parts.map(sendMessageText).filter((t): t is string => t !== null);
+  // `speechMode: 'direct'` rows: every text part was sent, so there is no scratch.
+  const direct = isDirectSpeech(meta);
+  const delivered = direct
+    ? parts
+        .map(textOfPart)
+        .map((t) => finalizeSpeech(t ?? '', 'speaker').final.trim())
+        .filter(Boolean)
+    : textMode
+      ? [
+          ...extractTranslatorUpdates(uiParts).map((u) => u.text),
+          // The <no-reply/> sentinel persists in the row but was never delivered.
+          ...[finalizeSpeech(extractFinalText(uiParts), 'speaker').final].filter(Boolean),
+        ]
+      : parts.map(sendMessageText).filter((t): t is string => t !== null);
   const scratch = (
-    textMode
-      ? extractInterimText(uiParts)
-      : parts
-          .map(textOfPart)
-          .filter((t): t is string => t !== null)
-          .join('\n')
+    direct
+      ? ''
+      : textMode
+        ? extractInterimText(uiParts)
+        : parts
+            .map(textOfPart)
+            .filter((t): t is string => t !== null)
+            .join('\n')
   ).trim();
   return {
     id: row.id,
@@ -803,7 +814,8 @@ function toConversationMessage(row: typeof messages.$inferSelect, senderRole: Ro
     timestamp: row.timestamp.toISOString(),
     senderName: row.senderName ?? null,
     senderRole: null as Role,
-    delivered: delivered.length > 0 ? delivered : row.text ? [row.text] : [],
+    delivered: delivered.length > 0 || direct ? delivered : row.text ? [row.text] : [],
+    allTextSent: direct,
     attachments,
     scratch: scratch || null,
     delivery: typeof meta.delivered === 'string' ? meta.delivered : null,

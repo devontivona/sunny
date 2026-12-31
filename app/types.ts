@@ -152,6 +152,8 @@ export interface ConversationMessage {
   attachments: MessageAttachment[];
   /** Assistant's retained private scratch (never delivered); null for users. */
   scratch: string | null;
+  /** Turns under `speechMode: 'direct'`: every text part was sent. */
+  allTextSent?: boolean;
   delivery: string | null;
   /** Whether this turn required the delivery-recovery backstop ("de-poisoning") —
    *  the same signal as the Activity "Backstop" column; drives the [R] marker. */

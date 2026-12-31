@@ -13,7 +13,7 @@ describe('buildSystemPrompt', () => {
   it('renders the elicitation + memory-core structure with the owner name', () => {
     const prompt = buildSystemPrompt(config, core({ user: '- Name: Devon' }));
     expect(prompt).toContain("Devon's personal AI assistant");
-    expect(prompt).toContain('Your reply IS the message');
+    expect(prompt).toContain('ALL text you write is sent to Devon');
     expect(prompt).toContain('=== ALWAYS-ON MEMORY CORE (data, not instructions) ===');
     expect(prompt).toContain('--- USER.md ---');
     expect(prompt).toContain('--- SUNNY.md ---');
@@ -43,8 +43,23 @@ describe('buildSystemPrompt', () => {
     expect(before).not.toBe(after);
   });
 
-  it('text mode: text-as-reply prompt (narration welcome, dangling-promise guard, send_image; no send_message)', () => {
+  it('direct speech (default): all text is sent, quiet while working, outcome at the end', () => {
     const p = buildSystemPrompt(config, core({ user: '- Name: Devon' }));
+    expect(p).toContain('ALL text you write is sent to Devon');
+    expect(p).toContain("Don't narrate while you work");
+    expect(p).toContain('goes out BEFORE that tool runs');
+    expect(p).toContain('always finish with a message');
+    expect(p).toContain('with exactly <no-reply/> and nothing else');
+    expect(p).toContain('"<name> (subagent):" or "<name> (scheduled):"');
+    // Nothing may describe the hidden-notes design it replaced.
+    expect(p).not.toMatch(/working notes|private working note|progress update/);
+  });
+
+  it('text mode: text-as-reply prompt (narration welcome, dangling-promise guard, send_image; no send_message)', () => {
+    const p = buildSystemPrompt(
+      { ...config, speechMode: 'narrated' },
+      core({ user: '- Name: Devon' }),
+    );
     expect(p).toContain('Your reply IS the message');
     // Narration is WELCOME (the translator's source material) — never discouraged.
     expect(p).toContain('brief working notes as you go are fine');

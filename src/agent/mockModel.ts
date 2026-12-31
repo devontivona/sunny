@@ -22,7 +22,14 @@ export type MockResponseDescriptor =
   | { type: 'text'; text: string; finishReason?: 'stop' | 'length' }
   /** One step: an optional narration `text` emitted BEFORE the tool call (the text-delivery
    *  mode's interim notes — the translator's source material), then the call. */
-  | { type: 'tool-call'; toolName: string; input: string; text?: string };
+  | {
+      type: 'tool-call';
+      toolName: string;
+      input: string;
+      text?: string;
+      /** Make the same call this many times in parallel (default 1). */
+      parallel?: number;
+    };
 
 /** Test seam: every prompt the mock receives is appended to this global array (steps run in
  *  real Node, so workflow tests can read what the model actually SAW — e.g. that a compacted
@@ -76,12 +83,12 @@ function buildInner(responses: MockResponseDescriptor[]): MockLanguageModelV4 {
                     { type: 'text-end', id: '1' },
                   ]
                 : []),
-              {
+              ...Array.from({ length: r.parallel ?? 1 }, (_, n) => ({
                 type: 'tool-call',
-                toolCallId: `call-${idx + 1}`,
+                toolCallId: n === 0 ? `call-${idx + 1}` : `call-${idx + 1}-${n + 1}`,
                 toolName: r.toolName,
                 input: r.input,
-              },
+              })),
               { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage },
             ];
       return {

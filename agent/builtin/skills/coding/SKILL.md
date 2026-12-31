@@ -79,7 +79,7 @@ coupled edits across children — see the delegation skill.
 
 ## 6. Reporting (iMessage norms)
 
-- While working, jot brief notes as you go (they feed progress updates on long tasks).
+- Work quietly: one short message before you start, then nothing until there's an outcome.
 - Report the OUTCOME: what changed and whether it is verified — a sentence or two, a file list
   or diffstat (git diff --stat) when useful, a devbox URL if something is running. Never paste
   code walls or raw logs; the owner can ask for detail.

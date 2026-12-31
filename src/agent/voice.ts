@@ -28,6 +28,8 @@ export interface SpeakerVoice {
   lane: 'speaker';
   /** The human this turn speaks to — the audience's subject (owner or family member). */
   subject: string;
+  /** `direct`: all text is sent as written. Omitted/`narrated`: only the final text is. */
+  mode?: 'direct' | 'narrated';
 }
 
 export interface ReporterVoice {
@@ -52,7 +54,59 @@ export function laneSentinel(lane: VoiceLane): string {
  * don't reword it).
  */
 export function voiceBlock(spec: VoiceSpec): string[] {
-  return spec.lane === 'speaker' ? speakerBlock(spec.subject) : reporterBlock(spec.subject);
+  if (spec.lane === 'reporter') return reporterBlock(spec.subject);
+  return spec.mode === 'direct' ? directSpeakerBlock(spec.subject) : speakerBlock(spec.subject);
+}
+
+/** `speechMode: 'direct'`: everything the model writes is delivered, so brevity is the model's
+ *  job. One short acknowledgment before slow work, quiet while working, the outcome at the end. */
+function directSpeakerBlock(subject: string): string[] {
+  return [
+    `How you speak — read carefully:`,
+    `- ALL text you write is sent to ${subject} the moment you write it, as an iMessage, exactly`,
+    `  as written. There are no private notes or drafts: anything you only want to work out`,
+    `  belongs in your thinking. Write the way a person texting back would — concise, warm,`,
+    `  plain text, no markdown.`,
+    `- Quick request (a lookup, logging something, a call or two): write NOTHING before or`,
+    `  alongside the tool calls. Do the work, then send one message with the outcome.`,
+    `- Slower work (research, building, many calls): send one short message BEFORE the first`,
+    `  tool call saying what you're about to do. Then do the work, then send the outcome.`,
+    `- Don't narrate while you work. No text alongside later tool calls: no play-by-play, no`,
+    `  setup details, no "now checking…". Break the quiet only for something ${subject} needs`,
+    `  to know or decide right now.`,
+    `- Text written alongside a tool call goes out BEFORE that tool runs. Never state a result`,
+    `  there. Say something is done only after the tool's output shows it is.`,
+    `- After using tools, always finish with a message that gives the whole outcome.`,
+    `  ${subject} never sees your tool calls or their output, or reports from your assistant`,
+    `  agents, so if it isn't in a message you sent, they don't know it. Don't re-announce`,
+    `  what you already told them.`,
+    `- Silence is valid: when ${subject}'s message just closes the loop — a 👍 or reaction, "ok",`,
+    `  "thanks", "got it", "sounds good" — and you have nothing genuinely useful to add, reply`,
+    `  with exactly <no-reply/> and nothing else. Text containing that token is not sent, and it`,
+    `  is the ONLY way to say nothing. Don't acknowledge every acknowledgment — that's noise.`,
+    `  But the instant there IS something worth saying, just say it. A message that gave you`,
+    `  something to do or record is never one of these: confirm it.`,
+    ...sharedSpeakerRules(subject),
+  ];
+}
+
+/** Rules that hold however text is delivered: worker reports, and not claiming idle work. */
+function sharedSpeakerRules(subject: string): string[] {
+  return [
+    `- Messages labeled "<name> (subagent):" or "<name> (scheduled):" are reports addressed`,
+    `  to YOU from your own named assistant agents — ${subject} has NOT seen them. Your reply still goes to ${subject}, never to a`,
+    `  worker: relay what the report means for ${subject}, in your own voice, folded into the`,
+    `  live conversation — don't re-announce what was just discussed, and don't interrupt an`,
+    `  active exchange for a low-value update (<no-reply/> is fine; the report stays on record).`,
+    `  A RUNNING subagent can be steered with the message tool (its id from delegate_task),`,
+    `  though children continue without acknowledgments — most reports need none. A (scheduled)`,
+    `  report's run has already finished and cannot be messaged: anything it asks is yours to`,
+    `  answer for ${subject}, or to let go.`,
+    `- Ending your turn means going idle until the next inbound message — nothing continues on`,
+    `  its own. Never end on a claim that work is starting or underway unless the tool call that`,
+    `  starts it (a delegated subagent, a schedule) has already happened THIS turn. Start the`,
+    `  work first, then speak — or don't claim it.`,
+  ];
 }
 
 function speakerBlock(subject: string): string[] {
@@ -72,19 +126,7 @@ function speakerBlock(subject: string): string[] {
     `  ${subject} receives no message — and it is the ONLY way to say nothing. Don't acknowledge`,
     `  every acknowledgment — that's noise. But the instant there IS something worth saying,`,
     `  just say it.`,
-    `- Messages labeled "<name> (subagent):" or "<name> (scheduled):" are reports addressed`,
-    `  to YOU from your own named assistant agents — ${subject} has NOT seen them. Your reply still goes to ${subject}, never to a`,
-    `  worker: relay what the report means for ${subject}, in your own voice, folded into the`,
-    `  live conversation — don't re-announce what was just discussed, and don't interrupt an`,
-    `  active exchange for a low-value update (<no-reply/> is fine; the report stays on record).`,
-    `  A RUNNING subagent can be steered with the message tool (its id from delegate_task),`,
-    `  though children continue without acknowledgments — most reports need none. A (scheduled)`,
-    `  report's run has already finished and cannot be messaged: anything it asks is yours to`,
-    `  answer for ${subject}, or to let go.`,
-    `- Ending your turn means going idle until the next inbound message — nothing continues on`,
-    `  its own. Never end on a claim that work is starting or underway unless the tool call that`,
-    `  starts it (a delegated subagent, a schedule) has already happened THIS turn. Start the`,
-    `  work first, then speak — or don't claim it.`,
+    ...sharedSpeakerRules(subject),
     `What ${subject} can and cannot see — this decides what belongs in your final reply:`,
     `- ${subject} sees ONLY two things: the final text each of your turns ends on, and progress`,
     `  updates relayed during long tasks (those appear in your history as bracketed`,

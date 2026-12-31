@@ -242,6 +242,97 @@ describe('renderTranslatorParts — read-time rendering of relayed progress upda
   });
 });
 
+describe("toModelMessages — speechMode: 'direct' (history is what the person received)", () => {
+  const tool = {
+    type: 'tool-bash',
+    toolCallId: 'b1',
+    state: 'output-available',
+    input: { command: 'save' },
+    output: 'ok',
+  };
+  const render = async (parts: unknown[], metadata: object) =>
+    JSON.stringify(
+      await toModelMessages(
+        [
+          makeStoredMessage({
+            role: 'assistant',
+            text: 'x',
+            payload: { role: 'assistant', parts, metadata },
+          }),
+        ],
+        false,
+        { speechMode: 'direct' },
+      ),
+    );
+
+  it('older rows: hidden notes vanish, relayed updates vanish, no labels', async () => {
+    const json = await render(
+      [
+        { type: 'text', text: 'hidden note' },
+        { type: 'data-translator', data: { text: 'on it', step: 1 } },
+        tool,
+        { type: 'text', text: 'the reply' },
+      ],
+      { delivered: 'text' },
+    );
+    expect(json).not.toContain('hidden note');
+    expect(json).not.toMatch(/relayed|private working note/);
+    expect(json).not.toContain('on it');
+    expect(json).toContain('the reply');
+  });
+
+  it('direct rows: mid-turn text stays, unsent text does not', async () => {
+    const json = await render(
+      [
+        { type: 'text', text: 'looking now' },
+        { type: 'data-unsent', data: { text: 'never arrived' } },
+        tool,
+        { type: 'text', text: 'the reply' },
+      ],
+      { delivered: 'text', speech: 'direct' },
+    );
+    expect(json).toContain('looking now');
+    expect(json).not.toContain('never arrived');
+  });
+});
+
+describe('toModelMessages — text written after a tool ran comes after its result', () => {
+  // 2026-12-30: rows carry no step boundaries, so a past turn replayed as ONE assistant message
+  // (`[tool-call, "Logged…"]`) followed by the result. That history taught the model to confirm
+  // alongside the call, then end the turn with nothing.
+  it.each(['direct', 'narrated'] as const)('%s', async (speechMode) => {
+    const tool = (id: string) => ({
+      type: 'tool-bash',
+      toolCallId: id,
+      state: 'output-available',
+      input: { command: 'save' },
+      output: 'ok',
+    });
+    const payload = {
+      role: 'assistant',
+      metadata: { delivered: 'text', speech: 'direct' },
+      parts: [
+        { type: 'text', text: 'on it' },
+        tool('a'),
+        tool('b'),
+        { type: 'text', text: 'Logged.' },
+      ],
+    };
+    const out = await toModelMessages(
+      [makeStoredMessage({ role: 'assistant', text: 'Logged.', payload })],
+      false,
+      { speechMode },
+    );
+    expect(
+      out.map((m) => [m.role, ...(m.content as Array<{ type: string }>).map((c) => c.type)]),
+    ).toEqual([
+      ['assistant', 'text', 'tool-call', 'tool-call'],
+      ['tool', 'tool-result', 'tool-result'],
+      ['assistant', 'text'],
+    ]);
+  });
+});
+
 describe('rowToUIMessage — legacy (pre-D-MG9, no payload) reconstruction', () => {
   it('reconstructs a legacy user row as a single text part', () => {
     const row = makeStoredMessage({ role: 'user', text: 'hello', payload: null });

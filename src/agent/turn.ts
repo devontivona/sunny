@@ -10,7 +10,7 @@ import {
   type AttachmentRef,
   type PreparedImage,
 } from '../gateway/media.js';
-import { groupSpeakerPrefix as speakerPrefix, lastToolIndex } from './delivery.js';
+import { groupSpeakerPrefix as speakerPrefix, isDirectSpeech, lastToolIndex } from './delivery.js';
 
 /**
  * Stored-row → model-message conversion + inbound media resolution (D-MG9 / D-MM3).
@@ -53,6 +53,9 @@ export interface MediaResolveOptions {
   prepareImage?: (bytes: Buffer, mediaType: string) => PreparedImage | null;
   maxInlineCount?: number;
   maxInlineBytes?: number;
+  /** `direct`: replay assistant turns as exactly what the person received (`renderAsHeard`),
+   *  ignoring the two translator options below. */
+  speechMode?: 'direct' | 'narrated';
   /** How persisted `data-translator` parts render in history (config.translatorHistory,
    *  text-delivery Phase 3): 'attributed' (default) — as `[progress update relayed to
    *  <subject>: "…"]` text lines, so the model knows what the user already heard;
@@ -67,28 +70,40 @@ export function toModelMessages(
   isGroup: boolean,
   opts: MediaResolveOptions = {},
 ): Promise<ModelMessage[]> {
+  const renderSpeech = (msg: Omit<UIMessage, 'id'>): Omit<UIMessage, 'id'> =>
+    opts.speechMode === 'direct'
+      ? renderAsHeard(msg)
+      : renderTranslatorParts(
+          // Interim notes are marked BEFORE translator parts render to text — a relayed
+          // update WAS seen and must never be wrapped as a private note.
+          renderInterimNoteParts(msg, opts.translatorSubject ?? 'the user'),
+          opts.translatorHistory ?? 'attributed',
+          opts.translatorSubject ?? 'the user',
+        );
   const ui = window.map((row) =>
     stripReasoning(
-      resolveMedia(
-        renderDeliveryFailureParts(
-          renderTranslatorParts(
-            // Interim notes are marked BEFORE translator parts render to text — a relayed
-            // update WAS seen and must never be wrapped as a private note.
-            renderInterimNoteParts(
-              rowToUIMessage(row, isGroup),
-              opts.translatorSubject ?? 'the user',
-            ),
-            opts.translatorHistory ?? 'attributed',
-            opts.translatorSubject ?? 'the user',
-          ),
-        ),
-        opts,
-      ),
+      resolveMedia(renderDeliveryFailureParts(renderSpeech(rowToUIMessage(row, isGroup))), opts),
     ),
   );
-  return convertToModelMessages(ui, { ignoreIncompleteToolCalls: true }).then((messages) =>
-    messages.map(ensureNonEmptyUserContent),
+  return convertToModelMessages(ui.map(splitSteps), { ignoreIncompleteToolCalls: true }).then(
+    (messages) => messages.map(ensureNonEmptyUserContent),
   );
+}
+
+/**
+ * Put a step boundary wherever a past turn's text follows a tool part, so it converts to
+ * `call → result → text`, the order it happened in. Rows store no boundaries, and without one the
+ * converter emits `[call, text] → result`: history in which Sunny announces the outcome before the
+ * tool has run and then says nothing once it has.
+ */
+function splitSteps(msg: Omit<UIMessage, 'id'>): Omit<UIMessage, 'id'> {
+  if (msg.role !== 'assistant') return msg;
+  const parts = msg.parts.flatMap((p, i): UIMessage['parts'] =>
+    p.type === 'text' && msg.parts[i - 1]?.type.startsWith('tool-')
+      ? [{ type: 'step-start' }, p]
+      : [p],
+  );
+  return { ...msg, parts };
 }
 
 /**
@@ -171,6 +186,26 @@ export function renderTranslatorParts(
         : p,
     ),
   };
+}
+
+/**
+ * Render a past assistant turn as exactly what the person received (`speechMode: 'direct'`):
+ * plain text for what was sent, nothing for what was not. No bracketed labels. The model copied
+ * those into its own output, then acted as if the copy had been delivered (2026-12-30).
+ *
+ * Rows written under `direct` only need unsent text dropped. For older rows, text at/before the
+ * last tool call was hidden, so it is dropped too. So are relayed translator updates: the person
+ * did receive those, but another model wrote them, and replaying them taught this one to open
+ * quick jobs with the same filler.
+ */
+export function renderAsHeard(msg: Omit<UIMessage, 'id'>): Omit<UIMessage, 'id'> {
+  if (msg.role !== 'assistant') return msg;
+  const boundary = isDirectSpeech(msg.metadata) ? -1 : lastToolIndex(msg.parts);
+  const parts = msg.parts.flatMap((p, i): UIMessage['parts'] => {
+    if (p.type === 'data-unsent' || p.type === 'data-translator') return [];
+    return p.type === 'text' && i <= boundary ? [] : [p];
+  });
+  return { ...msg, parts };
 }
 
 /**

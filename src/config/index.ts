@@ -22,7 +22,15 @@ export const ConfigSchema = z.object({
    *  delegated work keeps `effort`. Lower = faster first token. */
   conversationEffort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('low'),
   /**
-   * Interim-progress translator cadence (text delivery mode only). On a multi-step turn a
+   * What happens to text the model writes BETWEEN tool calls on a conversational turn.
+   * `direct` (default): every piece of text is sent as it is written, so what the model believes
+   * it said is what the person received; the prompt, not the runtime, keeps it brief.
+   * `narrated`: the previous design, kept as a switch-back. That text is a hidden working note
+   * and a second model (the translator) relays occasional progress updates from it.
+   */
+  speechMode: z.enum(['direct', 'narrated']).default('direct'),
+  /**
+   * Interim-progress translator cadence (`speechMode: 'narrated'` only). On a multi-step turn a
    * cheap model relays short progress updates to the user: the first fires on the FIRST
    * non-terminal step (an immediate "on it…" beat), then every N steps after (steps 1, 1+N,
    * 1+2N, …). Silence is the translator's default — it declines when there's no

@@ -228,7 +228,7 @@ conversation). All delivery rides ONE bus (`deliver` in `workflows/runShell.ts`)
 
 | Audience | Who reads it | Typical run | Silence | Mid-run channel | `message` (roster fan-out) | send_image |
 |---|---|---|---|---|---|---|
-| **chat(mailbox)** | the thread's people (gateway) | conversation turn | `<no-reply/>` | translator progress updates | ✅ (trusted DMs; never groups) | ✅ |
+| **chat(mailbox)** | the thread's people (gateway) | conversation turn | `<no-reply/>` | text sent as it is written (`speechMode: direct`) | ✅ (trusted DMs; never groups) | ✅ |
 | **agent(mailbox)** | the mailbox's conversation loop (report + wake) | subagent → parent thread; scheduled run → its person/thread | `<no-report/>` | `<report>…</report>` blocks | scheduled: ✅ (own subject refused); subagent: ❌ | ❌ — media by path in the report; the relay turn sends |
 | **nobody** | no one — recorded in run history only | maintenance/pipeline schedule (e.g. dreaming) | n/a (structural) | — | ✅ (its only voice; any roster member) | ❌ |
 

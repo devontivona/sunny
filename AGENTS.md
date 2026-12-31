@@ -121,6 +121,8 @@ file-based harness mirrors that:
    payloads with scratch + every tool part): `npx tsx evals/capture-turn.ts <threadId>
    [--input-id <msgId>]`. Use the `langfuse` skill to *find* which turns missed
    (`delivery-recovery` traces; their `langfuseSessionId` is the `threadId`).
+   To replay many real turns safely (stubbed tools, fake gateway) and compare what the person
+   would have received, use `evals/replay.eval.test.ts`; keep its case files outside this repo.
 2. **Seed it** into an eval case via `setup.fixtureTurns` (`evals/cases/elicitationReal.ts`).
    The harness replays it through the **real loop** (`runEvalCase`), so the model faces the
    exact production history (the scratch/`send_message` ratio that drives the behavior) —
@@ -246,11 +248,12 @@ per-profile exceptions.
 - **Anthropic prompts must end with a user message** (no assistant prefill). The recent
   window is insertion-ordered, so trim trailing non-user messages (assistant + tool) before
   generating.
-- **`send_message` is the only user channel**; the model's plain text is private scratch.
-  Sunny's past replies are reconstructed in history as `send_message` tool-call/result pairs
-  (not plain assistant text) so its own track record reinforces "speaking == send_message".
-  A telemetered fallback still delivers scratch if a turn sends nothing — watch logs for
-  `delivered: 'fallback_text'` (means the elicitation slipped).
+- **All text a conversational turn writes is sent** (`speechMode: 'direct'`), in the order it is
+  written and before the tools beside it run. There are no private notes. History replays only
+  what the person received, in true order (`renderAsHeard`, `splitSteps` in `src/agent/turn.ts`):
+  the model copies its history more faithfully than it follows the prompt, so check what a past
+  turn LOOKS like to it before adding wording. A turn that did work and then went silent is asked
+  once for the outcome; `delivered: 'fallback_text'` means the backstop composed it.
 - **Postgres** is the dedicated `sunny-postgres` container on `:5544` — *not* the Supabase
   instance on the box. One DB holds messages/FTS/schedules/WDK state (D-DE4).
 - **Secrets are env-only** (`.env`, gitignored). Never commit them. Non-secret config is
