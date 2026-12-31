@@ -4,11 +4,14 @@ import {
   desc,
   eq,
   getTableColumns,
+  gt,
   inArray,
+  isNotNull,
   isNull,
   lt,
   ne,
   notInArray,
+  or,
   sql,
 } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -366,60 +369,131 @@ export class ConversationStore {
     return rows[0] ?? null;
   }
 
-  /** Record a success-ish status for a tracked send (DELIVERED/READ/SENT). */
-  async markOutboundDelivered(handle: string, rawStatus: string): Promise<void> {
-    await this.db
-      .update(outboundDeliveries)
-      .set({ status: 'delivered', lastStatus: rawStatus, updatedAt: new Date() })
-      .where(eq(outboundDeliveries.messageHandle, handle));
+  /**
+   * Record a success-ish status (DELIVERED/READ/SENT) for a tracked send, matching any handle
+   * the message was ever sent under. Ends any pending retry. Returns the row as it was BEFORE,
+   * so the caller can tell a late delivery from a normal one; null for an unknown handle.
+   */
+  async markOutboundDelivered(
+    handle: string,
+    rawStatus: string,
+  ): Promise<OutboundDeliveryRow | null> {
+    return this.db.transaction(async (tx) => {
+      const [before] = await tx
+        .select()
+        .from(outboundDeliveries)
+        .where(
+          or(
+            eq(outboundDeliveries.messageHandle, handle),
+            sql`${handle} = any(${outboundDeliveries.earlierHandles})`,
+          ),
+        )
+        .limit(1)
+        .for('update');
+      if (!before) return null;
+      await tx
+        .update(outboundDeliveries)
+        .set({ status: 'delivered', lastStatus: rawStatus, retryAt: null, updatedAt: new Date() })
+        .where(eq(outboundDeliveries.id, before.id));
+      return before;
+    });
   }
 
   /**
-   * Claim a failed send for a retry: atomically transition `sent` → `retrying` (bumping
-   * `attempts` for the resend about to happen) and return the row — or null when this
-   * callback lost the race (a duplicate status callback for the same handle), the row is
-   * unknown (untracked send), already `failed`, or out of attempts. The conditional UPDATE
-   * is the dedupe: only ONE callback per handle can claim the retry.
+   * Claim a failed send for a retry due at `retryAt`: atomically `sent` → `retrying`. Null when
+   * this callback lost the race (a duplicate for the same handle), the handle is unknown or
+   * superseded, or the message already arrived or was given up on. The conditional UPDATE is
+   * the dedupe: only ONE callback per handle can claim.
    */
   async claimOutboundRetry(
     handle: string,
     rawStatus: string,
-    maxAttempts: number,
+    retryAt: Date,
   ): Promise<OutboundDeliveryRow | null> {
     const rows = await this.db
       .update(outboundDeliveries)
-      .set({
-        status: 'retrying',
-        attempts: sql`${outboundDeliveries.attempts} + 1`,
-        lastStatus: rawStatus,
-        updatedAt: new Date(),
-      })
+      .set({ status: 'retrying', lastStatus: rawStatus, retryAt, updatedAt: new Date() })
+      .where(
+        and(eq(outboundDeliveries.messageHandle, handle), eq(outboundDeliveries.status, 'sent')),
+      )
+      .returning();
+    return rows[0] ?? null;
+  }
+
+  /** Bring a pending retry forward to `retryAt`. Null when none is pending, or it is due sooner. */
+  async expediteOutboundRetry(
+    handle: string,
+    rawStatus: string,
+    retryAt: Date,
+  ): Promise<OutboundDeliveryRow | null> {
+    const rows = await this.db
+      .update(outboundDeliveries)
+      .set({ lastStatus: rawStatus, retryAt, updatedAt: new Date() })
       .where(
         and(
           eq(outboundDeliveries.messageHandle, handle),
-          eq(outboundDeliveries.status, 'sent'),
-          lt(outboundDeliveries.attempts, maxAttempts),
+          eq(outboundDeliveries.status, 'retrying'),
+          gt(outboundDeliveries.retryAt, retryAt),
         ),
       )
       .returning();
     return rows[0] ?? null;
   }
 
-  /** A resend went out: re-key the row to the NEW handle and await its status callback. */
+  /**
+   * Take the retry scheduled for exactly `retryAt`, once. Null when it no longer stands: the
+   * message arrived meanwhile, or the retry was moved to another time.
+   */
+  async takeDueOutboundRetry(id: string, retryAt: Date): Promise<OutboundDeliveryRow | null> {
+    const rows = await this.db
+      .update(outboundDeliveries)
+      .set({ retryAt: null, updatedAt: new Date() })
+      .where(
+        and(
+          eq(outboundDeliveries.id, id),
+          eq(outboundDeliveries.status, 'retrying'),
+          eq(outboundDeliveries.retryAt, retryAt),
+        ),
+      )
+      .returning();
+    return rows[0] ?? null;
+  }
+
+  /** Retries still scheduled, for picking up after a restart. */
+  async pendingOutboundRetries(): Promise<OutboundDeliveryRow[]> {
+    return this.db
+      .select()
+      .from(outboundDeliveries)
+      .where(and(eq(outboundDeliveries.status, 'retrying'), isNotNull(outboundDeliveries.retryAt)));
+  }
+
+  /**
+   * A resend went out: re-key the row to the NEW handle, keep the old one, and await its status.
+   * If the old send was delivered while the resend was in flight, the row stays `delivered`.
+   */
   async completeOutboundRetry(id: string, newHandle: string): Promise<void> {
     await this.db
       .update(outboundDeliveries)
-      .set({ messageHandle: newHandle, status: 'sent', updatedAt: new Date() })
+      .set({
+        earlierHandles: sql`array_append(${outboundDeliveries.earlierHandles}, ${outboundDeliveries.messageHandle})`,
+        messageHandle: newHandle,
+        attempts: sql`${outboundDeliveries.attempts} + 1`,
+        status: sql`case when ${outboundDeliveries.status} = 'retrying' then 'sent' else ${outboundDeliveries.status} end`,
+        updatedAt: new Date(),
+      })
       .where(eq(outboundDeliveries.id, id));
   }
 
-  /** Terminal failure: retries exhausted (or the resend itself could not be posted). */
-  async markOutboundFailed(handle: string, rawStatus: string): Promise<OutboundDeliveryRow | null> {
+  /** Give up on a message. Null when it already arrived or was already given up on. */
+  async markOutboundFailed(id: string, rawStatus: string): Promise<OutboundDeliveryRow | null> {
     const rows = await this.db
       .update(outboundDeliveries)
-      .set({ status: 'failed', lastStatus: rawStatus, updatedAt: new Date() })
+      .set({ status: 'failed', lastStatus: rawStatus, retryAt: null, updatedAt: new Date() })
       .where(
-        and(eq(outboundDeliveries.messageHandle, handle), ne(outboundDeliveries.status, 'failed')),
+        and(
+          eq(outboundDeliveries.id, id),
+          notInArray(outboundDeliveries.status, ['failed', 'delivered']),
+        ),
       )
       .returning();
     return rows[0] ?? null;
@@ -451,13 +525,64 @@ export class ConversationStore {
     const patched = {
       ...payload,
       metadata: { ...(payload.metadata ?? {}), delivered: 'failed' },
-      parts: [...(payload.parts ?? []), { type: 'data-delivery-failure', data: { note } }],
+      parts: [
+        ...(payload.parts ?? []),
+        // `was` lets clearTurnUndelivered put the original value back if the text turns up.
+        {
+          type: 'data-delivery-failure',
+          data: { note, was: payload.metadata?.delivered ?? null },
+        },
+      ],
     };
     await this.db
       .update(messages)
       .set({
         payload: sanitizePgJson(patched),
         text: sanitizePgText(`${row.text ?? ''}\n[${note}]`),
+      })
+      .where(eq(messages.id, row.id));
+    return true;
+  }
+
+  /**
+   * Undo {@link markTurnUndelivered} for a text that arrived after all. Returns false when no
+   * marked row carries it (it was never marked, which is the usual case).
+   */
+  async clearTurnUndelivered(threadId: string, deliveredText: string): Promise<boolean> {
+    const rows = await this.db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.threadId, threadId),
+          eq(messages.role, 'assistant'),
+          sql`${messages.payload}->'metadata'->>'delivered' = 'failed'`,
+        ),
+      )
+      .orderBy(desc(messages.createdAt))
+      .limit(20);
+    const needle = sanitizePgText(deliveredText).trim();
+    const row = rows.find((r) => (r.text ?? '').includes(needle));
+    if (!row) return false;
+
+    const payload = row.payload as {
+      metadata: Record<string, unknown>;
+      parts?: { type: string; data?: { note?: string; was?: unknown } }[];
+    };
+    const parts = payload.parts ?? [];
+    const failure = parts.find((p) => p.type === 'data-delivery-failure')?.data;
+    const { delivered: _failed, ...metadata } = payload.metadata;
+    // Rows marked before `was` existed: a text went out, so 'text' is what it said.
+    const was = failure?.was === undefined ? 'text' : failure.was;
+    await this.db
+      .update(messages)
+      .set({
+        payload: sanitizePgJson({
+          ...payload,
+          metadata: was === null ? metadata : { ...metadata, delivered: was },
+          parts: parts.filter((p) => p.type !== 'data-delivery-failure'),
+        }),
+        text: failure?.note ? row.text.replace(`\n[${failure.note}]`, '') : row.text,
       })
       .where(eq(messages.id, row.id));
     return true;
