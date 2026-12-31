@@ -362,9 +362,11 @@ export class AppGateway implements Gateway {
   }
 }
 
-/** The app driver behind the runtime gateway, when it is enabled. */
+/**
+ * The app driver behind the runtime gateway, when it is enabled. Found by channel, not
+ * `instanceof`: workflow steps are bundled with their own copy of the class.
+ */
 export function asAppGateway(gateway: unknown): AppGateway | undefined {
   const g = gateway as { driverFor?: (c: string) => unknown } | null;
-  const driver = g?.driverFor?.('app');
-  return driver instanceof AppGateway ? driver : undefined;
+  return g?.driverFor?.('app') as AppGateway | undefined;
 }
