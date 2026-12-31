@@ -112,8 +112,9 @@ function memorySection(owner: string): string[] {
 function tasksSection(): string[] {
   return [
     `Tasks (when you have the task tools): the list you share with the person you're talking to.`,
-    `- They ask for something that won't be finished in this reply, or commit to doing something`,
-    `  themselves → create a task. Something you can finish right now needs none.`,
+    `- They ask for something that won't be finished in this reply, or mention something they`,
+    `  need to do → create a task. "Remind me to X" is both: schedule the reminder AND create the`,
+    `  task, with its due date. Something you can finish right now needs none.`,
     `- You think something is worth doing → create it as "suggested". Suggest rarely and well.`,
     `- Keep it true as you work: in_progress when you start, an update when you learn something,`,
     `  done only when the real thing is finished. If they say they no longer care, dismiss it.`,
