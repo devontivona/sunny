@@ -25,6 +25,13 @@ import { FILE_TOOL_SPECS } from '../src/agent/tools/fileSpecs.js';
 import { VIEW_IMAGE_SPEC, type ViewImageOutput } from '../src/agent/tools/viewImageSpec.js';
 import type { FileEditToolInput, FileWriteToolInput } from '../src/agent/tools/fileSpecs.js';
 import { MEMORY_TOOL_SPECS } from '../src/agent/tools/memorySpecs.js';
+import {
+  ANYONE_TASK_TOOL_SPECS,
+  TASK_TOOL_SPECS,
+  type TaskListInput,
+  type TaskScope,
+  type TaskWriteInput,
+} from '../src/agent/tools/taskSpecs.js';
 import { RUNS_TOOL_SPECS } from '../src/agent/tools/scheduleSpecs.js';
 import {
   CREDENTIAL_MANAGE_SPEC,
@@ -802,6 +809,24 @@ export async function memoryWriteStep(args: {
   return execMemoryWrite(config, { file, action, content, target });
 }
 
+/** Read the shared task list as a durable step. */
+export async function taskListStep(scope: TaskScope, input: TaskListInput): Promise<string> {
+  'use step';
+
+  const { getRuntime } = await import('../src/runtime.js');
+  const { execTaskList } = await import('../src/agent/tools/tasks.js');
+  return execTaskList(await getRuntime(), scope, input);
+}
+
+/** Create or update a task as a durable step (a replay never logs an update twice). */
+export async function taskWriteStep(scope: TaskScope, input: TaskWriteInput): Promise<string> {
+  'use step';
+
+  const { getRuntime } = await import('../src/runtime.js');
+  const { execTaskWrite } = await import('../src/agent/tools/tasks.js');
+  return execTaskWrite(await getRuntime(), scope, input);
+}
+
 /** Read a memory topic doc as a durable step (shared memory execute). */
 export async function readTopicStep(name: string): Promise<string> {
   'use step';
@@ -940,6 +965,8 @@ export interface GrantToolsCtx {
   /** Live MCP server tool defs discovered in the profile's setup step (`mcp` grant) — plain
    *  data, so it journals across the step boundary. */
   mcpTools?: McpToolDef[];
+  /** Whose task list this run shares. Absent in a group: a list belongs to one person. */
+  tasks?: TaskScope;
 }
 
 /**
@@ -951,7 +978,26 @@ export interface GrantToolsCtx {
  */
 export function grantTools(grants: Authority, ctx: GrantToolsCtx) {
   const has = (g: string) => grants.includes(g);
+  const { tasks } = ctx;
+  const taskSpecs = tasks?.who ? TASK_TOOL_SPECS : ANYONE_TASK_TOOL_SPECS;
   return {
+    // Tasks are what Sunny remembers about open work, so they ride the memory grants.
+    ...(has('memory_read') && tasks
+      ? {
+          task_list: tool({
+            ...taskSpecs.task_list,
+            execute: (input: TaskListInput) => taskListStep(tasks, input),
+          }),
+        }
+      : {}),
+    ...(has('memory_write') && tasks
+      ? {
+          task_write: tool({
+            ...taskSpecs.task_write,
+            execute: (input: TaskWriteInput) => taskWriteStep(tasks, input),
+          }),
+        }
+      : {}),
     ...(has('memory_read')
       ? {
           read_topic: tool({

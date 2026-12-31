@@ -17,6 +17,16 @@ import {
   type AppMedia,
 } from '../../../../src/app-channel/media.js';
 import { loadDashboardConfig } from '../../../../src/dashboard/config.js';
+import {
+  closedTasks,
+  createTask,
+  getTask,
+  openTasks,
+  taskPerson,
+  updateTask,
+  type TaskFields,
+} from '../../../../src/tasks/index.js';
+import { isDay, isTaskStatus, type TaskStatus } from '../../../../src/tasks/status.js';
 import { contentTypeForName } from '../../../../src/gateway/media.js';
 import { sendblueDmThreadId } from '../../../../src/gateway/threadId.js';
 import { logger } from '../../../../src/logger.js';
@@ -92,7 +102,8 @@ export default defineEventHandler(async (event) => {
 
     const device = await auth.device(req.headers.get('authorization'));
     const person = device && appPerson(config, device.identity);
-    if (!person) return json(401, { error: 'signed out' });
+    const list = person && taskPerson(config, person.identity);
+    if (!person || !list) return json(401, { error: 'signed out' });
 
     if (route === 'GET messages') {
       const before = Number(url.searchParams.get('before')) || undefined;
@@ -105,6 +116,7 @@ export default defineEventHandler(async (event) => {
         id?: unknown;
         text?: unknown;
         media?: unknown;
+        taskId?: unknown;
       };
       const text = typeof body.text === 'string' ? body.text.trim() : '';
       const media = (Array.isArray(body.media) ? body.media : []) as AppMedia[];
@@ -114,8 +126,15 @@ export default defineEventHandler(async (event) => {
         return json(400, { error: 'empty or oversized message' });
       if (!media.every((m) => typeof m?.id === 'string' && appMediaPath(config.runtimeDir, m.id)))
         return json(400, { error: 'unknown attachment' });
+      const about =
+        typeof body.taskId === 'string' ? await getTask(db, list.key, body.taskId) : null;
       return {
-        message: await app.receive(person, { id: body.id, text, media: media.map(cleanMedia) }),
+        message: await app.receive(person, {
+          id: body.id,
+          text,
+          media: media.map(cleanMedia),
+          task: about && { id: about.id, title: about.title },
+        }),
       };
     }
 
@@ -131,9 +150,15 @@ export default defineEventHandler(async (event) => {
       });
       void auth.update(device.id, { lastSeenAt: new Date() });
       void app
-        .follow(person.threadId, device.id, Number(url.searchParams.get('after')) || 0, (e) => {
-          if (!closed) void stream.push(JSON.stringify(e));
-        })
+        .follow(
+          person.threadId,
+          device.id,
+          Number(url.searchParams.get('after')) || 0,
+          (e) => {
+            if (!closed) void stream.push(JSON.stringify(e));
+          },
+          { tasks: url.searchParams.has('tasks') },
+        )
         .then((unfollow) => {
           stop = unfollow;
           if (closed) unfollow();
@@ -143,6 +168,34 @@ export default defineEventHandler(async (event) => {
           void stream.close();
         });
       return stream.send();
+    }
+
+    if (route === 'GET tasks')
+      return {
+        tasks: [...(await openTasks(db, list.key)), ...(await closedTasks(db, list.key))],
+      };
+    if (req.method === 'POST' && /^tasks(\/|$)/.test(path)) {
+      const input = taskInput(await req.json().catch(() => ({})));
+      if (typeof input === 'string') return json(400, { error: input });
+      const id = path.slice('tasks/'.length);
+      if (!id && !input.fields.title) return json(400, { error: 'A task needs a title.' });
+      const task = id
+        ? await updateTask(
+            db,
+            list.key,
+            id,
+            input.fields,
+            input.fields.status && { by: 'person', text: STATUS_NOTE[input.fields.status] },
+          )
+        : await createTask(
+            db,
+            list.key,
+            { ...input.fields, title: input.fields.title!, status: 'not_started', source: 'You' },
+            { id: input.id },
+          );
+      if (!task) return json(404, { error: 'That task is gone.' });
+      app.tasksChanged(person.threadId);
+      return { task };
     }
 
     if (route === 'POST media') return await upload(req, config.runtimeDir);
@@ -170,6 +223,39 @@ export default defineEventHandler(async (event) => {
     return json(500, { error: 'Something went wrong on Sunny’s side.' });
   }
 });
+
+/** What a status change made in the app adds to the task's log, for Sunny to see. */
+const STATUS_NOTE: Record<TaskStatus, string> = {
+  suggested: 'Moved back to suggested',
+  not_started: 'Marked not started',
+  in_progress: 'Marked in progress',
+  done: 'Marked done',
+  dismissed: 'Dismissed',
+};
+
+/** The fields a phone may set, checked; or what is wrong with them. */
+function taskInput(body: unknown): { id?: string; fields: TaskFields } | string {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const fields: TaskFields = {};
+  if (b.title !== undefined) {
+    if (typeof b.title !== 'string' || !b.title.trim()) return 'A task needs a title.';
+    fields.title = b.title;
+  }
+  if (b.description !== undefined) {
+    if (typeof b.description !== 'string') return 'bad description';
+    fields.description = b.description;
+  }
+  if (b.status !== undefined) {
+    if (!isTaskStatus(b.status)) return 'bad status';
+    fields.status = b.status;
+  }
+  if (b.due !== undefined) {
+    if (b.due !== null && !isDay(b.due)) return 'bad due date';
+    fields.due = b.due as string | null;
+  }
+  if (b.id !== undefined && !/^[0-9a-f]{8}$/.test(String(b.id))) return 'bad task id';
+  return { ...(b.id !== undefined ? { id: String(b.id) } : {}), fields };
+}
 
 /** Keep only known fields, with safe types: this is client input that gets stored and re-served. */
 function cleanMedia(m: AppMedia): AppMedia {

@@ -16,6 +16,8 @@ describe('toolCatalog', () => {
         'read_topic',
         'recall_history',
         'recall_expand',
+        'task_list',
+        'task_write',
         'delegate_task',
         'message',
         'oauth_callback',

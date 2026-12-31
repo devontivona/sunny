@@ -105,6 +105,10 @@ export async function runScheduledJob(input: ScheduledJobInput): Promise<void> {
           subject: setup.subject,
         },
         mcpTools: setup.mcpTools,
+        tasks: {
+          who: input.audience.kind === 'nobody' ? null : setup.subject,
+          unattended: true,
+        },
       }),
       // How the run SPEAKS is the AUDIENCE axis, never a grant (D-RA14 revised 2026-07-07):
       // - message: EVERY scheduled run can deliberately fan out to roster members — including a

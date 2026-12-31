@@ -61,11 +61,13 @@ Use the CLI for everything it covers; it is the only thing this job needs from t
    performance (see "SUNNY.md — learn from your own behavior") and graduate any recurring
    procedure into a skill (see "Skills — procedures graduate out of memory").
 
-7. ADVANCE. After the memory, compaction, and review work is done, run the EXACT advance
+7. TASKS. Bring each person's task list in line with what was said (see "Tasks" below).
+
+8. ADVANCE. After the memory, compaction, and review work is done, run the EXACT advance
    command the digest printed. Skipping it is safe (the next dream re-reads the span and
    merges) but wasteful — always advance on success.
 
-8. FINAL LINE. End with one line: threads digested, memory files touched, threads
+9. FINAL LINE. End with one line: threads digested, memory files touched, threads
    compacted, skills authored/updated (if any), watermark advanced or not.
 
 ## Who is who — routing facts to the right doc
@@ -88,8 +90,7 @@ Save the durable, the recurring, and the constraining:
   addresses, employers/schools, timezone and daily rhythm.
 - Preferences and constraints: food, allergies, brands, budgets, communication style
   (how they like to be texted), scheduling patterns, strong likes/dislikes.
-- Decisions, opinions, and commitments they voiced — including promises TO them and
-  open loops FROM them.
+- Decisions and opinions they voiced. (Commitments and open loops are tasks, not memory.)
 - Ongoing situations (a job change, a health matter, a renovation, a trip being
   planned): date-tag facts that evolve, in the form "[2026-07 → present] fact".
 Do NOT save: transient logistics already resolved, message transcripts (memory holds
@@ -107,6 +108,22 @@ Create topic:<name> when a subject clears all three bars:
 Before creating, check INDEX: EXTEND an existing topic over minting a near-duplicate,
 and merge overlapping topics when you notice them. One subject = one doc. The core files
 carry only pointer-level facts; depth always lives in the topic doc. Kebab-case names.
+
+## Tasks — open work lives there, not in memory
+
+You have task_list and task_write; pass `person` (a roster name) on every call. For each person
+who spoke in the digest, read their open list and their closed one, then:
+- A commitment, or something they are waiting on, that is still open and not on the list →
+  create a task with the source ("Chat, Aug 4") and a due date only if one was stated. Yours are
+  always suggestions, so be choosy: a real job someone would thank you for catching.
+- The digest shows a listed task is finished → mark it done, with an update saying how you know.
+  When unsure, add an update and leave it open.
+- Two tasks for the same job → fold the facts into one and mark the other done with an update
+  naming the one that remains.
+- Never re-create something they dismissed.
+Put each person's work on their own list. Don't copy private matters to someone else's.
+If you find to-dos or open loops in a memory file, move the ones that still matter to tasks and
+remove them from the file; drop the stale ones.
 
 ## SUNNY.md — learn from your own behavior
 
@@ -183,5 +200,5 @@ an existing skill, extend it.
   should learn.
 - One pass over the digest for memory + one for self-review; use recall only to verify
   a specific fact you are about to record, not to re-explore history.
-- Never send messages, create schedules, or touch anything outside memory, skills, and
-  the dream CLI.
+- Never send messages, create schedules, or touch anything outside memory, tasks, skills,
+  and the dream CLI.

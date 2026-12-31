@@ -1,0 +1,69 @@
+import { z } from 'zod';
+import { TASK_STATUSES } from '../../tasks/status.js';
+
+/** Task tool specs. Node-free (see `memorySpecs.ts`); the executes live in `tasks.ts`. */
+const list = z.object({
+  id: z.string().optional().describe('One task, in full: description, source and every update.'),
+  closed: z
+    .boolean()
+    .optional()
+    .describe('List done and dismissed tasks instead of open ones. Check before suggesting.'),
+});
+const write = z.object({
+  id: z.string().optional().describe('The task to change. Omit to create one.'),
+  title: z.string().optional().describe('Short and concrete, starting with a verb.'),
+  description: z
+    .string()
+    .optional()
+    .describe('What is needed and the facts to act on it. Replaces the old one. Plain text.'),
+  status: z.enum(TASK_STATUSES).optional(),
+  source: z
+    .string()
+    .optional()
+    .describe('Where it came from, in a few words: "Email from Ricky", "Chat", "Heartbeat".'),
+  sourceUrl: z.string().optional().describe('A link to the source, if there is one.'),
+  due: z
+    .string()
+    .optional()
+    .describe('YYYY-MM-DD. Only a real deadline, never a guess. Empty string clears it.'),
+  update: z
+    .string()
+    .optional()
+    .describe(
+      "Add one line to the task's log: progress, a finding, what it is waiting on. " +
+        'Say something new; never repeat an earlier line.',
+    ),
+});
+const person = z.string().describe('Whose list: a roster name.');
+
+export const TASK_TOOL_SPECS = {
+  task_list: {
+    description:
+      'See the tasks you share with this person: open ones, closed ones, or one in full.',
+    inputSchema: list,
+  },
+  task_write: {
+    description:
+      'Create or update a task on the list you share with this person (they see it in the Sunny ' +
+      'app). Status: "suggested" = your idea, awaiting their yes; "not_started" = they want it ' +
+      'done; "in_progress" = being worked on; "done" = truly finished; "dismissed" = they do not ' +
+      'want it. Unattended runs can only create suggestions.',
+    inputSchema: write,
+  },
+};
+
+/** For a run that acts for no one in particular (dreaming), which must say whose list it means. */
+export const ANYONE_TASK_TOOL_SPECS = {
+  task_list: { ...TASK_TOOL_SPECS.task_list, inputSchema: list.extend({ person }) },
+  task_write: { ...TASK_TOOL_SPECS.task_write, inputSchema: write.extend({ person }) },
+};
+
+export type TaskListInput = z.infer<typeof list> & { person?: string };
+export type TaskWriteInput = z.infer<typeof write> & { person?: string };
+
+/** Whose list a run may use. `who` null = it must name someone on each call. */
+export interface TaskScope {
+  who: string | null;
+  /** No person is present to say yes, so new tasks are suggestions and dismissals stand. */
+  unattended: boolean;
+}

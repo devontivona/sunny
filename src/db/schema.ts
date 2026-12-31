@@ -1,6 +1,7 @@
 import {
   bigserial,
   boolean,
+  date,
   index,
   integer,
   jsonb,
@@ -370,6 +371,8 @@ export const appMessages = pgTable(
     role: text('role').notNull(), // 'user' | 'assistant'
     text: text('text').notNull(),
     media: jsonb('media').notNull().default([]),
+    /** The task this message is about: `{ id, title }`, as it was named when sent. */
+    task: jsonb('task'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('app_messages_thread_idx').on(t.threadId, t.seq)],
@@ -390,3 +393,27 @@ export const appDevices = pgTable('app_devices', {
 
 export type AppMessageRow = typeof appMessages.$inferSelect;
 export type AppDeviceRow = typeof appDevices.$inferSelect;
+
+/** Jobs a person and Sunny work on together (`src/tasks`). `person` is 'owner' or a roster number. */
+export const tasks = pgTable(
+  'tasks',
+  {
+    /** Eight hex characters: short enough for Sunny to copy reliably. */
+    id: text('id').primaryKey(),
+    person: text('person').notNull(),
+    title: text('title').notNull(),
+    description: text('description').notNull().default(''),
+    /** See `src/tasks/status.ts`. */
+    status: text('status').notNull(),
+    source: text('source').notNull().default(''),
+    sourceUrl: text('source_url'),
+    due: date('due', { mode: 'string' }),
+    /** The running log: `TaskUpdate[]`, oldest first. */
+    updates: jsonb('updates').notNull().default([]),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('tasks_person_idx').on(t.person, t.status)],
+);
+
+export type TaskRow = typeof tasks.$inferSelect;

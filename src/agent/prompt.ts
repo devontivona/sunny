@@ -93,6 +93,9 @@ function memorySection(owner: string): string[] {
     `- Memory vs. skill: a durable *fact* goes in memory; a durable *procedure* (how to do a`,
     `  task) becomes a skill — author one by following the skill-authoring skill. Don't put`,
     `  procedures in memory.`,
+    `- Open work is a TASK, not a memory: anything ${owner} or you still have to do goes in`,
+    `  task_write, so it has a status and can be finished. Don't keep to-dos or open loops in`,
+    `  memory files.`,
     `- Read a topic doc with read_topic only when the conversation touches that topic.`,
     `- recall_history searches ALL conversations — ${owner}'s and family members' threads, not just`,
     `  this one. Use it for anything older than the recent window, and to cross-reference another`,
@@ -102,6 +105,21 @@ function memorySection(owner: string): string[] {
     `- Recall hits are match SNIPPETS (covering what was said AND what past turns read in tool`,
     `  output), each tagged [id:…] with any attachment paths. When a snippet looks load-bearing,`,
     `  fetch that one message in full with recall_expand(id).`,
+  ];
+}
+
+/** How Sunny keeps the shared task list. Conversation only: a worker's tool descriptions suffice. */
+function tasksSection(): string[] {
+  return [
+    `Tasks (when you have the task tools): the list you share with the person you're talking to.`,
+    `- They ask for something that won't be finished in this reply, or commit to doing something`,
+    `  themselves → create a task. Something you can finish right now needs none.`,
+    `- You think something is worth doing → create it as "suggested". Suggest rarely and well.`,
+    `- Keep it true as you work: in_progress when you start, an update when you learn something,`,
+    `  done only when the real thing is finished. If they say they no longer care, dismiss it.`,
+    `- "[About the task …]" on a message means they opened that task to discuss it. Read it with`,
+    `  task_list(id) first, and record what you two decide as an update.`,
+    `- Do this quietly. They can see the list, so don't narrate changes to it.`,
   ];
 }
 
@@ -215,6 +233,8 @@ export function buildSystemPrompt(
     ...placementSection(),
     ``,
     ...memorySection(owner),
+    ``,
+    ...tasksSection(),
   ].join('\n');
 
   // The per-person block is additive and empty for owner-only threads, so that common

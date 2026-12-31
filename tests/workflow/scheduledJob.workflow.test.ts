@@ -1,3 +1,4 @@
+import { openTasks } from '../../src/tasks/index.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { start } from 'workflow/api';
@@ -342,6 +343,47 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
     const [row] = await ctx.db.db.select().from(scheduleRuns).where(eq(scheduleRuns.id, runId));
     expect(row?.status).toBe('completed');
     expect(row?.output).toBe('dream: idle');
+  });
+
+  it('tasks: an unattended run suggests to its own person, and one for nobody must say who', async () => {
+    ctx = await setupTestRuntime();
+    const write = (input: object) => ({
+      type: 'tool-call' as const,
+      toolName: 'task_write',
+      input: JSON.stringify(input),
+    });
+    const fire = async (audience: 'nobody' | 'owner') => {
+      const { runId } = await seedScheduleRun('nobody');
+      const run = await start(runScheduledJob, [
+        {
+          scheduleId: 's',
+          runId,
+          prompt: 'Look for work.',
+          ownerName: 'Devon',
+          audience:
+            audience === 'nobody'
+              ? { kind: 'nobody' }
+              : { kind: 'agent', mailbox: { by: 'person', person: ctx.config.owner.name } },
+          authority: ['memory_read', 'memory_write'],
+        },
+      ]);
+      await run.returnValue;
+    };
+    setTurnModel([
+      write({ title: 'Renew the domain', status: 'in_progress' }),
+      { type: 'text', text: '<no-report/>' },
+    ]);
+    await fire('owner');
+    setTurnModel([
+      write({ title: 'Vote the proxy', person: ctx.config.owner.name }),
+      { type: 'text', text: 'dream: idle' },
+    ]);
+    await fire('nobody');
+    const open = await openTasks(ctx.db.db, 'owner');
+    expect(open.map((t) => [t.title, t.status]).sort()).toEqual([
+      ['Renew the domain', 'suggested'],
+      ['Vote the proxy', 'suggested'],
+    ]);
   });
 
   it('proactive fan-out (D-RA10): a delivering scheduled run can message a roster member via the bus', async () => {
