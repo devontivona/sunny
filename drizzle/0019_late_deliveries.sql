@@ -1,0 +1,2 @@
+ALTER TABLE "outbound_deliveries" ADD COLUMN "earlier_handles" text[] DEFAULT '{}'::text[] NOT NULL;--> statement-breakpoint
+ALTER TABLE "outbound_deliveries" ADD COLUMN "retry_at" timestamp with time zone;

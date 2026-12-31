@@ -261,6 +261,14 @@ rules in `runHealth.ts`, limits in `limits.ts`). Every minute it checks each run
 A model call that goes silent for 4 minutes fails and retries by itself, in conversations too.
 Conversation turns have their own watchdog (`turnWatchdog.ts`).
 
+### When a text fails to deliver
+
+Sendblue reports each text's outcome later, by webhook (`src/gateway/deliveryTracker.ts`). If it says
+the text was not sent, it is resent within seconds. If it says it timed out waiting for the status,
+the text is usually still queued, so Sunny waits 15 minutes for it to arrive before resending;
+resending sooner delivers duplicates. After four failed sends, history is marked "never delivered"
+and the owner is told once. A late delivery of any copy cancels the resend and clears that mark.
+
 ## Capabilities
 
 | Capability | What it covers |

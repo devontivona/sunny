@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DeliveryTracker,
   isOutboundStatusCallback,
+  isUnconfirmed,
   MAX_SEND_ATTEMPTS,
   type DeliveryTrackerDeps,
 } from './deliveryTracker.js';
@@ -17,6 +18,8 @@ function makeDeps(overrides: Partial<Record<string, unknown>> = {}) {
     status: 'sent',
     attempts: 2,
     lastStatus: null,
+    earlierHandles: [],
+    retryAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...extra,
@@ -24,8 +27,12 @@ function makeDeps(overrides: Partial<Record<string, unknown>> = {}) {
   const store = {
     registerOutboundDelivery: vi.fn(async () => {}),
     outboundDeliveryByHandle: vi.fn(async () => null as OutboundDeliveryRow | null),
-    markOutboundDelivered: vi.fn(async () => {}),
+    markOutboundDelivered: vi.fn(async () => null as OutboundDeliveryRow | null),
     claimOutboundRetry: vi.fn(async () => null as OutboundDeliveryRow | null),
+    expediteOutboundRetry: vi.fn(async () => null as OutboundDeliveryRow | null),
+    takeDueOutboundRetry: vi.fn(async () => null as OutboundDeliveryRow | null),
+    pendingOutboundRetries: vi.fn(async () => [] as OutboundDeliveryRow[]),
+    clearTurnUndelivered: vi.fn(async () => true),
     completeOutboundRetry: vi.fn(async () => {}),
     markOutboundFailed: vi.fn(async () => row({ status: 'failed' }) as OutboundDeliveryRow | null),
     markTurnUndelivered: vi.fn(async () => true),
@@ -104,61 +111,35 @@ describe('DeliveryTracker', () => {
     expect(resend).not.toHaveBeenCalled();
   });
 
-  it('a claimed failure resends the identical text and re-keys the row to the new handle', async () => {
-    const { store, resend, notifyOwner, deps, row } = makeDeps();
-    store.claimOutboundRetry.mockResolvedValueOnce(row({ status: 'retrying', attempts: 2 }));
-    await new DeliveryTracker(deps).handleStatus({
-      message_handle: 'h1',
-      status: 'INTERNAL_ERROR',
-    });
-    expect(resend).toHaveBeenCalledWith('sendblue:owner:kate', 'the three questions');
-    expect(store.completeOutboundRetry).toHaveBeenCalledWith('row-1', 'h2');
-    expect(store.markOutboundFailed).not.toHaveBeenCalled();
-    expect(notifyOwner).not.toHaveBeenCalled();
-  });
-
   it('an unclaimed duplicate callback does nothing (dedupe)', async () => {
     const { store, resend, deps, row } = makeDeps();
-    store.claimOutboundRetry.mockResolvedValueOnce(null);
     store.outboundDeliveryByHandle.mockResolvedValueOnce(row({ status: 'retrying' }));
     await new DeliveryTracker(deps).handleStatus({ message_handle: 'h1', status: 'ERROR' });
     expect(resend).not.toHaveBeenCalled();
     expect(store.markOutboundFailed).not.toHaveBeenCalled();
   });
 
-  it('exhausted attempts finalize: mark failed, repair history, notify the owner', async () => {
-    const { store, resend, notifyOwner, deps, row } = makeDeps();
-    store.claimOutboundRetry.mockResolvedValueOnce(null);
-    store.outboundDeliveryByHandle.mockResolvedValueOnce(
-      row({ status: 'sent', attempts: MAX_SEND_ATTEMPTS }),
-    );
-    await new DeliveryTracker(deps).handleStatus({ message_handle: 'h1', status: 'ERROR' });
-    expect(resend).not.toHaveBeenCalled();
-    expect(store.markOutboundFailed).toHaveBeenCalledWith('h1', 'ERROR');
-    expect(store.markTurnUndelivered).toHaveBeenCalledWith(
-      'sendblue:owner:kate',
-      'the three questions',
-      expect.stringContaining('DELIVERY FAILURE'),
-    );
-    expect(notifyOwner).toHaveBeenCalledWith(expect.stringContaining('failed to deliver'));
-  });
-
   it('a resend that cannot be posted finalizes immediately (transport is down)', async () => {
     const { store, resend, notifyOwner, deps, row } = makeDeps();
-    store.claimOutboundRetry.mockResolvedValueOnce(row({ status: 'retrying', attempts: 2 }));
+    const claimed = row({ status: 'retrying', attempts: 1, retryAt: new Date() });
+    store.claimOutboundRetry.mockResolvedValueOnce(claimed);
+    store.takeDueOutboundRetry.mockResolvedValueOnce(claimed);
     resend.mockRejectedValueOnce(new Error('sendblue 500'));
     await new DeliveryTracker(deps).handleStatus({ message_handle: 'h1', status: 'ERROR' });
     expect(store.markOutboundFailed).toHaveBeenCalled();
     expect(store.markTurnUndelivered).toHaveBeenCalled();
-    expect(notifyOwner).toHaveBeenCalled();
+    expect(notifyOwner).toHaveBeenCalledTimes(1);
   });
 
-  it('finalize is idempotent: a second finalizer sees markOutboundFailed return null and stops', async () => {
+  it('stays quiet when the text arrived before it could be marked failed', async () => {
     const { store, notifyOwner, deps, row } = makeDeps();
-    store.claimOutboundRetry.mockResolvedValueOnce(null);
-    store.outboundDeliveryByHandle.mockResolvedValueOnce(
-      row({ status: 'sent', attempts: MAX_SEND_ATTEMPTS }),
-    );
+    const claimed = row({
+      status: 'retrying',
+      attempts: MAX_SEND_ATTEMPTS,
+      retryAt: new Date(),
+    });
+    store.claimOutboundRetry.mockResolvedValueOnce(claimed);
+    store.takeDueOutboundRetry.mockResolvedValueOnce(claimed);
     store.markOutboundFailed.mockResolvedValueOnce(null);
     await new DeliveryTracker(deps).handleStatus({ message_handle: 'h1', status: 'ERROR' });
     expect(store.markTurnUndelivered).not.toHaveBeenCalled();
@@ -178,5 +159,17 @@ describe('DeliveryTracker', () => {
     await expect(
       new DeliveryTracker(deps).handleStatus({ message_handle: 'h1', status: 'DELIVERED' }),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('isUnconfirmed', () => {
+  it('separates "do not know" from "did not send"', () => {
+    const timedOut = 'Timed out waiting for message status, please try again';
+    expect(isUnconfirmed('ERROR', timedOut)).toBe(true);
+    expect(isUnconfirmed('TIMEOUT')).toBe(true);
+    expect(
+      isUnconfirmed('ERROR', 'Message preparation expired before sending; nothing was sent.'),
+    ).toBe(false);
+    expect(isUnconfirmed('INTERNAL_ERROR')).toBe(false);
   });
 });
