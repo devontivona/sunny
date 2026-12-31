@@ -5,6 +5,7 @@ import type { ReadableStream as NodeWebStream } from 'node:stream/web';
 import { createEventStream, defineEventHandler, getRequestIP, type H3Event } from 'nitro/h3';
 import { AppAuth } from '../../../../src/app-channel/auth.js';
 import { asAppGateway } from '../../../../src/app-channel/gateway.js';
+import { appPerson, parsePhone } from '../../../../src/app-channel/people.js';
 import {
   MAX_UPLOAD_BYTES,
   UnsupportedMediaError,
@@ -16,7 +17,6 @@ import {
   type AppMedia,
 } from '../../../../src/app-channel/media.js';
 import { loadDashboardConfig } from '../../../../src/dashboard/config.js';
-import { normalize } from '../../../../src/gateway/auth.js';
 import { contentTypeForName } from '../../../../src/gateway/media.js';
 import { sendblueDmThreadId } from '../../../../src/gateway/threadId.js';
 import { logger } from '../../../../src/logger.js';
@@ -24,7 +24,7 @@ import { getRuntime } from '../../../../src/runtime.js';
 
 /**
  * The Sunny iOS app's API (app-channel). Everything except pairing needs a device token. The app
- * has the owner's full authority over Sunny, so this fails closed: no session secret, no channel.
+ * acts as the owner or a family member, so this fails closed: no session secret, no channel.
  */
 
 const log = logger('mobile-api');
@@ -32,7 +32,7 @@ const json = (status: number, body: unknown) => Response.json(body, { status });
 const MESSAGE_ID = /^[A-Za-z0-9-]{8,64}$/;
 const HEARTBEAT_MS = 15_000;
 
-// Pairing texts the owner, so cap how often a stranger can trigger it. CF-Connecting-IP is set by
+// Pairing texts someone, so cap how often a stranger can trigger it. CF-Connecting-IP is set by
 // our own Cloudflare edge; X-Forwarded-For is forgeable (see the dashboard's clientIp).
 const pairHits = new Map<string, number[]>();
 function pairingLimited(event: H3Event): boolean {
@@ -60,21 +60,29 @@ export default defineEventHandler(async (event) => {
   try {
     if (route === 'POST pair') {
       const from = process.env.SENDBLUE_FROM_NUMBER;
-      const owner = config.owner.identities[0];
-      if (!from || !owner || !publicUrl) return json(503, { error: 'pairing is not configured' });
+      if (!from || !publicUrl) return json(503, { error: 'pairing is not configured' });
       if (pairingLimited(event)) return json(429, { error: 'Too many tries. Wait 10 minutes.' });
-      const body = (await req.json().catch(() => ({}))) as { device?: unknown };
+      const body = (await req.json().catch(() => ({}))) as {
+        device?: unknown;
+        phone?: unknown;
+      };
+      // The first version of the app doesn't ask for a number; it is always the owner.
+      const phone = body.phone === undefined ? null : parsePhone(String(body.phone));
+      if (body.phone !== undefined && !phone)
+        return json(400, { error: 'That doesn’t look like a phone number.' });
+      const person = appPerson(config, phone);
+      if (!person) return json(403, { error: 'Sunny doesn’t know that number.' });
       const hint = String(body.device ?? 'iPhone')
         .replace(/[^\w .,'()-]/g, '')
         .slice(0, 40);
-      const pairing = await auth.begin(hint);
+      const pairing = await auth.begin(hint, person.identity);
       await gateway.send(
-        sendblueDmThreadId(from, normalize(owner)),
+        sendblueDmThreadId(from, person.identity),
         {
           text:
-            `Someone wants to sign in to the Sunny app on "${hint}". If that's you and the app ` +
+            `Someone wants to sign in to the Sunny app as you, on "${hint}". If that's you and the app ` +
             `shows code ${pairing.code}, tap to approve:\n${publicUrl}${pairing.approvePath}\n\n` +
-            `If not, ignore this. It gives full access to me.`,
+            `If not, ignore this. It would let them read our app chat and talk to me as you.`,
         },
         { persist: false },
       );
@@ -83,12 +91,13 @@ export default defineEventHandler(async (event) => {
     if (route === 'GET pair') return await auth.poll(req.headers.get('x-pair-token') ?? '');
 
     const device = await auth.device(req.headers.get('authorization'));
-    if (!device) return json(401, { error: 'signed out' });
+    const person = device && appPerson(config, device.identity);
+    if (!person) return json(401, { error: 'signed out' });
 
     if (route === 'GET messages') {
       const before = Number(url.searchParams.get('before')) || undefined;
       const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 100);
-      return { messages: await app.history(limit, before) };
+      return { messages: await app.history(person.threadId, limit, before) };
     }
 
     if (route === 'POST messages') {
@@ -105,7 +114,9 @@ export default defineEventHandler(async (event) => {
         return json(400, { error: 'empty or oversized message' });
       if (!media.every((m) => typeof m?.id === 'string' && appMediaPath(config.runtimeDir, m.id)))
         return json(400, { error: 'unknown attachment' });
-      return { message: await app.receive({ id: body.id, text, media: media.map(cleanMedia) }) };
+      return {
+        message: await app.receive(person, { id: body.id, text, media: media.map(cleanMedia) }),
+      };
     }
 
     if (route === 'GET stream') {
@@ -120,7 +131,7 @@ export default defineEventHandler(async (event) => {
       });
       void auth.update(device.id, { lastSeenAt: new Date() });
       void app
-        .follow(device.id, Number(url.searchParams.get('after')) || 0, (e) => {
+        .follow(person.threadId, device.id, Number(url.searchParams.get('after')) || 0, (e) => {
           if (!closed) void stream.push(JSON.stringify(e));
         })
         .then((unfollow) => {

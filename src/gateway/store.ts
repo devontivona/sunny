@@ -478,7 +478,9 @@ export class ConversationStore {
       .orderBy(desc(messages.createdAt))
       .limit(500);
     for (const r of rows) {
-      if (!isGroupThreadId(r.threadId) && normalize(r.senderId) === norm) return r.threadId;
+      // Relays go to iMessage: the Sunny app is a separate conversation.
+      if (isGroupThreadId(r.threadId) || r.threadId.startsWith('app:')) continue;
+      if (normalize(r.senderId) === norm) return r.threadId;
     }
     return null;
   }

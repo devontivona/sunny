@@ -21,12 +21,12 @@ export class AuthStore {
 
   // --- Access requests (device pairing) ------------------------------------
 
-  async createRequest(deviceHint: string): Promise<AccessRequestRow> {
+  async createRequest(deviceHint: string, appIdentity?: string): Promise<AccessRequestRow> {
     const secret = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + ttl.request);
     const [row] = await this.db
       .insert(accessRequests)
-      .values({ secret, deviceHint, status: 'pending', expiresAt })
+      .values({ secret, deviceHint, appIdentity, status: 'pending', expiresAt })
       .returning();
     if (!row) throw new Error('failed to create access request');
     return row;
@@ -38,6 +38,13 @@ export class AuthStore {
     if (!UUID_RE.test(id)) return null;
     const [row] = await this.db.select().from(accessRequests).where(eq(accessRequests.id, id));
     return row ?? null;
+  }
+
+  /** The same, for the dashboard's own pairing. App sign-ins are approved by whoever is signing
+   *  in, not necessarily the owner, so they must never open the dashboard. */
+  async getDashboardRequest(id: string): Promise<AccessRequestRow | null> {
+    const row = await this.getRequest(id);
+    return row?.appIdentity ? null : row;
   }
 
   /** Approve a still-pending, unexpired request (returns false otherwise). */
