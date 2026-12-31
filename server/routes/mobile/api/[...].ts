@@ -1,0 +1,229 @@
+import { createReadStream, createWriteStream, existsSync, rmSync, statSync } from 'node:fs';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream as NodeWebStream } from 'node:stream/web';
+import { createEventStream, defineEventHandler, getRequestIP, type H3Event } from 'nitro/h3';
+import { AppAuth } from '../../../../src/app-channel/auth.js';
+import { asAppGateway } from '../../../../src/app-channel/gateway.js';
+import {
+  MAX_UPLOAD_BYTES,
+  UnsupportedMediaError,
+  appMediaPath,
+  finishMedia,
+  newMediaPath,
+  parseRange,
+  posterPath,
+  type AppMedia,
+} from '../../../../src/app-channel/media.js';
+import { loadDashboardConfig } from '../../../../src/dashboard/config.js';
+import { normalize } from '../../../../src/gateway/auth.js';
+import { contentTypeForName } from '../../../../src/gateway/media.js';
+import { sendblueDmThreadId } from '../../../../src/gateway/threadId.js';
+import { logger } from '../../../../src/logger.js';
+import { getRuntime } from '../../../../src/runtime.js';
+
+/**
+ * The Sunny iOS app's API (app-channel). Everything except pairing needs a device token. The app
+ * has the owner's full authority over Sunny, so this fails closed: no session secret, no channel.
+ */
+
+const log = logger('mobile-api');
+const json = (status: number, body: unknown) => Response.json(body, { status });
+const MESSAGE_ID = /^[A-Za-z0-9-]{8,64}$/;
+const HEARTBEAT_MS = 15_000;
+
+// Pairing texts the owner, so cap how often a stranger can trigger it. CF-Connecting-IP is set by
+// our own Cloudflare edge; X-Forwarded-For is forgeable (see the dashboard's clientIp).
+const pairHits = new Map<string, number[]>();
+function pairingLimited(event: H3Event): boolean {
+  const ip = event.req.headers.get('cf-connecting-ip') ?? getRequestIP(event) ?? 'unknown';
+  const now = Date.now();
+  const recent = (key: string) => (pairHits.get(key) ?? []).filter((t) => now - t < 600_000);
+  const mine = [...recent(ip), now];
+  const all = [...recent('*'), now];
+  pairHits.set(ip, mine);
+  pairHits.set('*', all);
+  return mine.length > 5 || all.length > 15;
+}
+
+export default defineEventHandler(async (event) => {
+  const { req } = event;
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/^\/mobile\/api\/?/, '');
+  const route = `${req.method} ${path}`;
+  const { config, db, gateway } = await getRuntime();
+  const app = asAppGateway(gateway);
+  const { sessionSecret, publicUrl } = loadDashboardConfig();
+  if (!app || !sessionSecret) return json(503, { error: 'the app channel is not configured' });
+  const auth = new AppAuth(db, sessionSecret);
+
+  try {
+    if (route === 'POST pair') {
+      const from = process.env.SENDBLUE_FROM_NUMBER;
+      const owner = config.owner.identities[0];
+      if (!from || !owner || !publicUrl) return json(503, { error: 'pairing is not configured' });
+      if (pairingLimited(event)) return json(429, { error: 'Too many tries. Wait 10 minutes.' });
+      const body = (await req.json().catch(() => ({}))) as { device?: unknown };
+      const hint = String(body.device ?? 'iPhone')
+        .replace(/[^\w .,'()-]/g, '')
+        .slice(0, 40);
+      const pairing = await auth.begin(hint);
+      await gateway.send(
+        sendblueDmThreadId(from, normalize(owner)),
+        {
+          text:
+            `Someone wants to sign in to the Sunny app on "${hint}". If that's you and the app ` +
+            `shows code ${pairing.code}, tap to approve:\n${publicUrl}${pairing.approvePath}\n\n` +
+            `If not, ignore this. It gives full access to me.`,
+        },
+        { persist: false },
+      );
+      return { pairToken: pairing.pairToken, code: pairing.code };
+    }
+    if (route === 'GET pair') return await auth.poll(req.headers.get('x-pair-token') ?? '');
+
+    const device = await auth.device(req.headers.get('authorization'));
+    if (!device) return json(401, { error: 'signed out' });
+
+    if (route === 'GET messages') {
+      const before = Number(url.searchParams.get('before')) || undefined;
+      const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 100);
+      return { messages: await app.history(limit, before) };
+    }
+
+    if (route === 'POST messages') {
+      const body = (await req.json().catch(() => ({}))) as {
+        id?: unknown;
+        text?: unknown;
+        media?: unknown;
+      };
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      const media = (Array.isArray(body.media) ? body.media : []) as AppMedia[];
+      if (typeof body.id !== 'string' || !MESSAGE_ID.test(body.id))
+        return json(400, { error: 'bad message id' });
+      if ((!text && media.length === 0) || text.length > 20_000 || media.length > 10)
+        return json(400, { error: 'empty or oversized message' });
+      if (!media.every((m) => typeof m?.id === 'string' && appMediaPath(config.runtimeDir, m.id)))
+        return json(400, { error: 'unknown attachment' });
+      return { message: await app.receive({ id: body.id, text, media: media.map(cleanMedia) }) };
+    }
+
+    if (route === 'GET stream') {
+      const stream = createEventStream(event);
+      let stop: (() => void) | null = null;
+      let closed = false;
+      const beat = setInterval(() => void stream.push('{"type":"ping"}'), HEARTBEAT_MS);
+      stream.onClosed(() => {
+        closed = true;
+        clearInterval(beat);
+        stop?.();
+      });
+      void auth.update(device.id, { lastSeenAt: new Date() });
+      void app
+        .follow(device.id, Number(url.searchParams.get('after')) || 0, (e) => {
+          if (!closed) void stream.push(JSON.stringify(e));
+        })
+        .then((unfollow) => {
+          stop = unfollow;
+          if (closed) unfollow();
+        })
+        .catch((err) => {
+          log.error('stream failed', { err: String(err) });
+          void stream.close();
+        });
+      return stream.send();
+    }
+
+    if (route === 'POST media') return await upload(req, config.runtimeDir);
+    if (req.method === 'GET' && path.startsWith('media/')) {
+      const file = appMediaPath(config.runtimeDir, path.slice('media/'.length));
+      const wanted = file && url.searchParams.has('poster') ? posterPath(file) : file;
+      if (!wanted || !existsSync(wanted)) return json(404, { error: 'not found' });
+      return serveFile(wanted, req.headers.get('range'));
+    }
+
+    if (route === 'POST push') {
+      const { token } = (await req.json().catch(() => ({}))) as { token?: unknown };
+      if (typeof token !== 'string' || !/^Expo(nent)?PushToken\[[\w-]+\]$/.test(token))
+        return json(400, { error: 'bad push token' });
+      await auth.update(device.id, { pushToken: token });
+      return { ok: true };
+    }
+    if (route === 'POST logout') {
+      await auth.update(device.id, { revoked: true, pushToken: null });
+      return { ok: true };
+    }
+    return json(404, { error: 'not found' });
+  } catch (err) {
+    log.error('mobile api error', { route, err: String(err) });
+    return json(500, { error: 'Something went wrong on Sunny’s side.' });
+  }
+});
+
+/** Keep only known fields, with safe types: this is client input that gets stored and re-served. */
+function cleanMedia(m: AppMedia): AppMedia {
+  const mediaType = contentTypeForName(m.id);
+  const size = (n: unknown) => Math.min(Math.max(Math.round(Number(n)) || 1, 1), 20_000);
+  return {
+    id: m.id,
+    kind: mediaType.startsWith('video/') ? 'video' : 'image',
+    mediaType,
+    name: String(m.name ?? 'attachment').slice(0, 120),
+    width: size(m.width),
+    height: size(m.height),
+    ...(Number(m.duration) > 0 ? { duration: Number(m.duration) } : {}),
+  };
+}
+
+async function upload(req: Request, runtimeDir: string): Promise<Response> {
+  let path: string | null = null;
+  try {
+    if (!req.body) return json(400, { error: 'empty upload' });
+    path = newMediaPath(runtimeDir, req.headers.get('content-type') ?? '');
+    let total = 0;
+    const cap = new Transform({
+      transform(chunk: Buffer, _enc, done) {
+        total += chunk.length;
+        done(total > MAX_UPLOAD_BYTES ? new UnsupportedMediaError('too big') : null, chunk);
+      },
+    });
+    await pipeline(
+      Readable.fromWeb(req.body as unknown as NodeWebStream),
+      cap,
+      createWriteStream(path),
+    );
+    const name = decodeURIComponent(req.headers.get('x-file-name') ?? '') || 'attachment';
+    return json(200, { media: await finishMedia(path, name.slice(0, 120)) });
+  } catch (err) {
+    if (path) rmSync(path, { force: true });
+    if (!(err instanceof UnsupportedMediaError)) throw err;
+    log.warn('upload rejected', { err: err.message });
+    const big = err.message === 'too big';
+    return json(big ? 413 : 415, {
+      error: big ? 'That file is over 95 MB.' : 'That file type isn’t supported.',
+    });
+  }
+}
+
+/** Serve with byte ranges: iOS refuses to play video from a server without them. */
+function serveFile(path: string, range: string | null): Response {
+  const { size } = statSync(path);
+  const r = parseRange(range, size);
+  if (r === 'invalid')
+    return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
+  const { start, end } = r ?? { start: 0, end: size - 1 };
+  return new Response(
+    Readable.toWeb(createReadStream(path, { start, end })) as unknown as ReadableStream,
+    {
+      status: r ? 206 : 200,
+      headers: {
+        'content-type': contentTypeForName(path),
+        'content-length': String(end - start + 1),
+        'accept-ranges': 'bytes',
+        'cache-control': 'private, max-age=31536000, immutable',
+        'x-content-type-options': 'nosniff',
+        ...(r ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
+      },
+    },
+  );
+}

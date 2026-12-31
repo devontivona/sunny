@@ -351,3 +351,37 @@ export const callbackEndpoints = pgTable(
 );
 
 export type CallbackEndpointRow = typeof callbackEndpoints.$inferSelect;
+
+/**
+ * Sunny iOS app channel (app-channel). `app_messages` is the app's own wire log: exactly what
+ * each side sent, in order, with `seq` as the client's sync cursor. The agent's transcript stays
+ * in `messages`, like every channel. `media` is an array of `AppMedia` (src/app-channel/media.ts).
+ */
+export const appMessages = pgTable(
+  'app_messages',
+  {
+    /** Client-minted for user messages (so a retried POST is a no-op), server-minted otherwise. */
+    id: text('id').primaryKey(),
+    seq: bigserial('seq', { mode: 'number' }).notNull(),
+    threadId: text('thread_id').notNull(),
+    role: text('role').notNull(), // 'user' | 'assistant'
+    text: text('text').notNull(),
+    media: jsonb('media').notNull().default([]),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('app_messages_thread_idx').on(t.threadId, t.seq)],
+);
+
+/** A paired phone. Its bearer token is this id, signed. Revoke the row to sign the phone out. */
+export const appDevices = pgTable('app_devices', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  deviceHint: text('device_hint'),
+  /** Expo push token, once the owner allows notifications. */
+  pushToken: text('push_token'),
+  revoked: boolean('revoked').notNull().default(false),
+  lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type AppMessageRow = typeof appMessages.$inferSelect;
+export type AppDeviceRow = typeof appDevices.$inferSelect;
