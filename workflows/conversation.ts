@@ -4,6 +4,7 @@ import type { SharedV4ProviderOptions } from '@ai-sdk/provider';
 import type { MockResponseDescriptor } from '../src/agent/mockModel.js';
 import { buildTurnModel } from '../src/agent/turnModel.js';
 import { SEND_IMAGE_SPEC, type SendImageOutput } from '../src/agent/tools/sendImageSpec.js';
+import { SEND_VIDEO_SPEC } from '../src/agent/tools/sendVideoSpec.js';
 import { WAIT_SPEC } from '../src/agent/tools/waitSpec.js';
 import { MESSAGE_SPEC } from '../src/agent/tools/messageSpec.js';
 import { RUNS_TOOL_SPECS, scheduleToolSpecs } from '../src/agent/tools/scheduleSpecs.js';
@@ -522,6 +523,23 @@ function buildTools(ctx: {
         return imageOutcomeStep(result);
       },
     }),
+    ...(threadId.startsWith('app:')
+      ? {
+          send_video: tool({
+            ...SEND_VIDEO_SPEC,
+            execute: async ({ pathOrUrl, caption }) => {
+              const result = await deliver(chatAudience(threadId), {
+                text: caption ?? '',
+                attachment: { pathOrUrl, required: true },
+              });
+              const path = result?.media && 'path' in result.media ? result.media.path : null;
+              return path
+                ? `Video delivered (saved at ${path}).`
+                : `VIDEO NOT SENT: ${result?.mediaError ?? 'unknown error'}. Nothing was delivered.`;
+            },
+          }),
+        }
+      : {}),
     // view_image (self-vision, image-send-integrity) is NOT registered here: it rides the
     // `file_read` grant in `grantTools` — every run that can read files can see images.
     // In-turn wait (multipart-coalesce, model-level half): the model pauses when the latest

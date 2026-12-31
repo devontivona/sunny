@@ -21,6 +21,7 @@ import { ShortLinker } from './gateway/shortlinks.js';
 import { LoopbackGateway } from './gateway/loopback.js';
 import { MultiChannelGateway, type MultiChannelExtras } from './gateway/multiChannel.js';
 import { SlackGateway } from './gateway/slack.js';
+import { AppGateway } from './app-channel/gateway.js';
 import type { ChannelEvent, Gateway } from './gateway/types.js';
 import { assertAgentSurface } from './agentDir.js';
 import { initMemory } from './memory/index.js';
@@ -231,8 +232,14 @@ async function start(): Promise<Runtime> {
     log.info('Slack channel enabled (DM-only v1; add-slack-channel)');
     extras.slack = new SlackGateway({ config, store, shortener });
   }
+  // The Sunny iOS app signs its device tokens with the dashboard's secret; without one, no channel.
+  if (process.env.DASHBOARD_SESSION_SECRET?.trim()) {
+    extras.app = new AppGateway({ config, store, db });
+  }
   const gateway: Gateway =
-    extras.loopback || extras.slack ? new MultiChannelGateway(primary, extras) : primary;
+    extras.loopback || extras.slack || extras.app
+      ? new MultiChannelGateway(primary, extras)
+      : primary;
 
   // Two inbound paths: ECHO (no LLM) and the durable Tier-1 loop — each turn is a per-thread
   // `runConversation` workflow run (durable-main-loop). The durable path is now the default and

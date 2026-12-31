@@ -440,7 +440,10 @@ export default defineEventHandler(async (event) => {
       .where(and(eq(messages.isOwner, true), eq(messages.role, 'user')))
       .orderBy(desc(messages.timestamp))
       .limit(25);
-    const ownerThread = recentOwner.find((m) => m.threadId.split(':')[2] !== 'g')?.threadId;
+    // Never the Sunny app: a new phone or browser is approved from an already trusted channel.
+    const ownerThread = recentOwner.find(
+      (m) => m.threadId.split(':')[2] !== 'g' && !m.threadId.startsWith('app:'),
+    )?.threadId;
     if (!ownerThread)
       throw new Error('no owner DM thread known yet (owner must message Sunny first)');
     // Conversational, in Sunny's voice — still a fixed, owner-only template

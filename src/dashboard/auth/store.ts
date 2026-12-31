@@ -50,6 +50,16 @@ export class AuthStore {
     return res.length > 0;
   }
 
+  /** Spend an approved request. True for exactly one caller, however many race. */
+  async consumeApproved(id: string): Promise<boolean> {
+    const res = await this.db
+      .update(accessRequests)
+      .set({ status: 'consumed' })
+      .where(and(eq(accessRequests.id, id), eq(accessRequests.status, 'approved')))
+      .returning({ id: accessRequests.id });
+    return res.length > 0;
+  }
+
   async setRequestStatus(id: string, status: string, sessionId?: string): Promise<void> {
     await this.db
       .update(accessRequests)

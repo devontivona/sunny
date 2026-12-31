@@ -14,6 +14,8 @@ export interface MultiChannelExtras {
   loopback?: LoopbackGateway;
   /** Slack DM channel (add-slack-channel). */
   slack?: Gateway;
+  /** The Sunny iOS app (app-channel). */
+  app?: Gateway;
 }
 
 /**
@@ -57,6 +59,7 @@ export class MultiChannelGateway implements Gateway {
   driverFor(channel: ChannelId): Gateway | undefined {
     if (channel === 'slack') return this.extras.slack;
     if (channel === 'loopback') return this.extras.loopback;
+    if (channel === 'app') return this.extras.app;
     if (channel === this.primary.channel) return this.primary;
     return undefined;
   }
@@ -64,6 +67,7 @@ export class MultiChannelGateway implements Gateway {
   private route(threadId: string): Gateway {
     if (threadId.startsWith('loopback:') && this.extras.loopback) return this.extras.loopback;
     if (threadId.startsWith('slack:') && this.extras.slack) return this.extras.slack;
+    if (threadId.startsWith('app:') && this.extras.app) return this.extras.app;
     return this.primary;
   }
 
@@ -71,6 +75,7 @@ export class MultiChannelGateway implements Gateway {
     this.primary.onInbound(handler);
     this.extras.loopback?.onInbound(handler);
     this.extras.slack?.onInbound(handler);
+    this.extras.app?.onInbound(handler);
   }
 
   send(
@@ -97,6 +102,7 @@ export class MultiChannelGateway implements Gateway {
     await this.primary.start();
     await this.extras.loopback?.start();
     await this.extras.slack?.start();
+    await this.extras.app?.start();
   }
 
   /**
