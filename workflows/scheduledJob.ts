@@ -227,7 +227,9 @@ async function scheduledResolveRecipientStep(
 
   const { getRuntime } = await import('../src/runtime.js');
   const { resolveRosterMember, resolveMemberThread } = await import('../src/agent/audience.js');
-  const { config, store } = await getRuntime();
+  const { proactiveThread } = await import('../src/app-channel/proactive.js');
+  const runtime = await getRuntime();
+  const { config, store } = runtime;
 
   const member = resolveRosterMember(recipient, config);
   if (!member) {
@@ -239,7 +241,7 @@ async function scheduledResolveRecipientStep(
   }
   const threadId = await resolveMemberThread(store, member.identity);
   if (!threadId) return `I don't have a conversation with ${member.name} yet and can't start one.`;
-  return { threadId, name: member.name };
+  return { threadId: await proactiveThread(runtime, threadId), name: member.name };
 }
 
 /** Deliberate addressed fan-out through the bus: chat speech to the resolved member's DM,

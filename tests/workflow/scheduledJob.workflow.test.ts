@@ -12,6 +12,11 @@ import {
   type TestRuntimeCtx,
 } from './harness.js';
 import { makeChannelEvent } from '../factories.js';
+import { AppGateway } from '../../src/app-channel/gateway.js';
+import { appPerson } from '../../src/app-channel/people.js';
+import { appDevices } from '../../src/db/schema.js';
+import { MultiChannelGateway } from '../../src/gateway/multiChannel.js';
+import { sendblueDmThreadId } from '../../src/gateway/threadId.js';
 
 /**
  * `runScheduledJob` against a real in-process WDK Local World (durable-subagents task 10.2;
@@ -196,6 +201,52 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
     ).toBe(true);
     expect(ctx.wakeCalls).toContain(kateThread);
     expect(ctx.wakeCalls).not.toContain('imessage:owner');
+  });
+
+  it('signed in to the app: the report and a relay both go there instead of to text', async () => {
+    const kate = '+17193146820';
+    const text = sendblueDmThreadId('+15550000009', kate);
+    ctx = await setupTestRuntime({ family: [{ name: 'Kate', identities: [kate] }] });
+    const app = new AppGateway({
+      config: ctx.config,
+      store: ctx.store,
+      db: ctx.db.db,
+      push: async () => [],
+    });
+    const runtime = (await (globalThis as Record<symbol, unknown>)[
+      Symbol.for('sunny.runtime')
+    ]) as Record<string, unknown>;
+    runtime.gateway = new MultiChannelGateway(ctx.gateway, { app });
+    const appThread = appPerson(ctx.config, kate)!.threadId;
+    await ctx.db.db
+      .insert(appDevices)
+      .values({ identity: kate, pushToken: 't', lastSeenAt: new Date() });
+    await ctx.store.appendInbound(
+      makeChannelEvent({ threadId: text, senderId: kate, senderName: 'Kate', isOwner: false }),
+    );
+    const fire = async (audience: Parameters<typeof runScheduledJob>[0]['audience']) => {
+      const { runId } = await seedScheduleRun();
+      const run = await start(runScheduledJob, [
+        { scheduleId: 's', runId, prompt: 'p', ownerName: 'Devon', label: 'leo', audience },
+      ]);
+      await run.returnValue;
+    };
+
+    setTurnModel([{ type: 'text', text: 'Leo is due for a feed' }]);
+    await fire({ kind: 'agent', mailbox: { by: 'person', person: 'Kate' } });
+    expect(ctx.wakeCalls).toEqual([appThread]);
+
+    setTurnModel([
+      {
+        type: 'tool-call',
+        toolName: 'message',
+        input: JSON.stringify({ recipient: 'Kate', text: 'Bins go out tonight' }),
+      },
+      { type: 'text', text: 'done' },
+    ]);
+    await fire({ kind: 'nobody' });
+    expect((await app.history(appThread, 10)).map((m) => m.text)).toEqual(['Bins go out tonight']);
+    expect(ctx.gateway.sendCount).toBe(0);
   });
 
   it('audience: a nobody-audience run can deliberately fan out to a roster member (message is its only voice)', async () => {
