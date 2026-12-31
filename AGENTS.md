@@ -224,6 +224,9 @@ per-profile exceptions.
   edits HMR; back-end (`server/`, `src/`) edits hot-reload the server (re-eval), and run
   migrations on the re-eval — be deliberate touching migrations/recovery code on the box.
   `app/` is excluded from Nitro's watcher; Vite handles its HMR.
+- **A build made in a worktree with a symlinked `node_modules` crashes on boot**
+  (`_AnthropicLanguageModel is not defined`): the workflow compiler mistakes packages outside the
+  worktree for app source. Fine for tests; to RUN a build there, `cp -a` the real `node_modules`.
 - **Check for in-flight WDK runs before restarting the devbox service.** A restart kills any
   durable run mid-flight (a conversation turn, scheduled job, or subagent gets cancelled —
   annoying for whoever is mid-conversation). Inspect first (see "Inspect durable runs" below)

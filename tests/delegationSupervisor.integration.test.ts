@@ -36,7 +36,10 @@ describe('DelegationSupervisor', () => {
     const startSubagent = vi.fn(
       async (_input: SubagentInput): Promise<ChildRunHandle> => ({ runId: 'run-x', returnValue }),
     );
-    const sup = new DelegationSupervisor(tdb.db, store, startSubagent, wake);
+    const sup = new DelegationSupervisor(tdb.db, store, startSubagent, wake, {
+      cancelRun: async () => {},
+      restartDelaysMs: [0, 0],
+    });
     return { sup, startSubagent, wake };
   }
 

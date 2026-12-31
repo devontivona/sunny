@@ -2,7 +2,12 @@ import { getRun, start as startWorkflow } from 'workflow/api';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { runScheduledJob } from '../workflows/scheduledJob.js';
 import { DurableTurnRouter } from './agent/durableRouter.js';
-import { DelegationSupervisor } from './agent/delegationSupervisor.js';
+import { DelegationSupervisor, labelOf } from './agent/delegationSupervisor.js';
+import { Babysitter } from './agent/babysitter.js';
+import { reportToParent } from './agent/delegation.js';
+import { readRunHealth } from './agent/runHealth.js';
+import { readRunTrail } from './agent/runTrail.js';
+import { ScheduledRunSupervisor } from './scheduler/runSupervisor.js';
 import { mkdirSync } from 'node:fs';
 import { loadConfig, scratchDir, type SunnyConfig } from './config/index.js';
 import { gcScratch } from './scratch/index.js';
@@ -274,7 +279,7 @@ async function start(): Promise<Runtime> {
       wakeThread,
       // Wall-clock cap teeth (subagent-hardening): the supervisor cancels a child's WDK run
       // when it exceeds SUBAGENT_MAX_RUNTIME_MS.
-      { cancelRun: (runId) => getRun(runId).cancel() },
+      { cancelRun: (runId) => getRun(runId).cancel(), readTrail: readRunTrail },
     );
     supervisor = sup;
     spawnChild = (input) => sup.spawn(input);
@@ -347,6 +352,45 @@ async function start(): Promise<Runtime> {
     });
   }
 
+  const scheduledRuns = new ScheduledRunSupervisor({
+    db,
+    start: (input) => startWorkflow(runScheduledJob, [input]),
+    attach: (runId) => getRun(runId).returnValue,
+    cancelRun: (runId) => getRun(runId).cancel(),
+    readTrail: readRunTrail,
+    report: async (audience, input, text) => {
+      if (audience.kind === 'nobody') return;
+      const threadId =
+        audience.mailbox.by === 'thread'
+          ? audience.mailbox.threadId
+          : await personThread(store, config, audience.mailbox.person);
+      if (!threadId) return;
+      const from = { threadId, fromId: input.scheduleId, fromName: input.label ?? 'schedule' };
+      await reportToParent({ store, wakeThread }, from, text, 'scheduled');
+    },
+  });
+  if (process.env.SUNNY_DISABLE_SCHEDULER !== '1') {
+    await scheduledRuns.reattach().catch((err) => {
+      log.warn('scheduled-run re-attach failed (non-fatal)', { err: String(err) });
+    });
+  }
+  // Catches what the supervisors can't see: runs that never end.
+  if (supervisor && wakeThread) {
+    new Babysitter({
+      db,
+      store,
+      wake: wakeThread,
+      children: supervisor,
+      scheduled: scheduledRuns,
+      readHealth: (runId) => readRunHealth(db, runId),
+      requeue: async (runId) => {
+        const { getWorld } = await import('workflow/runtime');
+        const { reenqueueRun } = await import('@workflow/core/runtime');
+        await reenqueueRun(await getWorld(), runId);
+      },
+    }).start();
+  }
+
   if (process.env.SUNNY_DISABLE_SCHEDULER === '1') {
     log.warn(
       'scheduler disabled (SUNNY_DISABLE_SCHEDULER=1) — this instance will not fire schedules',
@@ -356,27 +400,20 @@ async function start(): Promise<Runtime> {
       db,
       files: fileSchedules,
       dispatch: async (schedule, runId) => {
-        const run = await startWorkflow(runScheduledJob, [
-          {
-            scheduleId: schedule.id,
-            runId,
-            prompt: schedule.prompt,
-            ownerName: config.owner.name,
-            // Address the fired run by the schedule's audience (run-audiences D-RA11/#4): an
-            // explicit `person:` (scheduled FOR someone), else its creating thread, else
-            // `household` (record-only) for a silent maintenance schedule.
-            audience: scheduleAudience(schedule),
-            // Attribution for the run's reports (`<label> (scheduled): …`, voice-layer D-VL2).
-            label: schedule.label ?? undefined,
-            // The grants the run is endowed ({ audience, authority }); null → the memory default.
-            authority: schedule.authority ?? undefined,
-          },
-        ]);
-        // Observe the terminal outcome (SchedRun): the workflow marks its OWN schedule_runs row
-        // 'completed' on success, but a TERMINAL failure never reaches that step — without this
-        // the row would stay 'running' forever and the occurrence be silently lost. Non-blocking
-        // (don't hold the tick): record the failure out of band.
-        observeScheduledRun(db, runId, run.returnValue);
+        await scheduledRuns.dispatch({
+          scheduleId: schedule.id,
+          runId,
+          prompt: schedule.prompt,
+          ownerName: config.owner.name,
+          // Address the fired run by the schedule's audience (run-audiences D-RA11/#4): an
+          // explicit `person:` (scheduled FOR someone), else its creating thread, else
+          // `household` (record-only) for a silent maintenance schedule.
+          audience: scheduleAudience(schedule),
+          // Attribution for the run's reports (`<label> (scheduled): …`, voice-layer D-VL2).
+          label: schedule.label ?? undefined,
+          // The grants the run is endowed ({ audience, authority }); null → the memory default.
+          authority: schedule.authority ?? undefined,
+        });
       },
     });
   }
@@ -408,22 +445,15 @@ async function start(): Promise<Runtime> {
  *  the pre-adoption behavior). A wedged one can't block startup past this. */
 const ORPHAN_AWAIT_MS = 30_000;
 
-/**
- * Observe a dispatched scheduled run's terminal outcome (SchedRun). The workflow marks its own
- * `schedule_runs` row 'completed' on success, but a TERMINAL failure (the agent step exhausted its
- * retries) never reaches that step — so without observing `returnValue` the row is left stuck
- * 'running' and the occurrence silently lost, with no reattach/watchdog like delegation children
- * have. Non-blocking: record the failure out of band. Exported for the regression test.
- */
-export function observeScheduledRun(db: Db, runId: string, returnValue: Promise<unknown>): void {
-  void returnValue.catch(async (err) => {
-    log.error('scheduled run failed terminally', { runId, err: String(err) });
-    await db
-      .update(scheduleRuns)
-      .set({ status: 'failed', error: String(err) })
-      .where(eq(scheduleRuns.id, runId))
-      .catch((e) => log.warn('could not record scheduled-run failure', { runId, err: String(e) }));
-  });
+/** A roster member's DM thread, if there is one. */
+async function personThread(
+  store: ConversationStore,
+  config: SunnyConfig,
+  person: string,
+): Promise<string | null> {
+  const { resolveRosterMember, resolveMemberThread } = await import('./agent/audience.js');
+  const member = resolveRosterMember(person, config);
+  return member ? resolveMemberThread(store, member.identity) : null;
 }
 
 /**
@@ -433,8 +463,8 @@ export function observeScheduledRun(db: Db, runId: string, returnValue: Promise<
  * (a permanently-consumed concurrency slot) and the parent would never hear of the failure. For
  * each running link we re-subscribe to the durable run's `returnValue` and hand it to the
  * supervisor (which closes the link / reports failure on terminal outcome). A link with no recorded
- * run id (a crash in the gap between createLink and setChildRunId) can't be watched, so we free its
- * slot by marking it failed. Best-effort + non-blocking — never blocks startup.
+ * run id (a crash in the gap between createLink and setChildRunId) is started
+ * again. Best-effort + non-blocking — never blocks startup.
  */
 async function reattachRunningChildren(db: Db, supervisor: DelegationSupervisor): Promise<void> {
   try {
@@ -444,7 +474,8 @@ async function reattachRunningChildren(db: Db, supervisor: DelegationSupervisor)
     log.info('re-attaching delegation watchdogs', { count: links.length });
     for (const link of links) {
       if (!link.childRunId) {
-        await completeLink(db, link.childThreadId, 'failed').catch(() => {});
+        // Died between starting (or restarting) the child and saving its run id.
+        void supervisor.recover(link.childThreadId, undefined, 'the process restarted');
         continue;
       }
       try {
@@ -452,7 +483,7 @@ async function reattachRunningChildren(db: Db, supervisor: DelegationSupervisor)
         supervisor.reattach(
           link.childThreadId,
           link.parentThreadId,
-          'subagent',
+          labelOf(link),
           rv,
           link.childRunId,
           // Anchor the wall-clock cap at the ORIGINAL spawn, not the restart — a child that

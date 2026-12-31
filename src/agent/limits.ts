@@ -56,3 +56,25 @@ export const SUBAGENT_TOKEN_RATES_USD_PER_MTOK = {
   cacheWrite: 0.9,
   output: 3.65,
 } as const;
+
+/** Automatic restarts for a background job that died or hung, before giving up and saying so. */
+export const MAX_JOB_RESTARTS = 2;
+/** Wait before restart 1, 2: a provider outage outlasts an instant retry. */
+export const JOB_RESTART_DELAYS_MS = [15_000, 120_000] as const;
+
+/** How often the babysitter looks at every running background job. */
+export const BABYSIT_INTERVAL_MS = 60_000;
+/** Nothing queued and nothing running for this long: the queue dropped the run, so re-queue it. */
+export const STRANDED_AFTER_MS = 2 * 60_000;
+/** Same, but a step is marked as running: wait longer, since re-queueing runs that step again. */
+export const STRANDED_MID_STEP_AFTER_MS = 10 * 60_000;
+/** A step other than a shell command (which has its own timeout) with no sign of life. */
+export const HUNG_STEP_AFTER_MS = 15 * 60_000;
+/** One shell command running this long: tell Sunny, who can judge whether that is expected. */
+export const LONG_COMMAND_AFTER_MS = 20 * 60_000;
+/** Time check to a long-running child. 90% of finished children took under 25 minutes. */
+export const NUDGE_EVERY_MS = 30 * 60_000;
+
+/** A model call that sends nothing at all for this long has hung; failing it makes the step retry.
+ *  The slowest complete model step on record took 3 minutes (2026-12-31). */
+export const MODEL_STALL_MS = 4 * 60_000;

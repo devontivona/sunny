@@ -47,6 +47,8 @@ export interface CreateLinkInput {
   depth: number;
   orchestrator: boolean;
   model?: string;
+  /** The workflow input, kept so a dead child can be started again. */
+  input?: unknown;
 }
 
 /** Insert a parent↔child link (status 'running'). */
@@ -60,6 +62,7 @@ export async function createLink(db: Db, input: CreateLinkInput): Promise<Subage
       depth: input.depth,
       orchestrator: input.orchestrator,
       model: input.model ?? null,
+      input: input.input ?? null,
       status: 'running',
     })
     .returning();
@@ -72,6 +75,30 @@ export async function setChildRunId(db: Db, childThreadId: string, runId: string
   await db
     .update(subagentLinks)
     .set({ childRunId: runId })
+    .where(eq(subagentLinks.childThreadId, childThreadId));
+}
+
+/** Use up one restart: clears the dead run's id. False if the link closed or was already claimed. */
+export async function claimRestart(db: Db, link: SubagentLinkRow): Promise<boolean> {
+  const rows = await db
+    .update(subagentLinks)
+    .set({ restarts: link.restarts + 1, childRunId: null })
+    .where(
+      and(
+        eq(subagentLinks.id, link.id),
+        eq(subagentLinks.status, 'running'),
+        eq(subagentLinks.restarts, link.restarts),
+      ),
+    )
+    .returning({ id: subagentLinks.id });
+  return rows.length > 0;
+}
+
+/** Record that a child was just sent a time check. */
+export async function markNudged(db: Db, childThreadId: string, at: Date): Promise<void> {
+  await db
+    .update(subagentLinks)
+    .set({ nudgedAt: at })
     .where(eq(subagentLinks.childThreadId, childThreadId));
 }
 

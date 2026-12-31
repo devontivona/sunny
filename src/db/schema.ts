@@ -143,8 +143,15 @@ export const scheduleRuns = pgTable('schedule_runs', {
   status: text('status').notNull(), // 'running' | 'completed' | 'failed'
   output: text('output'),
   error: text('error'),
+  /** The WDK run doing the work, so a restarted process can find and watch it again. */
+  wdkRunId: text('wdk_run_id'),
+  /** The workflow input, kept so a run that dies can be started again. */
+  input: jsonb('input'),
+  /** Automatic restarts used so far. */
+  restarts: integer('restarts').notNull().default(0),
 });
 
+export type ScheduleRunRow = typeof scheduleRuns.$inferSelect;
 export type ScheduleRow = typeof schedules.$inferSelect;
 export type NewScheduleRow = typeof schedules.$inferInsert;
 
@@ -226,6 +233,12 @@ export const subagentLinks = pgTable(
     orchestrator: boolean('orchestrator').notNull().default(false),
     /** Model id the child runs on (D-DS9), for inspection. */
     model: text('model'),
+    /** The workflow input, kept so a child that dies can be started again. */
+    input: jsonb('input'),
+    /** Automatic restarts used so far. */
+    restarts: integer('restarts').notNull().default(0),
+    /** When the babysitter last sent this child a time check. */
+    nudgedAt: timestamp('nudged_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     completedAt: timestamp('completed_at', { withTimezone: true }),
   },

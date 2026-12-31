@@ -8,6 +8,8 @@ import type {
 } from '@ai-sdk/provider';
 import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from '@workflow/serde';
 import { SpanKind, SpanStatusCode, trace, type Span } from '@opentelemetry/api';
+import { MODEL_STALL_MS } from './limits.js';
+import { streamWithStallGuard } from './modelStall.js';
 
 /**
  * Model-level generation tracing for DURABLE runs (observability; the WorkflowAgent telemetry
@@ -122,7 +124,7 @@ export class ObservedLanguageModel implements LanguageModelV4 {
 
     let result: LanguageModelV4StreamResult;
     try {
-      result = await this.inner.doStream(options);
+      result = await streamWithStallGuard(this.inner, options, MODEL_STALL_MS);
     } catch (err) {
       span.recordException(err instanceof Error ? err : new Error(String(err)));
       span.setStatus({ code: SpanStatusCode.ERROR, message: String(err) });
