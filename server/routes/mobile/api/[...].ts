@@ -221,7 +221,7 @@ export default defineEventHandler(async (event) => {
         await app.tap(person, randomUUID(), {
           task: { id: task.id, title: task.title },
           part: { type: 'data-task-action', data: { action: shown, ...(note ? { note } : {}) } },
-          text: silent ? null : tapText(action, task, note),
+          text: silent ? null : tapText(action, task, note, before),
         });
       }
       app.tasksChanged(person.threadId);
@@ -258,15 +258,21 @@ export default defineEventHandler(async (event) => {
 const SHOWN = { start: 'start', did_it: 'done', finish: 'done', dismiss: 'dismiss' } as const;
 
 /** How a tap in the Tasks tab reads to Sunny. See the Tasks section of the system prompt. */
-function tapText(action: TaskAction, task: Task, note: string): string {
+function tapText(action: TaskAction, task: Task, note: string, before: Task): string {
   const which = `the task "${task.title.replace(/\s+/g, ' ')}" (${task.id})`;
   const said = {
     start: `Start ${which}. Do it as the task describes.`,
-    did_it: `I did what you asked for on ${which}. Check that against the task's updates, then carry on with anything left. If nothing is, close it without a message.`,
+    did_it: `I did what you asked for on ${which}. Carry on with anything left; if nothing is, close it without a message. Don't go looking for proof, but if your last note below says otherwise, ask me.`,
     finish: `${which} is already taken care of. Nothing left to do on it.`,
     dismiss: `I don't want ${which} done anymore. Drop it.`,
   }[action];
-  return `[Tapped in the Tasks tab] ${said}${note ? `\nWhat happened: ${note}` : ''}`;
+  // Tapping clears the ask, so say what it was, with the last note, so there is nothing to look up.
+  const last = before.updates.filter((u) => u.by === 'sunny').at(-1)?.text;
+  const known =
+    action === 'did_it'
+      ? `${before.ask ? `\nYou had asked: ${before.ask}` : ''}${last ? `\nYour last note on it: ${last}` : ''}`
+      : '';
+  return `[Tapped in the Tasks tab] ${said}${known}${note ? `\nWhat happened: ${note}` : ''}`;
 }
 
 /** The fields a phone may set, checked; or what is wrong with them. */
