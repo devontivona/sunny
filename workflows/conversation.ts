@@ -1222,7 +1222,8 @@ async function messageStep(
       refusal: `I don't have a conversation with ${member.name} yet and can't start one right now.`,
     };
   }
-  return { threadId: dmThreadId, name: member.name };
+  const { proactiveThread } = await import('../src/app-channel/proactive.js');
+  return { threadId: await proactiveThread(rt, dmThreadId), name: member.name };
 }
 
 /**

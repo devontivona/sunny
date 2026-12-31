@@ -22,6 +22,7 @@ import { LoopbackGateway } from './gateway/loopback.js';
 import { MultiChannelGateway, type MultiChannelExtras } from './gateway/multiChannel.js';
 import { SlackGateway } from './gateway/slack.js';
 import { AppGateway } from './app-channel/gateway.js';
+import { proactiveThread } from './app-channel/proactive.js';
 import type { ChannelEvent, Gateway } from './gateway/types.js';
 import { assertAgentSurface } from './agentDir.js';
 import { initMemory } from './memory/index.js';
@@ -367,11 +368,12 @@ async function start(): Promise<Runtime> {
     readTrail: readRunTrail,
     report: async (audience, input, text) => {
       if (audience.kind === 'nobody') return;
-      const threadId =
+      const bound =
         audience.mailbox.by === 'thread'
           ? audience.mailbox.threadId
           : await personThread(store, config, audience.mailbox.person);
-      if (!threadId) return;
+      if (!bound) return;
+      const threadId = await proactiveThread({ config, db, gateway }, bound);
       const from = { threadId, fromId: input.scheduleId, fromName: input.label ?? 'schedule' };
       await reportToParent({ store, wakeThread }, from, text, 'scheduled');
     },
@@ -435,7 +437,7 @@ async function start(): Promise<Runtime> {
   // just writes files there; this cadence is what makes them durable.
   startSkillSync({
     config,
-    onDiverged: (text) => void notifyOwner(db, gateway, text),
+    onDiverged: (text) => void notifyOwner(config, db, gateway, text),
     onTick: async () => {
       await pushState(config);
       await sweepData(config);
@@ -572,7 +574,12 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
 /** Send an owner-only maintenance notice to the owner's most recent DM thread (not a
  *  group). Best-effort: if no owner DM is known yet, just log. Mirrors the dashboard's
  *  in-process owner notify (a fixed template; not persisted to history). */
-async function notifyOwner(db: Db, gateway: Gateway, text: string): Promise<void> {
+async function notifyOwner(
+  config: SunnyConfig,
+  db: Db,
+  gateway: Gateway,
+  text: string,
+): Promise<void> {
   try {
     const recent = await db
       .select()
@@ -585,7 +592,8 @@ async function notifyOwner(db: Db, gateway: Gateway, text: string): Promise<void
       log.warn('skill-sync notice skipped — no owner DM thread known yet', { text });
       return;
     }
-    await gateway.send(thread, { text }, { persist: false });
+    const target = await proactiveThread({ config, db, gateway }, thread);
+    await gateway.send(target, { text }, { persist: false });
   } catch (err) {
     log.warn('could not send skill-sync notice to owner', { err: String(err) });
   }

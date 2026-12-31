@@ -603,7 +603,7 @@ export class ConversationStore {
       .orderBy(desc(messages.createdAt))
       .limit(500);
     for (const r of rows) {
-      // Relays go to iMessage: the Sunny app is a separate conversation.
+      // The text thread; `proactiveThread` decides whether the app gets the message instead.
       if (isGroupThreadId(r.threadId) || r.threadId.startsWith('app:')) continue;
       if (normalize(r.senderId) === norm) return r.threadId;
     }
