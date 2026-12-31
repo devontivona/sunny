@@ -8,8 +8,14 @@ export default async (): Promise<void> => {
   // Start OpenTelemetry → Langfuse BEFORE the runtime/AI-SDK is imported, so the
   // global tracer is registered before any LLM/tool/step call runs (observability
   // D-OB1; task 3). No-op when Langfuse keys are absent.
-  const { startTelemetry } = await import('../src/observability/instrumentation.js');
+  const { startTelemetry, flushTelemetry } = await import(
+    '../src/observability/instrumentation.js'
+  );
   startTelemetry();
+
+  // Without this the process outlives its own cleanup and systemd kills it after 90 seconds.
+  const { exitAfterShutdownSignal } = await import('../src/shutdown.js');
+  exitAfterShutdownSignal({ flush: flushTelemetry });
 
   // Provision the WDK world tables idempotently BEFORE the world subscribes
   // (first-run-setup: a fresh clone + env + start must be fully provisioned — no
