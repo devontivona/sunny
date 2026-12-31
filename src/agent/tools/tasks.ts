@@ -64,7 +64,12 @@ export async function execTaskWrite(
 ): Promise<string> {
   const person = personFor(config, scope, input.person);
   if (!person) return 'ERROR: no one on the roster by that name.';
-  const { id, title, description, status, source, sourceUrl } = input;
+  const { id, title, description, source, sourceUrl } = input;
+  const ask = input.ask?.trim();
+  const status = input.status ?? (ask ? 'needs_you' : undefined);
+  if (status === 'needs_you' && !ask)
+    return 'ERROR: needs_you requires `ask`: the one thing you need them to do.';
+  if (ask && status !== 'needs_you') return 'ERROR: `ask` only goes with status needs_you.';
   const due = input.due === '' ? null : input.due;
   if (due && !isDay(due)) return 'ERROR: due must be a real date as YYYY-MM-DD.';
   if (title !== undefined && !title.trim()) return 'ERROR: the title is empty.';
@@ -74,6 +79,7 @@ export async function execTaskWrite(
     title,
     description,
     status,
+    ask,
     source,
     sourceUrl: sourceUrl === '' ? null : sourceUrl,
     due,
@@ -89,7 +95,7 @@ export async function execTaskWrite(
     if (
       scope.unattended &&
       current.status === 'suggested' &&
-      (status === 'not_started' || status === 'in_progress')
+      (status === 'in_progress' || status === 'needs_you')
     )
       return (
         `REFUSED: ${person.name} hasn't accepted "${current.title}" yet, so it stays suggested. ` +
@@ -111,7 +117,7 @@ export async function execTaskWrite(
     task = await createTask(
       db,
       person.key,
-      { ...fields, title, status: scope.unattended ? 'suggested' : (status ?? 'not_started') },
+      { ...fields, title, status: scope.unattended ? 'suggested' : (status ?? 'in_progress') },
       { update },
     );
   }

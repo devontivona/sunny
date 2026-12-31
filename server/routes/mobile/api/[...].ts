@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, rmSync, statSync } from 'node:fs';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -18,15 +19,17 @@ import {
 } from '../../../../src/app-channel/media.js';
 import { loadDashboardConfig } from '../../../../src/dashboard/config.js';
 import {
+  actOnTask,
   closedTasks,
   createTask,
   getTask,
   openTasks,
   taskPerson,
   updateTask,
+  type Task,
   type TaskFields,
 } from '../../../../src/tasks/index.js';
-import { isDay, isTaskStatus, type TaskStatus } from '../../../../src/tasks/status.js';
+import { isDay, isTaskAction, type TaskAction } from '../../../../src/tasks/status.js';
 import { contentTypeForName } from '../../../../src/gateway/media.js';
 import { sendblueDmThreadId } from '../../../../src/gateway/threadId.js';
 import { logger } from '../../../../src/logger.js';
@@ -174,28 +177,43 @@ export default defineEventHandler(async (event) => {
       return {
         tasks: [...(await openTasks(db, list.key)), ...(await closedTasks(db, list.key))],
       };
-    if (req.method === 'POST' && /^tasks(\/|$)/.test(path)) {
+    if (route === 'POST tasks') {
       const input = taskInput(await req.json().catch(() => ({})));
       if (typeof input === 'string') return json(400, { error: input });
-      const id = path.slice('tasks/'.length);
-      if (!id && !input.fields.title) return json(400, { error: 'A task needs a title.' });
-      const task = id
-        ? await updateTask(
-            db,
-            list.key,
-            id,
-            input.fields,
-            input.fields.status && { by: 'person', text: STATUS_NOTE[input.fields.status] },
-          )
-        : await createTask(
-            db,
-            list.key,
-            { ...input.fields, title: input.fields.title!, status: 'not_started', source: 'You' },
-            { id: input.id },
-          );
-      if (!task) return json(404, { error: 'That task is gone.' });
+      if (!input.fields.title) return json(400, { error: 'A task needs a title.' });
+      // Writing one down is asking for it.
+      const task = await createTask(
+        db,
+        list.key,
+        { ...input.fields, title: input.fields.title, status: 'in_progress', source: 'You' },
+        { id: input.id },
+      );
+      await app.tap(person, `task-${task.id}-created`, tapText('start', task, ''));
       app.tasksChanged(person.threadId);
       return { task };
+    }
+    const [, taskId, act] = /^POST tasks\/([0-9a-f]{8})(\/act)?$/.exec(route) ?? [];
+    if (taskId) {
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!act) {
+        const input = taskInput(body);
+        if (typeof input === 'string') return json(400, { error: input });
+        const task = await updateTask(db, list.key, taskId, input.fields);
+        if (!task) return json(404, { error: 'That task is gone.' });
+        app.tasksChanged(person.threadId);
+        return { task };
+      }
+      const { action } = body;
+      const note = typeof body.note === 'string' ? body.note.trim().slice(0, 1000) : '';
+      if (!isTaskAction(action)) return json(400, { error: 'bad action' });
+      const before = await getTask(db, list.key, taskId);
+      if (!before) return json(404, { error: 'That task is gone.' });
+      const task = await actOnTask(db, list.key, taskId, action, note);
+      // Turning down an idea leaves nothing for Sunny to do.
+      if (task && !(action === 'dismiss' && before.status === 'suggested'))
+        await app.tap(person, randomUUID(), tapText(action, task, note));
+      app.tasksChanged(person.threadId);
+      return { task: task ?? before };
     }
 
     if (route === 'POST media') return await upload(req, config.runtimeDir);
@@ -224,14 +242,17 @@ export default defineEventHandler(async (event) => {
   }
 });
 
-/** What a status change made in the app adds to the task's log, for Sunny to see. */
-const STATUS_NOTE: Record<TaskStatus, string> = {
-  suggested: 'Moved back to suggested',
-  not_started: 'Marked not started',
-  in_progress: 'Marked in progress',
-  done: 'Marked done',
-  dismissed: 'Dismissed',
-};
+/** How a tap in the Tasks tab reads to Sunny. See the Tasks section of the system prompt. */
+function tapText(action: TaskAction, task: Task, note: string): string {
+  const which = `the task "${task.title.replace(/\s+/g, ' ')}" (${task.id})`;
+  const said = {
+    start: `Start ${which}. Do it as the task describes.`,
+    did_it: `I did what you asked for on ${which}. Take it from here.`,
+    finish: `${which} is already taken care of. Nothing left to do on it.`,
+    dismiss: `I don't want ${which} done anymore. Drop it.`,
+  }[action];
+  return `[Tapped in the Tasks tab] ${said}${note ? `\nWhat happened: ${note}` : ''}`;
+}
 
 /** The fields a phone may set, checked; or what is wrong with them. */
 function taskInput(body: unknown): { id?: string; fields: TaskFields } | string {
@@ -244,10 +265,6 @@ function taskInput(body: unknown): { id?: string; fields: TaskFields } | string 
   if (b.description !== undefined) {
     if (typeof b.description !== 'string') return 'bad description';
     fields.description = b.description;
-  }
-  if (b.status !== undefined) {
-    if (!isTaskStatus(b.status)) return 'bad status';
-    fields.status = b.status;
   }
   if (b.due !== undefined) {
     if (b.due !== null && !isDay(b.due)) return 'bad due date';

@@ -414,6 +414,8 @@ export const tasks = pgTable(
     description: text('description').notNull().default(''),
     /** See `src/tasks/status.ts`. */
     status: text('status').notNull(),
+    /** What Sunny needs from the person; set only while `needs_you`. */
+    ask: text('ask'),
     source: text('source').notNull().default(''),
     sourceUrl: text('source_url'),
     due: date('due', { mode: 'string' }),

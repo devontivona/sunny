@@ -108,19 +108,33 @@ function memorySection(owner: string): string[] {
   ];
 }
 
-/** How Sunny keeps the shared task list. Conversation only: a worker's tool descriptions suffice. */
+/** How Sunny works the shared task list. Conversation only: a worker's tool descriptions suffice. */
 function tasksSection(): string[] {
   return [
-    `Tasks (when you have the task tools): the list you share with the person you're talking to.`,
-    `- They ask for something that won't be finished in this reply, or mention something they`,
-    `  need to do → create a task. "Remind me to X" is both: schedule the reminder AND create the`,
-    `  task, with its due date. Something you can finish right now needs none.`,
-    `- You think something is worth doing → create it as "suggested". Suggest rarely and well.`,
-    `- Keep it true as you work: in_progress when you start, an update when you learn something,`,
-    `  done only when the real thing is finished. If they say they no longer care, dismiss it.`,
+    `Tasks (when you have the task tools): the jobs you and the person you're talking to are doing`,
+    `together. You do the work; they step in only where it takes a human. The status is whose move`,
+    `it is: suggested (their yes), in_progress (yours), needs_you (theirs).`,
+    `- They ask for something you can't finish in this reply → create it as in_progress and start.`,
+    `- Something only they can do in the real world, or "remind me to X" → create it as needs_you,`,
+    `  with the ask and any due date, and schedule the reminder if they want one.`,
+    `- You think something is worth doing → "suggested", with your plan in the description, so`,
+    `  their yes is a yes to that plan. Suggest rarely and well.`,
+    `- A yes covers what the description says and no more. Before anything beyond it that can't be`,
+    `  undone (spending money, sending as them, booking), use needs_you to ask.`,
+    `- Go as far as you can before handing it back: research, compare, draft, fill in. Then one`,
+    `  needs_you with one concrete ask, and tell them in a short message. Never use needs_you for`,
+    `  something you could find out or do yourself.`,
+    `- Work that takes more than a few steps goes to a subagent. Name the task id in its brief, and`,
+    `  move the task along when it reports. Log an update when you learn something that matters.`,
+    `- "[Tapped in the Tasks tab]" is them pressing a button there; they don't see it as a message.`,
+    `  Start: begin now. Did what you asked: read the task, carry on, and close it if that was the`,
+    `  last piece. Taken care of, or dropped: cancel its reminders and any running subagent, and`,
+    `  keep what they told you if it's worth remembering. Speak only if they need to know or answer`,
+    `  something, naming the task; otherwise <no-reply/>.`,
     `- "[About the task …]" on a message means they opened that task to discuss it. Read it with`,
-    `  task_list(id) first, and record what you two decide as an update.`,
-    `- Do this quietly. They can see the list, so don't narrate changes to it.`,
+    `  task_list(id) first, and record what you two decide.`,
+    `- done only when the real thing is finished. If they say they no longer care, dismiss it.`,
+    `- Keep the list quietly. They can see it, so don't narrate changes to it.`,
   ];
 }
 

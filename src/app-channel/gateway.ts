@@ -145,22 +145,10 @@ export class AppGateway implements Gateway {
       )[0];
     if (!saved) throw new Error('message id belongs to another conversation');
     const message = toMessage(saved);
-    const event: ChannelEvent = {
-      channel: this.channel,
-      threadId,
-      messageId: input.id,
-      senderId: person.senderId,
-      senderName: person.name,
-      text: message.task
-        ? `[About the task "${message.task.title}" (${message.task.id})]\n${message.text}`
-        : message.text,
-      attachments: [],
-      timestamp: saved.createdAt,
-      isGroup: false,
-      isOwner: person.isOwner,
-      isTrusted: true,
-      senderRole: person.isOwner ? 'owner' : 'family',
-    };
+    const text = message.task
+      ? `[About the task "${message.task.title}" (${message.task.id})]\n${message.text}`
+      : message.text;
+    const event = this.inboundEvent(person, input.id, text, saved.createdAt);
     // Also deduped, and run even on a retry: a crash between the two inserts must not lose it.
     const isNew = await store.appendInbound(
       event,
@@ -169,11 +157,46 @@ export class AppGateway implements Gateway {
     if (isNew) {
       this.emit(threadId, { type: 'message', message });
       this.liveFor(threadId).setTyping(true);
-      void this.inbound?.(event).catch((err) =>
-        log.error('app inbound handler failed', { err: String(err) }),
-      );
+      this.handle(event);
     }
     return message;
+  }
+
+  /**
+   * Something they did in the app that Sunny should act on. It carries their authority, like a
+   * message, but isn't shown as one. Idempotent on `id`.
+   */
+  async tap(person: AppPerson, id: string, text: string): Promise<void> {
+    const event = this.inboundEvent(person, id, text, new Date());
+    if (await this.deps.store.appendInbound(event)) this.handle(event);
+  }
+
+  private inboundEvent(
+    person: AppPerson,
+    messageId: string,
+    text: string,
+    timestamp: Date,
+  ): ChannelEvent {
+    return {
+      channel: this.channel,
+      threadId: person.threadId,
+      messageId,
+      senderId: person.senderId,
+      senderName: person.name,
+      text,
+      attachments: [],
+      timestamp,
+      isGroup: false,
+      isOwner: person.isOwner,
+      isTrusted: true,
+      senderRole: person.isOwner ? 'owner' : 'family',
+    };
+  }
+
+  private handle(event: ChannelEvent): void {
+    void this.inbound?.(event).catch((err) =>
+      log.error('app inbound handler failed', { err: String(err) }),
+    );
   }
 
   /** Messages before `before` (or the newest), oldest first. */

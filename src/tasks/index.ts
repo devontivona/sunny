@@ -6,7 +6,7 @@ import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
 import { tasks, type TaskRow } from '../db/schema.js';
 import { sanitizePgText } from '../gateway/sanitize.js';
-import { OPEN_STATUSES, type TaskStatus } from './status.js';
+import { OPEN_STATUSES, TASK_ACTIONS, type TaskAction, type TaskStatus } from './status.js';
 
 /**
  * The jobs a person and Sunny are working on together. One list per person, shared by every
@@ -25,6 +25,8 @@ export interface Task {
   title: string;
   description: string;
   status: TaskStatus;
+  /** What Sunny needs from the person, while `needs_you`. */
+  ask: string | null;
   source: string;
   sourceUrl: string | null;
   /** YYYY-MM-DD */
@@ -38,6 +40,7 @@ export interface TaskFields {
   title?: string;
   description?: string;
   status?: TaskStatus;
+  ask?: string;
   source?: string;
   sourceUrl?: string | null;
   due?: string | null;
@@ -53,7 +56,14 @@ export interface TaskPerson {
 const MAX_OPEN = 200;
 const MAX_CLOSED = 50;
 const CLOSED_FOR_MS = 30 * 86_400_000;
-const LIMITS = { title: 200, description: 10_000, source: 120, sourceUrl: 2000, update: 1000 };
+const LIMITS = {
+  title: 200,
+  description: 10_000,
+  source: 120,
+  sourceUrl: 2000,
+  update: 1000,
+  ask: 500,
+};
 
 /** Resolve a roster name or identity (null = the owner) to whose list it is. */
 export function taskPerson(config: SunnyConfig, who: string | null): TaskPerson | null {
@@ -74,6 +84,7 @@ const toTask = (r: TaskRow): Task => ({
   title: r.title,
   description: r.description,
   status: r.status as TaskStatus,
+  ask: r.ask,
   source: r.source,
   sourceUrl: r.sourceUrl,
   due: r.due,
@@ -150,6 +161,12 @@ function values(f: TaskFields) {
       ? { description: clean(f.description, LIMITS.description) }
       : {}),
     ...(f.status !== undefined ? { status: f.status } : {}),
+    // An ask belongs to `needs_you` alone, so it goes when the status moves on.
+    ...(f.status !== undefined && f.status !== 'needs_you'
+      ? { ask: null }
+      : f.ask !== undefined
+        ? { ask: clean(f.ask, LIMITS.ask) }
+        : {}),
     ...(f.source !== undefined ? { source: clean(f.source, LIMITS.source) } : {}),
     ...(f.sourceUrl !== undefined
       ? { sourceUrl: f.sourceUrl && clean(f.sourceUrl, LIMITS.sourceUrl) }
@@ -188,13 +205,17 @@ export async function createTask(
   return task;
 }
 
-/** Change fields and/or add to the log, in one statement so concurrent updates both survive. */
+/**
+ * Change fields and/or add to the log, in one statement so concurrent updates both survive. With
+ * `from`, only if the task is in one of those statuses.
+ */
 export async function updateTask(
   db: Db,
   person: string,
   id: string,
   fields: TaskFields,
   update?: { by: TaskUpdate['by']; text: string },
+  from?: readonly TaskStatus[],
 ): Promise<Task | null> {
   const [row] = await db
     .update(tasks)
@@ -207,9 +228,31 @@ export async function updateTask(
         : {}),
       updatedAt: new Date(),
     })
-    .where(and(eq(tasks.id, id), eq(tasks.person, person)))
+    .where(
+      and(
+        eq(tasks.id, id),
+        eq(tasks.person, person),
+        from ? inArray(tasks.status, [...from]) : undefined,
+      ),
+    )
     .returning();
   return row ? toTask(row) : null;
+}
+
+/**
+ * Something the person did to a task. Null when it no longer applies (a second tap, or Sunny moved
+ * the task first), so each tap reaches Sunny at most once.
+ */
+export function actOnTask(
+  db: Db,
+  person: string,
+  id: string,
+  action: TaskAction,
+  note: string,
+): Promise<Task | null> {
+  const { from, to, log } = TASK_ACTIONS[action];
+  const text = note ? `${log}: ${note}` : log;
+  return updateTask(db, person, id, { status: to }, { by: 'person', text }, from);
 }
 
 const NOTE_MAX = 40;
@@ -219,6 +262,7 @@ export function taskLine(t: Task): string {
   const last = t.updates.at(-1);
   return [
     `[${t.id}] ${t.title} (${t.status.replace('_', ' ')}${t.due ? `, due ${t.due}` : ''})`,
+    t.ask ? ` · you asked: ${t.ask.replace(/\s+/g, ' ').slice(0, 160)}` : '',
     last ? ` · ${last.at.slice(0, 10)}: ${last.text.replace(/\s+/g, ' ').slice(0, 160)}` : '',
   ].join('');
 }

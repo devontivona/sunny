@@ -2,8 +2,16 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDb, type TestDb } from '../../tests/db.js';
 import { execTaskList, execTaskWrite } from '../agent/tools/tasks.js';
 import type { SunnyConfig } from '../config/index.js';
-import { createTask, getTask, openTasks, openTasksNote, taskPerson, updateTask } from './index.js';
-import { isDay } from './status.js';
+import {
+  actOnTask,
+  createTask,
+  getTask,
+  openTasks,
+  openTasksNote,
+  taskPerson,
+  updateTask,
+} from './index.js';
+import { isDay, type TaskAction } from './status.js';
 
 const config = {
   owner: { name: 'Devon', identities: ['+15550000001'] },
@@ -37,7 +45,7 @@ describe('task_write', () => {
   });
 
   it('keeps both of two simultaneous updates', async () => {
-    const { id } = await createTask(tdb.db, 'owner', { title: 'x', status: 'not_started' });
+    const { id } = await createTask(tdb.db, 'owner', { title: 'x', status: 'in_progress' });
     await Promise.all(
       ['a', 'b'].map((text) => updateTask(tdb.db, 'owner', id, {}, { by: 'sunny', text })),
     );
@@ -49,7 +57,7 @@ describe('task_write', () => {
       await execTaskWrite(deps, job, { title: 'Renew domain', status: 'in_progress' }),
     );
     expect((await getTask(tdb.db, 'owner', id))!.status).toBe('suggested');
-    expect(await execTaskWrite(deps, job, { id, status: 'not_started' })).toMatch(/^REFUSED/);
+    expect(await execTaskWrite(deps, job, { id, status: 'in_progress' })).toMatch(/^REFUSED/);
     expect(await execTaskWrite(deps, job, { id, update: 'Expires Friday' })).toMatch(/^Updated/);
     expect((await getTask(tdb.db, 'owner', id))!.status).toBe('suggested');
   });
@@ -64,7 +72,22 @@ describe('task_write', () => {
       /dismissed it/,
     );
     // They can change their mind in conversation.
-    expect(await execTaskWrite(deps, chat, { id, status: 'not_started' })).toMatch(/^Updated/);
+    expect(await execTaskWrite(deps, chat, { id, status: 'in_progress' })).toMatch(/^Updated/);
+  });
+
+  it('hands a task to them only with an ask, which goes when it is Sunny’s move again', async () => {
+    const id = idOf(await execTaskWrite(deps, chat, { title: 'See the dentist' }));
+    expect(await execTaskWrite(deps, chat, { id, status: 'needs_you' })).toMatch(/^ERROR/);
+    expect(await execTaskWrite(deps, chat, { id, status: 'done', ask: 'Call' })).toMatch(/^ERROR/);
+    // Approved work moves along unattended.
+    await execTaskWrite(deps, job, { id, status: 'needs_you', ask: 'Pick a morning' });
+    expect(await getTask(tdb.db, 'owner', id)).toMatchObject({
+      status: 'needs_you',
+      ask: 'Pick a morning',
+    });
+    expect(await execTaskList(deps, chat, {})).toContain('needs you) · you asked: Pick a morning');
+    await actOnTask(tdb.db, 'owner', id, 'did_it', '');
+    expect(await getTask(tdb.db, 'owner', id)).toMatchObject({ status: 'in_progress', ask: null });
   });
 
   it('refuses an impossible date and an empty title', async () => {
@@ -93,18 +116,35 @@ describe('whose list', () => {
 
 it('puts dated tasks first in the note, and nothing when there are none', async () => {
   expect(openTasksNote('Devon', [])).toBeNull();
-  await createTask(tdb.db, 'owner', { title: 'someday', status: 'not_started' });
-  await createTask(tdb.db, 'owner', { title: 'later', status: 'not_started', due: '2027-03-01' });
-  await createTask(tdb.db, 'owner', { title: 'soon', status: 'not_started', due: '2027-01-02' });
+  await createTask(tdb.db, 'owner', { title: 'someday', status: 'in_progress' });
+  await createTask(tdb.db, 'owner', { title: 'later', status: 'in_progress', due: '2027-03-01' });
+  await createTask(tdb.db, 'owner', { title: 'soon', status: 'in_progress', due: '2027-01-02' });
   await createTask(tdb.db, 'owner', { title: 'over', status: 'done' });
   const open = await openTasks(tdb.db, 'owner');
   expect(open.map((t) => t.title)).toEqual(['soon', 'later', 'someday']);
-  expect(openTasksNote('Devon', open)).toContain('soon (not started, due 2027-01-02)');
+  expect(openTasksNote('Devon', open)).toContain('soon (in progress, due 2027-01-02)');
 });
 
 it('returns the same task when a phone retries, and refuses another person’s id', async () => {
   const make = (person: string) =>
-    createTask(tdb.db, person, { title: 'x', status: 'not_started' }, { id: 'abcd1234' });
+    createTask(tdb.db, person, { title: 'x', status: 'in_progress' }, { id: 'abcd1234' });
   expect((await make('owner')).id).toBe((await make('owner')).id);
   await expect(make('+15550000002')).rejects.toThrow();
+});
+
+it('applies a tap once, and only where it makes sense', async () => {
+  const { id } = await createTask(tdb.db, 'owner', { title: 'x', status: 'suggested' });
+  const act = (action: TaskAction, note = '', who = 'owner') =>
+    actOnTask(tdb.db, who, id, action, note);
+  expect(await act('did_it')).toBeNull();
+  expect(await act('start', '', '+15550000002')).toBeNull();
+  const taps = await Promise.all([act('start'), act('start')]);
+  expect(taps.filter(Boolean)).toHaveLength(1);
+  expect(await act('finish', 'Kate did it')).toMatchObject({ status: 'done' });
+  const { updates } = (await act('start'))!;
+  expect(updates.map((u) => u.text)).toEqual([
+    'Said to start',
+    'Already taken care of: Kate did it',
+    'Said to start',
+  ]);
 });

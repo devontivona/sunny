@@ -87,6 +87,14 @@ describe('tasks', () => {
   });
 });
 
+it('passes a tap to Sunny once, with their authority, and keeps it out of the chat', async () => {
+  await app.tap(owner, 'task-abcd1234-created', 'Start it');
+  await app.tap(owner, 'task-abcd1234-created', 'Start it');
+  expect(inbound).toHaveBeenCalledTimes(1);
+  expect((await tdb.db.select().from(messages))[0]).toMatchObject({ isOwner: true });
+  expect(await app.history(OWNER_THREAD, 10)).toEqual([]);
+});
+
 describe('conversation', () => {
   it('accepts a retried message once, as the owner', async () => {
     await app.receive(owner, { id: 'client-id-1', text: 'hi', media: [] });

@@ -115,9 +115,12 @@ You have task_list and task_write; pass `person` (a roster name) on every call. 
 who spoke in the digest, read their open list and their closed one, then:
 - A commitment, or something they are waiting on, that is still open and not on the list →
   create a task with the source ("Chat, Aug 4") and a due date only if one was stated. Yours are
-  always suggestions, so be choosy: a real job someone would thank you for catching.
+  always suggestions, so be choosy: a real job someone would thank you for catching. Put the plan
+  in the description: what Sunny would do if they tap Start, and what it would need from them.
 - The digest shows a listed task is finished → mark it done, with an update saying how you know.
   When unsure, add an update and leave it open.
+- The digest shows someone did what a "needs you" task asked → set it to in_progress with an update
+  saying so, so Sunny carries on. If that was the last piece, mark it done.
 - Two tasks for the same job → fold the facts into one and mark the other done with an update
   naming the one that remains.
 - Never re-create something they dismissed.

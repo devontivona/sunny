@@ -15,8 +15,19 @@ const write = z.object({
   description: z
     .string()
     .optional()
-    .describe('What is needed and the facts to act on it. Replaces the old one. Plain text.'),
+    .describe(
+      'The job as you understand it: the outcome, what you will do, and the facts needed. They ' +
+        'approve exactly this when they tap Start. Replaces the old one. Plain text.',
+    ),
   status: z.enum(TASK_STATUSES).optional(),
+  ask: z
+    .string()
+    .optional()
+    .describe(
+      'With status "needs_you" (required then): the ONE thing only they can do, as an ' +
+        'instruction they can act on without opening anything else. "Call Dr. Lee, 555-0100, and ' +
+        'pick a morning slot", not "Scheduling".',
+    ),
   source: z
     .string()
     .optional()
@@ -45,9 +56,10 @@ export const TASK_TOOL_SPECS = {
   task_write: {
     description:
       'Create or update a task on the list you share with this person (they see it in the Sunny ' +
-      'app). Status: "suggested" = your idea, awaiting their yes; "not_started" = they want it ' +
-      'done; "in_progress" = being worked on; "done" = truly finished; "dismissed" = they do not ' +
-      'want it. Unattended runs can only create suggestions.',
+      'app). Status says whose move it is: "suggested" = your idea, awaiting their yes; ' +
+      '"in_progress" = yours (including while you wait on someone else); "needs_you" = theirs, ' +
+      'with the `ask`; "done" = truly finished; "dismissed" = they do not want it. Unattended ' +
+      'runs can only create suggestions, but can work on what is already approved.',
     inputSchema: write,
   },
 };
