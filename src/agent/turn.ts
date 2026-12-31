@@ -8,6 +8,7 @@ import {
   modelIngestKind,
   prepareImageForModel,
   type AttachmentRef,
+  videoSheetPath,
   type PreparedImage,
 } from '../gateway/media.js';
 import { groupSpeakerPrefix as speakerPrefix, isDirectSpeech, lastToolIndex } from './delivery.js';
@@ -296,6 +297,16 @@ export function resolveInboundMediaParts(
     if (!ref) continue;
     out.push(attachmentToPart(ref, { read, prepare, maxBytes, atCap: inlined >= maxCount }));
     if (out[out.length - 1]?.type === 'file') inlined++;
+    else if (ref.kind === 'video' && ref.path && inlined < maxCount) {
+      // A video itself stays a note; its contact sheet, when the channel made one, is viewable.
+      try {
+        const sheet = filePart('image/jpeg', `${ref.name} frames`, read(videoSheetPath(ref.path)));
+        out.push(note(`[up to nine frames sampled evenly from ${ref.name}, in order:]`), sheet);
+        inlined++;
+      } catch {
+        // no sheet: the note alone is the honest rendering
+      }
+    }
   }
   return out;
 }

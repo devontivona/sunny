@@ -654,6 +654,7 @@ function channelForThread(threadId: string, fallback: string): string {
   const transport = threadId.split(':')[0];
   if (transport === 'sendblue') return 'imessage';
   if (transport === 'loopback') return 'loopback';
+  if (transport === 'app') return 'app';
   return fallback;
 }
 

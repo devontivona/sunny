@@ -101,6 +101,9 @@ const EXT_BY_TYPE: Record<string, string> = {
   'image/heif': 'heif',
   'application/pdf': 'pdf',
   'text/plain': 'txt',
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+  'video/x-m4v': 'm4v',
 };
 
 const TYPE_BY_EXT: Record<string, string> = {
@@ -113,6 +116,11 @@ const TYPE_BY_EXT: Record<string, string> = {
   heif: 'image/heif',
   pdf: 'application/pdf',
   txt: 'text/plain',
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  m4v: 'video/x-m4v',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
 };
 
 /**
@@ -246,6 +254,11 @@ export function kindForMediaType(mediaType: string): AttachmentKind {
   if (t.startsWith('video/')) return 'video';
   if (t.startsWith('audio/')) return 'audio';
   return 'file';
+}
+
+/** Where a video's contact sheet (sampled frames, for the model) sits beside it, if one was made. */
+export function videoSheetPath(path: string): string {
+  return path.replace(/\.[a-z0-9]+$/i, '.sheet.jpg');
 }
 
 /** A safe filesystem extension for a MIME type (best-effort; defaults to `bin`). */

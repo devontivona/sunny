@@ -21,12 +21,12 @@ export class AuthStore {
 
   // --- Access requests (device pairing) ------------------------------------
 
-  async createRequest(deviceHint: string): Promise<AccessRequestRow> {
+  async createRequest(deviceHint: string, appIdentity?: string): Promise<AccessRequestRow> {
     const secret = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + ttl.request);
     const [row] = await this.db
       .insert(accessRequests)
-      .values({ secret, deviceHint, status: 'pending', expiresAt })
+      .values({ secret, deviceHint, appIdentity, status: 'pending', expiresAt })
       .returning();
     if (!row) throw new Error('failed to create access request');
     return row;
@@ -40,12 +40,29 @@ export class AuthStore {
     return row ?? null;
   }
 
+  /** The same, for the dashboard's own pairing. App sign-ins are approved by whoever is signing
+   *  in, not necessarily the owner, so they must never open the dashboard. */
+  async getDashboardRequest(id: string): Promise<AccessRequestRow | null> {
+    const row = await this.getRequest(id);
+    return row?.appIdentity ? null : row;
+  }
+
   /** Approve a still-pending, unexpired request (returns false otherwise). */
   async approveRequest(id: string): Promise<boolean> {
     const res = await this.db
       .update(accessRequests)
       .set({ status: 'approved', approvedAt: new Date() })
       .where(and(eq(accessRequests.id, id), eq(accessRequests.status, 'pending')))
+      .returning({ id: accessRequests.id });
+    return res.length > 0;
+  }
+
+  /** Spend an approved request. True for exactly one caller, however many race. */
+  async consumeApproved(id: string): Promise<boolean> {
+    const res = await this.db
+      .update(accessRequests)
+      .set({ status: 'consumed' })
+      .where(and(eq(accessRequests.id, id), eq(accessRequests.status, 'approved')))
       .returning({ id: accessRequests.id });
     return res.length > 0;
   }

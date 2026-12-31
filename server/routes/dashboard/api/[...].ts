@@ -151,7 +151,7 @@ export default defineEventHandler(async (event) => {
 
     const pendingId = getCookie(event, PENDING_COOKIE);
     if (pendingId) {
-      const row = await auth.getRequest(pendingId);
+      const row = await auth.getDashboardRequest(pendingId);
       if (row) {
         if (row.status === 'pending' && row.expiresAt.getTime() <= Date.now()) {
           await auth.setRequestStatus(row.id, 'expired');
@@ -201,7 +201,7 @@ export default defineEventHandler(async (event) => {
     if (rateLimited(ip)) return json(429, { error: 'too many requests; try again later' });
     try {
       const existingId = getCookie(event, PENDING_COOKIE);
-      let row = existingId ? await auth.getRequest(existingId) : null;
+      let row = existingId ? await auth.getDashboardRequest(existingId) : null;
       if (!row || row.status !== 'pending' || row.expiresAt.getTime() <= Date.now()) {
         if (!cfg.publicUrl) {
           log.error(
@@ -246,10 +246,10 @@ export default defineEventHandler(async (event) => {
     // Approve POSTs it (crawlers don't submit forms). The constant-time secret
     // check gates both verbs.
     if (method === 'GET') {
-      return approvalConfirmPage(rid, secret, row.deviceHint ?? '');
+      return approvalConfirmPage(rid, secret, row.deviceHint ?? '', Boolean(row.appIdentity));
     }
     await auth.approveRequest(row.id);
-    log.info('access request approved by owner', { requestId: row.id });
+    log.info('access request approved', { requestId: row.id, app: Boolean(row.appIdentity) });
     return approvalPage(
       'Approved ✓ — return to the device you were pairing; it will continue automatically.',
       true,
@@ -440,7 +440,10 @@ export default defineEventHandler(async (event) => {
       .where(and(eq(messages.isOwner, true), eq(messages.role, 'user')))
       .orderBy(desc(messages.timestamp))
       .limit(25);
-    const ownerThread = recentOwner.find((m) => m.threadId.split(':')[2] !== 'g')?.threadId;
+    // Never the Sunny app: a new phone or browser is approved from an already trusted channel.
+    const ownerThread = recentOwner.find(
+      (m) => m.threadId.split(':')[2] !== 'g' && !m.threadId.startsWith('app:'),
+    )?.threadId;
     if (!ownerThread)
       throw new Error('no owner DM thread known yet (owner must message Sunny first)');
     // Conversational, in Sunny's voice — still a fixed, owner-only template
@@ -681,7 +684,7 @@ body{min-height:100dvh;display:flex;align-items:center;justify-content:center;pa
  * secret check server-side. A crawler/prefetcher issues a GET and lands here
  * without approving anything.
  */
-function approvalConfirmPage(rid: string, secret: string, hint: string): string {
+function approvalConfirmPage(rid: string, secret: string, hint: string, app: boolean): string {
   const action = `/dashboard/api/auth/approve?rid=${encodeURIComponent(rid)}&secret=${encodeURIComponent(secret)}`;
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark"><title>サニー</title>
 <style>:root{color-scheme:dark}html,body{margin:0}
@@ -690,7 +693,7 @@ body{min-height:100dvh;display:flex;align-items:center;justify-content:center;pa
 button{font:inherit;color:#0d1117;background:#3fb950;border:0;padding:10px 18px;margin-top:16px;cursor:pointer}
 .h{color:#8b949e;margin-top:16px}</style></head>
 <body><div class="wrap"><div class="m">サニー</div>
-<div>A new device (${escapeHtml(hint || 'unknown')}) is asking to open your dashboard.</div>
+<div>A new device (${escapeHtml(hint || 'unknown')}) is asking to ${app ? 'sign in to the Sunny app as you' : 'open your dashboard'}.</div>
 <form method="POST" action="${escapeHtml(action)}"><button type="submit">Approve this device</button></form>
 <div class="h">If you didn't start this, close this tab — nothing changes unless you tap Approve.</div>
 </div></body></html>`;

@@ -89,7 +89,11 @@ export interface CoalescePolicy {
 const DEFAULT_COALESCE: CoalescePolicy = {
   quietMs: 2_000,
   quietMediaMs: 3_000,
-  perChannel: { slack: { quietMs: 0, quietMediaMs: 0 } },
+  // Slack and the Sunny app each deliver one event per send, media included.
+  perChannel: {
+    slack: { quietMs: 0, quietMediaMs: 0 },
+    app: { quietMs: 0, quietMediaMs: 0 },
+  },
 };
 
 /** A message that smells like part of a multipart send: it carries media, is media-only
