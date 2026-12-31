@@ -52,7 +52,11 @@ export const TASK_TOOL_SPECS = {
   task_write: {
     description:
       'Create or update a task on the list you share with this person (they see it in the Sunny ' +
-      'app). Status says whose move it is: "suggested" = your idea, awaiting their yes; ' +
+      'app). They read every field, so write it all TO them: "you" is the person whose list it is, ' +
+      '"I" is you, Sunny. Never call them by name or he/she/they, even when the rest of the run ' +
+      'reports to someone else: "If you want to keep it, I\'ll draft the note", not "If he wants ' +
+      'to keep it, Sunny will". If you change a task that is worded the other way, fix it. ' +
+      'Status says whose move it is: "suggested" = your idea, awaiting their yes; ' +
       '"in_progress" = yours (including while you wait on someone else); "needs_you" = theirs, ' +
       'with the `ask`; "done" = truly finished; "dismissed" = they do not want it. Unattended ' +
       'runs can only create suggestions, but can work on what is already approved.',
