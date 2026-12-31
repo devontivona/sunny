@@ -4,7 +4,8 @@ import type { CredentialResolver } from '../credentials/index.js';
 import { logger } from '../logger.js';
 import { connectMcp, type ConnectDeps } from './connect.js';
 import { oauthTokensPresent } from './oauth.js';
-import { listEnabledMcpServers } from './registry.js';
+import { listEnabledMcpServers, type McpServerEntry } from './registry.js';
+import { rememberedTools } from './toolCache.js';
 import { sanitizeToolSchema } from './toolSchema.js';
 
 const log = logger('mcp:turn');
@@ -13,8 +14,8 @@ const log = logger('mcp:turn');
  * Turn-time MCP tool DISCOVERY (mcp D-MCP6/7) — the durable-turn successor of the
  * in-process loop's `assembleMcpTools` (which returned LIVE `Tool` objects bound to open
  * clients; those cannot cross the WDK workflow boundary). Called from `setupTurn`
- * (a `'use step'`, so the result is journaled and identical on replay): connect each
- * ENABLED server, list its tools, and return PLAIN serializable definitions
+ * (a `'use step'`, so the result is journaled and identical on replay): list each
+ * ENABLED server's tools (remembered between turns, see toolCache.ts) and return PLAIN serializable definitions
  * (name/description/JSON Schema). The workflow body builds dynamic tools from these,
  * whose `execute` is a journaled per-call step (`mcpCallStep`) that reconnects on the
  * host — connect-per-call, the durable analog of the old connect-per-turn.
@@ -49,71 +50,109 @@ export async function discoverMcpToolDefs(
   const enabled = listEnabledMcpServers(config.runtimeDir);
   if (enabled.length === 0) return [];
 
-  const deps: ConnectDeps = { resolver, runtimeDir: config.runtimeDir };
-  const defs: McpToolDef[] = [];
+  const perServer = await Promise.all(
+    enabled.map(async (server) => {
+      // An enabled OAuth server that isn't authorized yet must NOT trigger interactive
+      // consent mid-conversation (that would re-prompt every turn). Skip it until it has
+      // tokens — authorization is initiated explicitly via `mcp_manage` (D-MCP5).
+      if (!authorized(config, server)) {
+        if (!notifiedFailures.has(server.name)) {
+          notifiedFailures.add(server.name);
+          notifyOwner(
+            `"${server.name}" is enabled but not authorized yet — ask me to connect it and ` +
+              `I'll send you the consent link. Its tools are unavailable until then.`,
+          );
+        }
+        return [];
+      }
+      try {
+        const defs = await serverTools(config, resolver, server);
+        notifiedFailures.delete(server.name);
+        return defs;
+      } catch (err) {
+        log.warn('mcp server failed to connect; omitting its tools this turn', {
+          server: server.name,
+          err: String(err),
+        });
+        if (!notifiedFailures.has(server.name)) {
+          notifiedFailures.add(server.name);
+          const detail = err instanceof Error ? ` (${err.message})` : '';
+          notifyOwner(
+            `Heads up — I couldn't reach the MCP server "${server.name}" just now, so its tools ` +
+              `are unavailable this turn${detail}.`,
+          );
+        }
+        return [];
+      }
+    }),
+  );
+  // Registry order, whichever server answered first: a stable list keeps the prompt cached.
+  return perServer.flat();
+}
+
+/** Load every server's tools at startup, so the first turn doesn't wait for them. */
+export async function warmMcpTools(
+  config: SunnyConfig,
+  resolver: CredentialResolver | undefined,
+): Promise<void> {
+  const servers = listEnabledMcpServers(config.runtimeDir).filter((s) => authorized(config, s));
+  await Promise.all(
+    servers.map((server) =>
+      // The next turn tries again, and that is where the owner hears about it.
+      serverTools(config, resolver, server).catch((err) =>
+        log.warn('could not preload mcp tools', { server: server.name, err: String(err) }),
+      ),
+    ),
+  );
+}
+
+type NamedServer = { name: string } & McpServerEntry;
+
+const authorized = (config: SunnyConfig, server: NamedServer) =>
+  server.auth?.kind !== 'oauth' || oauthTokensPresent(config.runtimeDir, server.name);
+
+function serverTools(
+  config: SunnyConfig,
+  resolver: CredentialResolver | undefined,
+  server: NamedServer,
+): Promise<McpToolDef[]> {
+  return rememberedTools(config.runtimeDir, server, () =>
+    fetchTools(server, { resolver, runtimeDir: config.runtimeDir }),
+  );
+}
+
+async function fetchTools(server: NamedServer, deps: ConnectDeps): Promise<McpToolDef[]> {
   // Same construction (and one-instance-for-all-tools sharing) as the SDK's model step, so
   // a schema that would throw there is caught here and costs one tool, not the turn.
   const ajv = new Ajv();
-
-  for (const server of enabled) {
-    // An enabled OAuth server that isn't authorized yet must NOT trigger interactive
-    // consent mid-conversation (that would re-prompt every turn). Skip it until it has
-    // tokens — authorization is initiated explicitly via `mcp_manage` (D-MCP5).
-    if (server.auth?.kind === 'oauth' && !oauthTokensPresent(config.runtimeDir, server.name)) {
-      if (!notifiedFailures.has(server.name)) {
-        notifiedFailures.add(server.name);
-        notifyOwner(
-          `"${server.name}" is enabled but not authorized yet — ask me to connect it and ` +
-            `I'll send you the consent link. Its tools are unavailable until then.`,
-        );
-      }
-      continue;
-    }
-    try {
-      const client = await connectMcp(server.name, server, deps);
+  const defs: McpToolDef[] = [];
+  const client = await connectMcp(server.name, server, deps);
+  try {
+    const listed = await client.listTools();
+    for (const t of listed.tools) {
+      const inputSchema = sanitizeToolSchema(
+        (t.inputSchema ?? { type: 'object' }) as Record<string, unknown>,
+      );
       try {
-        const listed = await client.listTools();
-        for (const t of listed.tools) {
-          const inputSchema = sanitizeToolSchema(
-            (t.inputSchema ?? { type: 'object' }) as Record<string, unknown>,
-          );
-          try {
-            ajv.compile(inputSchema);
-          } catch (err) {
-            log.warn('mcp tool has an unusable input schema; omitting it this turn', {
-              server: server.name,
-              tool: t.name,
-              err: String(err),
-            });
-            continue;
-          }
-          defs.push({
-            server: server.name,
-            name: t.name,
-            description: t.description ?? '',
-            inputSchema,
-          });
-        }
-      } finally {
-        await client.close().catch(() => undefined);
+        ajv.compile(inputSchema);
+      } catch (err) {
+        log.warn('mcp tool has an unusable input schema; omitting it', {
+          server: server.name,
+          tool: t.name,
+          err: String(err),
+        });
+        continue;
       }
-      notifiedFailures.delete(server.name);
-    } catch (err) {
-      log.warn('mcp server failed to connect; omitting its tools this turn', {
+      defs.push({
         server: server.name,
-        err: String(err),
+        name: t.name,
+        description: t.description ?? '',
+        inputSchema,
       });
-      if (!notifiedFailures.has(server.name)) {
-        notifiedFailures.add(server.name);
-        const detail = err instanceof Error ? ` (${err.message})` : '';
-        notifyOwner(
-          `Heads up — I couldn't reach the MCP server "${server.name}" just now, so its tools ` +
-            `are unavailable this turn${detail}.`,
-        );
-      }
     }
+  } finally {
+    await client.close().catch(() => undefined);
   }
-
   return defs;
 }
 

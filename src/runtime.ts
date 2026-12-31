@@ -25,6 +25,8 @@ import { AppGateway } from './app-channel/gateway.js';
 import { proactiveThread } from './app-channel/proactive.js';
 import type { ChannelEvent, Gateway } from './gateway/types.js';
 import { assertAgentSurface } from './agentDir.js';
+import { resolverFromEnv } from './credentials/index.js';
+import { warmMcpTools } from './mcp/turnTools.js';
 import { initMemory } from './memory/index.js';
 import { initSkills, startSkillSync } from './skills/index.js';
 import { initDataRepo, pushData, pushState, sweepData, warnIfStateDirty } from './state/index.js';
@@ -444,6 +446,10 @@ async function start(): Promise<Runtime> {
       await pushData(config);
     },
   });
+
+  void warmMcpTools(config, resolverFromEnv() ?? undefined).catch((err) =>
+    log.warn('could not preload mcp tools', { err: String(err) }),
+  );
 
   log.info('runtime started');
   return { config, gateway, store, db, fileSchedules, wakeThread, spawnChild, steerChild };
