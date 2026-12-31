@@ -101,13 +101,40 @@ export async function connectMcp(
     transport !== undefined && 'authProvider' in transport
       ? (transport.authProvider as SunnyOAuthProvider | undefined)
       : undefined;
+  const open = () => createMCPClient({ transport, clientName: `sunny:${name}` });
   try {
-    return await createMCPClient({ transport, clientName: `sunny:${name}` });
+    return await (provider ? oneAtATime(`${deps.runtimeDir}\n${name}`, open) : open());
   } catch (err) {
     if (err instanceof UnauthorizedError) {
       throw new McpAuthorizationRequired(name, provider?.pendingAuthorizationUrl ?? null);
     }
     throw err;
+  }
+}
+
+// On globalThis, because workflow steps and the runtime are bundled with separate module copies.
+const CHAINS = Symbol.for('sunny.mcpConnectChains');
+const globals = globalThis as { [CHAINS]?: Map<string, Promise<unknown>> };
+const chains = (globals[CHAINS] ??= new Map());
+
+/**
+ * Open one connection at a time per OAuth server. Connecting is what renews an expired token, and
+ * two renewals with the same single-use refresh token would sign Sunny out. Never waits more than
+ * 10s, so a hung connection can't block the rest.
+ */
+async function oneAtATime<T>(key: string, open: () => Promise<T>): Promise<T> {
+  const before = chains.get(key);
+  let release!: () => void;
+  const mine = new Promise<void>((resolve) => (release = resolve));
+  chains.set(key, mine);
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([before, new Promise((r) => (timer = setTimeout(r, 10_000)))]);
+  clearTimeout(timer);
+  try {
+    return await open();
+  } finally {
+    release();
+    if (chains.get(key) === mine) chains.delete(key);
   }
 }
 

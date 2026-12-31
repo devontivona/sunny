@@ -12,6 +12,7 @@ import { clearOAuthStore, staleRedirectHint, type OAuthConsentDriver } from '../
 import {
   getMcpServer,
   listMcpServers,
+  normalizeMcpName,
   recordMcpProbe,
   registerMcpServer,
   removeMcpServer,
@@ -19,6 +20,7 @@ import {
   setMcpEnabled,
   type McpAuth,
 } from '../../mcp/registry.js';
+import { forgetTools } from '../../mcp/toolCache.js';
 import { MCP_MANAGE_SPEC, type McpManageInput } from './mcpManageSpecs.js';
 
 export { MCP_MANAGE_SPEC };
@@ -64,6 +66,9 @@ export async function execMcpManage(
     consent: deps.consent,
   };
   try {
+    // Whatever is being checked or changed, the next turn should see the server as it is now.
+    if (input.name && input.action !== 'list')
+      forgetTools(config.runtimeDir, normalizeMcpName(input.name));
     switch (input.action) {
       case 'list': {
         const servers = listMcpServers(config.runtimeDir);
