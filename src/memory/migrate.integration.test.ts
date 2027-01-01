@@ -117,7 +117,19 @@ describe('sorting the memory from before accounts', () => {
     // The old line described the whole file, so a part of it isn't called that.
     expect(core('Kate').index).toMatch(/- garden: \(stub/);
     expect(core('Kate').index).not.toMatch(/poker|what grows/);
-    expect(family('INDEX.md')).toMatch(/- general:[^]*- garden: \(stub/);
+    expect(family('INDEX.md')).toMatch(/- general:[^]*- garden: what grows where/);
+  });
+
+  it('keeps INDEX lines that only mention a topic', async () => {
+    const index = `${FILES['INDEX.md']}- heartbeat — (skill) looks at the printer and the garden\n`;
+    put('INDEX.md', index);
+    const list = approved().map((e) =>
+      e.file === 'INDEX.md'
+        ? { ...e, sha256: sortHash('INDEX.md', index), splits: [{ to: 'devon', lines: '1-6' }] }
+        : e,
+    );
+    await sortMemory(config, list, NAMES);
+    expect(core('owner').index).toContain('- heartbeat — (skill) looks at the printer');
   });
 
   it('only names the account of a schedule, which stays where it is', async () => {

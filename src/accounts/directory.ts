@@ -124,11 +124,11 @@ export function accountSlug(accountId: string): string {
 }
 
 /**
- * The config to hand anything that reads credentials or MCP servers: its `runtimeDir` is this
- * account's own. Devon's is the original directory, since everything registered so far is his.
+ * The config to hand anything that reads credentials or MCP servers. Owners share one set, in the
+ * original directory. A member's points at a directory of their own, where nothing is registered.
  */
 export function configFor(config: SunnyConfig, account: Account): SunnyConfig {
-  return account.id === OWNER_ACCOUNT_ID
+  return account.role === 'owner'
     ? config
     : { ...config, runtimeDir: `${config.runtimeDir}/accounts/${accountSlug(account.id)}` };
 }

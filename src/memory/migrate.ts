@@ -5,13 +5,7 @@ import { accountName, accountsOf, type Account } from '../accounts/directory.js'
 import { stateDir, type SunnyConfig } from '../config/index.js';
 import { renderTemplate, readSeedFile } from '../agentDir.js';
 import { commitState } from '../state/index.js';
-import {
-  accountMemoryDir,
-  familyMemoryDir,
-  indexHasTopicLine,
-  memoryRoot,
-  sortedMarker,
-} from './index.js';
+import { accountMemoryDir, familyMemoryDir, memoryRoot, sortedMarker } from './index.js';
 
 /**
  * Sort the memory files from before accounts into whose they are, from a list Devon has approved.
@@ -64,7 +58,7 @@ export async function sortMemory(
   config: SunnyConfig,
   entries: SortEntry[],
   names: Record<string, SortTarget> = {},
-  options: { dryRun?: boolean } = {},
+  options: { dryRun?: boolean; backup?: string } = {},
 ): Promise<SortResult> {
   const root = memoryRoot(config.runtimeDir);
   const state = stateDir(config.runtimeDir);
@@ -96,21 +90,22 @@ export async function sortMemory(
 
   /** What each new file gains, and each destination's topics. */
   const gains = new Map<string, string[]>();
-  const indexes = new Map<string, { topics: Map<string, boolean>; notes: string[] }>();
+  const indexes = new Map<string, { topics: Map<string, Share>; notes: string[] }>();
+  /** INDEX lines that describe a topic, and where the list sends each. */
+  const hooks = new Map<string, { line: string; dirs: Set<string> }>();
   const schedules = new Map<string, string>();
   const at = (to: SortTarget) => placeOf(config, to);
   const gain = (path: string, text: string) =>
     gains.set(path, [...(gains.get(path) ?? []), text.trim()]);
   const indexOf = (dir: string) => {
-    const index = indexes.get(dir) ?? { topics: new Map<string, boolean>(), notes: [] as string[] };
+    const index = indexes.get(dir) ?? { topics: new Map<string, Share>(), notes: [] as string[] };
     indexes.set(dir, index);
     return index;
   };
 
-  const indexBody = existsSync(join(root, 'INDEX.md'))
-    ? readFileSync(join(root, 'INDEX.md'), 'utf8')
-    : '';
-  const topicNames = sourceFiles(root).flatMap((f) => TOPIC.exec(f)?.slice(1) ?? []);
+  const topicNames = new Set(sourceFiles(root).flatMap((f) => TOPIC.exec(f)?.slice(1) ?? []));
+  /** Every line that must turn up in one of the new files. */
+  const owed: { file: string; n: number; line: string }[] = [];
 
   for (const entry of entries) {
     const body = read(entry);
@@ -127,27 +122,57 @@ export async function sortMemory(
       continue;
     }
     const topic = TOPIC.exec(entry.file)?.[1];
-    for (const { to, text, whole } of parts(entry, body, target)) {
+    const shares = parts(entry, body, target);
+    const left = new Set(shares.flatMap((s) => (s.to === 'leave' ? s.text.split('\n') : [])));
+    body.split('\n').forEach((line, i) => {
+      const title = entry.file === 'INDEX.md' && INDEX_TITLE.test(line.trim());
+      if (line.trim() && !title && !left.has(line)) owed.push({ file: entry.file, n: i + 1, line });
+    });
+    for (const { to, text, whole } of shares) {
       if (to === 'leave' || !text.trim()) continue;
       const place = at(to);
       if (entry.file === 'INDEX.md') {
-        // Lines that name a topic are rebuilt from where the topics went.
-        const notes = text
-          .split('\n')
-          .filter((l) => l.trim() && !/^#|^_.*_$/.test(l.trim()))
-          .filter((l) => !topicNames.some((t) => indexHasTopicLine(l, t)));
-        if (notes.length > 0) indexOf(place.dir).notes.push(...notes);
+        // A line about a topic goes where the topic goes, below.
+        for (const line of text.split('\n')) {
+          if (!line.trim() || INDEX_TITLE.test(line.trim())) continue;
+          const slug = INDEX_SLUG.exec(line)?.[1];
+          if (!slug || !topicNames.has(slug)) {
+            indexOf(place.dir).notes.push(line);
+            continue;
+          }
+          const hook = hooks.get(slug) ?? { line, dirs: new Set<string>() };
+          hooks.set(slug, hook);
+          hook.dirs.add(place.dir);
+        }
       } else if (topic) {
         gain(join(place.dir, 'topics', `${topic}.md`), text);
-        indexOf(place.dir).topics.set(topic, whole);
+        indexOf(place.dir).topics.set(topic, { whole, size: text.length, to });
       } else if (to === 'sunny' || (place.core && to.startsWith('account:'))) {
         gain(to === 'sunny' ? join(place.dir, 'SUNNY.md') : join(place.dir, 'USER.md'), text);
       } else {
         // Families and owners' notes have topics only.
         gain(join(place.dir, 'topics', `${GENERAL}.md`), text);
-        indexOf(place.dir).topics.set(GENERAL, false);
+        indexOf(place.dir).topics.set(GENERAL, { whole: false, size: 0, to });
       }
     }
+  }
+
+  // A split topic's old line goes where the list sends it, if the topic went there too, else with
+  // its largest part that isn't one person's. The other parts get a stub.
+  const described = new Map<string, Set<string>>();
+  for (const [slug, hook] of hooks) {
+    const held = [...indexes].flatMap(([dir, { topics }]) => {
+      const share = topics.get(slug);
+      return share ? [{ dir, ...share }] : [];
+    });
+    const sent = held.filter((h) => h.whole || hook.dirs.has(h.dir));
+    const [largest] = held.sort(
+      (a, b) =>
+        Number(a.to.startsWith('account:')) - Number(b.to.startsWith('account:')) ||
+        b.size - a.size,
+    );
+    const dirs = sent.length > 0 ? sent : largest ? [largest] : [];
+    described.set(slug, new Set(dirs.map((d) => d.dir)));
   }
 
   const files = new Map<string, string>();
@@ -155,22 +180,25 @@ export async function sortMemory(
   for (const [dir, { topics, notes }] of indexes) {
     const path = join(dir, 'INDEX.md');
     const now = existing(path) || readSeedFile('memory', 'INDEX.md');
-    const lines = [...topics]
-      .filter(([slug]) => !indexHasTopicLine(now, slug))
-      .map(([slug, whole]) => {
-        // A topic that was split holds only some of what its old line promised.
-        const old = indexBody.split('\n').find((l) => l.trim() && indexHasTopicLine(l, slug));
-        if (whole && old) return old;
-        if (slug === GENERAL) return `- ${GENERAL}: notes from before accounts`;
-        return `- ${slug}: (stub — auto-added; describe this topic)`;
-      });
-    files.set(path, joined(now, [[...new Set(lines)].join('\n'), notes.join('\n')]));
+    const has = new Set(now.split('\n').map((l) => INDEX_SLUG.exec(l)?.[1]));
+    const lines = [...topics.keys()].flatMap((slug) => {
+      if (described.get(slug)?.has(dir)) return hooks.get(slug)!.line;
+      if (has.has(slug)) return [];
+      if (slug === GENERAL) return `- ${GENERAL}: notes from before accounts`;
+      return `- ${slug}: (stub — auto-added; describe this topic)`;
+    });
+    files.set(path, joined(now, [...new Set([...lines, ...notes])]));
   }
 
   // Owners' core files must all exist before they become the ones that are read.
   const owners = people.all().filter((a) => a.role === 'owner');
   for (const [path, seed] of coreSeeds(config, owners))
     if (!files.has(path) && !existsSync(path)) files.set(path, seed);
+
+  const kept = new Set([...files.values()].flatMap((body) => body.split('\n').map(trimmed)));
+  const lost = owed.filter(({ line }) => !kept.has(trimmed(line)));
+  if (lost.length > 0)
+    throw new Error(`would lose ${lost.map((l) => `${l.file} line ${l.n}`).join(', ')}`);
 
   const caps: [RegExp, number][] = [
     [/\/USER\.md$/, config.memory.userMaxChars],
@@ -195,18 +223,31 @@ export async function sortMemory(
   }
   const marker = sortedMarker(config.runtimeDir);
   mkdirSync(dirname(marker), { recursive: true });
-  writeFileSync(marker, `${JSON.stringify({ at: new Date().toISOString(), written }, null, 2)}\n`);
+  writeFileSync(
+    marker,
+    `${JSON.stringify({ at: new Date().toISOString(), backup: options.backup, written }, null, 2)}\n`,
+  );
   await commitState(config.runtimeDir, 'memory: sort by account', ['memory/', 'schedules/']);
   return { written, overCap };
 }
 
 const SOURCE = /^(?:USER\.md|SUNNY\.md|INDEX\.md|(?:topics|people|schedules)\/[\w-]+\.md)$/;
 const TOPIC = /^topics\/([\w-]+)\.md$/;
+/** INDEX's heading and its italic note, which every new INDEX starts with. */
+const INDEX_TITLE = /^(?:# |_.*_$)/;
+/** What an INDEX line is about: `- news: …` or `- news — …`. */
+const INDEX_SLUG = /^\s*-\s+([a-z0-9][\w-]*)\s*(?::|—|–|$)/i;
+interface Share {
+  whole: boolean;
+  size: number;
+  to: SortTarget;
+}
+const trimmed = (line: string) => line.trim();
 /** Where lines of a profile or of SUNNY.md go when the destination has no such file. */
 const GENERAL = 'general';
 
 /** The files that have to be accounted for. */
-function sourceFiles(root: string): string[] {
+export function sourceFiles(root: string): string[] {
   const inDir = (dir: string) =>
     existsSync(join(root, dir))
       ? readdirSync(join(root, dir))
@@ -284,6 +325,7 @@ const existing = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8'
 /** What was there first, then what it lacks: a second try after a crash adds nothing twice. */
 function joined(before: string, texts: string[]): string {
   let out = before.trimEnd();
-  for (const text of texts) if (text && !out.includes(text)) out = out ? `${out}\n${text}` : text;
+  for (const text of texts)
+    if (text && !`\n${out}\n`.includes(`\n${text}\n`)) out = out ? `${out}\n${text}` : text;
   return `${out}\n`;
 }
