@@ -12,11 +12,12 @@ import { start } from 'workflow/api';
 import { getWorld } from 'workflow/runtime';
 import { accountsOf, appThreadId } from '../../src/accounts/index.js';
 import { createLink, getLinkByChildThread } from '../../src/agent/delegation.js';
+import { DelegationSupervisor } from '../../src/agent/delegationSupervisor.js';
 import { appMessages, scheduleRuns, schedules } from '../../src/db/schema.js';
 import { memoryPaths } from '../../src/memory/index.js';
 import { runConversation } from '../../workflows/conversation.js';
 import { runScheduledJob } from '../../workflows/scheduledJob.js';
-import { runSubagent } from '../../workflows/subagent.js';
+import { runSubagent, type SubagentInput } from '../../workflows/subagent.js';
 import { makeChannelEvent } from '../factories.js';
 import {
   capturedPrompts,
@@ -216,7 +217,7 @@ describe('a run started before accounts existed', () => {
     await expect(run.returnValue).rejects.toThrow(/names nobody/);
     expect(capturedPrompts()).toEqual([]);
     expect(ctx.wakeCalls).toEqual([]);
-    // Left for the supervisor, which marks it failed.
+    // Left for the supervisor, which starts it again.
     expect((await row()).output).toBeNull();
     expect(await ctx.db.db.select().from(appMessages)).toEqual([]);
   });
@@ -250,5 +251,42 @@ describe('a run started before accounts existed', () => {
     expect(profile(KATE)).toContain('likes figs');
     expect((await ctx.store.recentWindow(parentThreadId)).at(-1)!.text).toContain('Found three.');
     expect((await getLinkByChildThread(ctx.db.db, childThreadId))?.status).toBe('done');
+  });
+
+  it('a subagent still waiting to be set up is started again, and finishes', async () => {
+    const parentThreadId = appThreadId('owner');
+    // Before, this step was given the conversation itself, then whether it was the owner's.
+    waiting = {
+      buildSetup: ([model, label, grants]) => [model, label, grants, parentThreadId, true],
+    };
+    setTurnModel([{ type: 'text', text: 'Found three.' }]);
+    const started: SubagentInput[] = [];
+    const supervisor = new DelegationSupervisor(
+      ctx.db.db,
+      ctx.store,
+      async (input) => {
+        if (started.push(input) > 1) waiting = {}; // only the first was from before
+        const run = await start(runSubagent, [input]);
+        return { runId: run.runId, returnValue: run.returnValue };
+      },
+      (threadId) => ctx.wakeCalls.push(threadId),
+      { cancelRun: async () => {}, restartDelaysMs: [0] },
+    );
+    const child = await supervisor.spawn({
+      parentThreadId,
+      task: 't',
+      label: 'figs',
+      depth: 1,
+      parentAuthority: ['memory_read', 'memory_write', 'bash'],
+    } as Parameters<typeof supervisor.spawn>[0]); // no account, like what is stored today
+    if ('error' in child) throw new Error(child.error);
+    const link = async () => (await getLinkByChildThread(ctx.db.db, child.childThreadId))!;
+    await expect.poll(async () => (await link()).status, { timeout: 50_000 }).toBe('done');
+    expect((await link()).restarts).toBe(1);
+    expect(started.map((s) => s.accountId)).toEqual([undefined, undefined]);
+    // The first one never got as far as the model.
+    expect(capturedPrompts()).toHaveLength(1);
+    const heard = (await ctx.store.recentWindow(parentThreadId)).filter((m) => m.role === 'user');
+    expect(heard.map((m) => m.text)).toEqual([expect.stringContaining('Found three.')]);
   });
 });

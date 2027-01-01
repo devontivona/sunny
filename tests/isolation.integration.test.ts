@@ -342,6 +342,7 @@ describe.each(PAIRS)('%s cannot reach what is %s’s:', (reader, owner) => {
     });
     expect(await cancelCallback(t.db, me().account.id, them().callback)).toBe(false);
     expect((await checkCallback(t.db, them().account.id, them().callback)).status).toBe('pending');
+    if (me().account.role === 'owner' && them().account.role === 'owner') return; // one set
     const own = configFor(config, me().account).runtimeDir;
     onlyMine(JSON.stringify([listCredentials(own), listMcpServers(own)]));
   });
@@ -369,6 +370,19 @@ describe('time zones', () => {
 });
 
 describe('what owners share', () => {
+  it('is every credential and MCP server, in the files they have always been in', () => {
+    for (const who of ['Devon', 'Kate']) {
+      const own = configFor(config, all[who]!.account);
+      expect(own.runtimeDir).toBe(config.runtimeDir);
+      const seen = JSON.stringify([
+        listCredentials(own.runtimeDir),
+        listMcpServers(own.runtimeDir),
+      ]);
+      for (const owner of ['Devon', 'Kate']) expect(seen).toContain(word(owner));
+      for (const member of ['Ada', 'Bo']) expect(seen).not.toContain(word(member));
+    }
+  });
+
   const write = (who: string, file: string) =>
     execMemoryWrite(config, all[who]!.scope, {
       file,

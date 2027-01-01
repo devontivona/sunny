@@ -27,13 +27,7 @@ import { SlackGateway } from './gateway/slack.js';
 import { AppGateway } from './app-channel/gateway.js';
 import { homeThread } from './app-channel/proactive.js';
 import type { ChannelEvent, Gateway } from './gateway/types.js';
-import {
-  accountsOf,
-  adoptThreads,
-  configFor,
-  initAccounts,
-  OWNER_ACCOUNT_ID,
-} from './accounts/index.js';
+import { accountsOf, adoptThreads, initAccounts, OWNER_ACCOUNT_ID } from './accounts/index.js';
 import { assertAgentSurface } from './agentDir.js';
 import { resolverFromEnv } from './credentials/index.js';
 import { warmMcpTools } from './mcp/turnTools.js';
@@ -455,12 +449,9 @@ async function start(): Promise<Runtime> {
     },
   });
 
-  for (const owner of accountsOf(config)
-    .all()
-    .filter((a) => a.role === 'owner'))
-    void warmMcpTools(configFor(config, owner), resolverFromEnv() ?? undefined).catch((err) =>
-      log.warn('could not preload mcp tools', { account: owner.id, err: String(err) }),
-    );
+  void warmMcpTools(config, resolverFromEnv() ?? undefined).catch((err) =>
+    log.warn('could not preload mcp tools', { err: String(err) }),
+  );
 
   log.info('runtime started');
   return { config, gateway, store, db, fileSchedules, wakeThread, spawnChild, steerChild };
