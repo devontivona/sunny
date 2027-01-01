@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DataUIPart } from 'ai';
 import { and, asc, desc, eq, gt, gte, isNotNull, lt } from 'drizzle-orm';
+import { accountsOf, OWNER_ACCOUNT_ID } from '../accounts/directory.js';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
 import { appDevices, appMessages, type AppMessageRow } from '../db/schema.js';
@@ -19,7 +20,7 @@ import { logger } from '../logger.js';
 import { getLiveBus } from '../observability/live.js';
 import { LiveFolder, type AppEvent } from './live.js';
 import { attachmentRef, appMediaPath, importOutbound, type AppMedia } from './media.js';
-import { appPerson, type AppPerson } from './people.js';
+import { appPerson, appPersonOf, type AppPerson } from './people.js';
 import { sendPush } from './push.js';
 import { transcribe } from './transcribe.js';
 
@@ -120,6 +121,8 @@ export class AppGateway implements Gateway {
         this.deps.config.speechMode === 'direct',
       );
       this.live.set(threadId, live);
+      // Here, so that someone who signs up later is followed from their first message.
+      getLiveBus().subscribeThread(threadId, (ev) => live!.handle(ev));
     }
     return live;
   }
@@ -129,13 +132,9 @@ export class AppGateway implements Gateway {
   }
 
   async start(): Promise<void> {
-    const { owner, family } = this.deps.config;
-    const people = [null, ...family.flatMap((p) => p.identities.slice(0, 1))]
-      .map((identity) => appPerson(this.deps.config, identity))
-      .filter((p) => p !== null);
-    for (const { threadId } of people)
-      getLiveBus().subscribeThread(threadId, (ev) => this.liveFor(threadId).handle(ev));
-    if (people.length === 0) log.warn('no one can sign in to the app', { owner: owner.name });
+    const people = accountsOf(this.deps.config).all().map(appPersonOf);
+    for (const { threadId } of people) this.liveFor(threadId);
+    if (people.length === 0) log.warn('no one can sign in to the app');
     for (const person of people) await this.resumeHearing(person);
     log.info('Sunny app channel ready');
   }
@@ -318,9 +317,8 @@ export class AppGateway implements Gateway {
       attachments: [],
       timestamp,
       isGroup: false,
-      isOwner: person.isOwner,
-      isTrusted: true,
-      senderRole: person.isOwner ? 'owner' : 'family',
+      isOwner: person.accountId === OWNER_ACCOUNT_ID,
+      senderRole: person.role,
     };
   }
 

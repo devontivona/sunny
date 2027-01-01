@@ -3,10 +3,14 @@ import { tool } from '@ai-sdk/provider-utils';
 import type { SharedV4ProviderOptions } from '@ai-sdk/provider';
 import type { MockResponseDescriptor } from '../src/agent/mockModel.js';
 import { buildTurnModel } from '../src/agent/turnModel.js';
-import { SEND_IMAGE_SPEC, type SendImageOutput } from '../src/agent/tools/sendImageSpec.js';
-import { SEND_VIDEO_SPEC } from '../src/agent/tools/sendVideoSpec.js';
+import {
+  MEMBER_SEND_IMAGE_SPEC,
+  SEND_IMAGE_SPEC,
+  type SendImageOutput,
+} from '../src/agent/tools/sendImageSpec.js';
+import { MEMBER_SEND_VIDEO_SPEC, SEND_VIDEO_SPEC } from '../src/agent/tools/sendVideoSpec.js';
 import { WAIT_SPEC } from '../src/agent/tools/waitSpec.js';
-import { MESSAGE_SPEC } from '../src/agent/tools/messageSpec.js';
+import { MEMBER_MESSAGE_SPEC, MESSAGE_SPEC } from '../src/agent/tools/messageSpec.js';
 import { RUNS_TOOL_SPECS, scheduleToolSpecs } from '../src/agent/tools/scheduleSpecs.js';
 import type { McpToolDef } from '../src/mcp/turnTools.js';
 import { DELEGATE_TASK_SPEC, type ChildModelName } from '../src/agent/tools/delegationSpecs.js';
@@ -15,10 +19,11 @@ import {
   type OauthCallbackInput,
 } from '../src/agent/tools/oauthCallbackSpec.js';
 import { MAX_CONCURRENT_CHILDREN } from '../src/agent/limits.js';
+import type { AccountRole } from '../src/accounts/directory.js';
+import type { RunRef } from '../src/accounts/scope.js';
 import {
   GROUP_AUTHORITY,
-  OWNER_DM_AUTHORITY,
-  TRUSTED_DM_AUTHORITY,
+  authorityOf,
   parseAudienceRef,
   type Authority,
 } from '../src/agent/audience.js';
@@ -39,8 +44,8 @@ import {
 import { finalizeSpeech } from '../src/agent/voice.js';
 import {
   deliver,
+  fileNamer,
   grantTools,
-  listRunsStep,
   streamAgent,
   type SpokenText,
   type StreamAgentOpts,
@@ -79,22 +84,21 @@ interface TurnSetup {
   /** Progress-translator cadence (config.translatorEveryNSteps). Journaled here so
    *  the body never reads config. */
   translatorEveryNSteps: number;
-  ownerName: string;
-  /** The owner's configured timezone — used for `schedule_create` cron/timestamp evaluation
-   *  and interpolated into the tool description (run-audiences Phase 1a). */
-  timezone: string;
-  /** Whether the owner is a participant of this thread — gates the owner-only USER.md carve-out
-   *  (multiplayer-family D2/D3). False in a family-only DM/group. */
-  ownerPresent: boolean;
-  /** Whom a job promoted from this thread acts for (run-audiences D-RA4): the sole family
-   *  participant when the owner is absent, else undefined (→ the job frames for the owner). */
+  /** Whose conversation this is; null in a group. */
+  accountId?: string | null;
+  role?: AccountRole;
+  /** What to call them (everyone, in a group). */
   subjectName?: string;
+  /** Their timezone: schedules are evaluated in it, and the tool descriptions name it. */
+  timezone: string;
+  /** Only on turns started before accounts existed, all of which were owners'. */
+  ownerName?: string;
   /** Mock model responses set by a workflow test (plain serializable data), read in the step
    *  and used by the body to build a mock; undefined in production. */
   testModelResponses?: MockResponseDescriptor[];
   /** Enabled MCP servers' tool definitions (mcp D-MCP6/7), discovered in the setup step —
    *  plain data (name/description/JSON Schema), so it journals across the boundary. Only
-   *  populated for the owner-DM turn (attended-only); the body builds dynamic tools whose
+   *  populated for an owner's private chat; the body builds dynamic tools whose
    *  execute is the journaled per-call `mcpCallStep`. */
   mcpTools?: McpToolDef[];
 }
@@ -109,16 +113,13 @@ export async function runConversation(input: ConversationInput): Promise<void> {
   'use workflow';
 
   const { threadId } = input;
-  // A DM admits only TRUSTED senders (owner or family, per gateway auth), so a DM ⇒ the elevated
-  // toolset — derived from the id alone via `isGroupThreadId`. The owner-only carve-out (editing
-  // USER.md) is gated separately on whether the owner is actually present (setup.ownerPresent).
   const isGroup = isGroupThreadId(threadId);
-  const trustedDm = !isGroup;
 
   const setup = await setupTurn(threadId, isGroup);
-  const ownerName = setup.ownerName;
+  const subject = setup.subjectName ?? setup.ownerName ?? 'them';
+  const ref: RunRef = { threadId, ...(setup.accountId ? { accountId: setup.accountId } : {}) };
 
-  const pending = await loadPending(threadId, isGroup, setup.subjectName ?? ownerName);
+  const pending = await loadPending(threadId, isGroup, subject);
   if (!pending.hasUnanswered || pending.messages.length === 0) return; // nothing to answer
 
   // The conversation is a STEERABLE run (R12 double-text): `streamAgent` folds any message that
@@ -129,7 +130,6 @@ export async function runConversation(input: ConversationInput): Promise<void> {
   // Under `speechMode: 'direct'` the text written alongside tool calls is sent as it is written;
   // under `narrated` it stays hidden and a translator relays occasional updates instead, as ONE
   // memoized step per update (`relayProgressStep`), so a replay never re-relays.
-  const subject = setup.subjectName ?? ownerName;
   const direct = setup.speechMode === 'direct';
   const agentOpts: StreamAgentOpts = {
     // `observe` gives the turn exactly-once generation spans in Langfuse (session = thread).
@@ -145,11 +145,11 @@ export async function runConversation(input: ConversationInput): Promise<void> {
     instructions: setup.instructions,
     tools: buildTools({
       threadId,
-      ownerName,
-      trustedDm,
-      ownerPresent: setup.ownerPresent,
+      ref,
+      isGroup,
+      // Each step checks the account's role again, so this only decides what is offered.
+      role: setup.role ?? 'owner',
       timezone: setup.timezone,
-      subjectName: setup.subjectName,
       mcpTools: setup.mcpTools,
     }),
     providerOptions: setup.providerOptions,
@@ -217,7 +217,7 @@ export async function runConversation(input: ConversationInput): Promise<void> {
 
   const answered = await finalizeTurn({
     threadId,
-    ownerName,
+    subject,
     setup,
     finishReason: steps.at(-1)?.finishReason,
     // ONLY the messages generated by THIS turn. `result.messages` is the FULL conversation
@@ -332,7 +332,7 @@ function addUsage(
  *  Every side effect is a durable step. */
 async function finalizeTurn(args: {
   threadId: string;
-  ownerName: string;
+  subject: string;
   setup: TurnSetup;
   /** The agent's response messages (D-MG9: rebuilds the turn's assistant UIMessage in v7). */
   messages: ModelMessage[];
@@ -347,7 +347,7 @@ async function finalizeTurn(args: {
   /** Text already sent mid-turn (`speechMode: 'direct'`; already delivered). */
   spoken: SpokenText[];
 }): Promise<boolean> {
-  const { threadId, ownerName, setup, priorMessages } = args;
+  const { threadId, subject, setup, priorMessages } = args;
   // Relayed translator updates persist at their TRUE chronological position: an update
   // triggered at step N was texted before step N generated, so its `data-translator` part
   // is inserted before that step's parts (2026-07-05: the old post-hoc "after the last
@@ -372,9 +372,6 @@ async function finalizeTurn(args: {
   // `stripReasoning` in turn.ts), and shouldn't be stored or shown on the dashboard. Keeps
   // the durable turn record consistent with the in-process loop's.
   let parts = assistant.parts.filter((p) => p.type !== 'reasoning') as typeof assistant.parts;
-  // Frame backstop/relayed messages for the thread's subject (D-RA4/F6) — a family member
-  // when the owner is absent — not hardcoded to the owner.
-  const subject = setup.subjectName ?? ownerName;
   let recovered = false;
 
   const interim = extractInterimText(parts);
@@ -474,68 +471,69 @@ async function finalizeTurn(args: {
   return false;
 }
 
-/** A conversation turn's authority (run-audiences D-RA5): group turns hold memory only (design
- *  D5); trusted DMs (owner OR family) add host reach + spawning; owner DMs add the owner-facing
- *  registries (credentials/mcp). The grant-mapped tools come from the SHARED `grantTools`
- *  builder, so this is also the exact spawn-derivation root for schedules and subagents. */
-function conversationAuthority(trustedDm: boolean, ownerPresent: boolean): Authority {
-  if (!trustedDm) return GROUP_AUTHORITY;
-  return ownerPresent ? OWNER_DM_AUTHORITY : TRUSTED_DM_AUTHORITY;
+/** A conversation turn's authority (run-audiences D-RA5), from whose conversation it is: the exact
+ *  spawn-derivation root for schedules and subagents. A group of owners holds memory only. */
+export function conversationAuthority(isGroup: boolean, role: AccountRole): Authority {
+  return isGroup ? GROUP_AUTHORITY : authorityOf(role);
 }
 
 /** Tools for a durable conversational turn (D6). Grant-mapped tools (memory, host, registries,
  *  live MCP) come from the shared `grantTools` builder driven by the turn's authority; the
  *  conversation-specific verbs (send_image, message, delegate_task, schedule_create, cancel_run)
- *  are registered here with turn-local executes, gated by the same authority. Editing the
- *  owner-only core files (USER.md, SUNNY.md) is gated on `ownerPresent`. Every side-effecting
+ *  are registered here with turn-local executes, gated by the same authority. Every side-effecting
  *  `execute` is a `'use step'` so a replay never re-applies it (and a delivered bubble never
- *  re-sends). */
-function buildTools(ctx: {
+ *  re-sends), and every one that touches something private looks the account up again from `ref`. */
+export function buildTools(ctx: {
   threadId: string;
-  ownerName: string;
-  trustedDm: boolean;
-  ownerPresent: boolean;
+  ref: RunRef;
+  isGroup: boolean;
+  role: AccountRole;
   timezone: string;
-  subjectName?: string;
   mcpTools?: McpToolDef[];
 }) {
-  const { threadId, ownerName, trustedDm, ownerPresent, timezone, subjectName, mcpTools } = ctx;
-  const scheduleSpecs = scheduleToolSpecs(timezone);
-  const authority = conversationAuthority(trustedDm, ownerPresent);
-  const subject = subjectName ?? ownerName;
+  const { threadId, ref, isGroup, role, timezone, mcpTools } = ctx;
+  const owner = role === 'owner';
+  const scheduleSpecs = scheduleToolSpecs(timezone, role);
+  const authority = conversationAuthority(isGroup, role);
   const has = (g: string) => authority.includes(g);
   return {
     // The reply IS the final text (delivered in finalizeTurn); silence is the <no-reply/>
     // sentinel reply (no tool — silence-by-text goes WITH the trained end-with-text prior;
     // see NO_REPLY_SENTINEL). send_image is the one outbound-media verb.
     send_image: tool({
-      ...SEND_IMAGE_SPEC,
+      ...(owner ? SEND_IMAGE_SPEC : MEMBER_SEND_IMAGE_SPEC),
       // Params typed explicitly: with `toModelOutput` in the spec, tool()'s overload
       // inference can no longer derive them from the zod schema.
       execute: async ({ pathOrUrl, caption }: { pathOrUrl: string; caption?: string }) => {
         // Speech through the bus (audience collapse): required media — an undeliverable
         // image aborts the whole send (image-send-integrity); the outcome step builds the
         // model-facing result (incl. the self-vision preview) from the journaled SendResult.
-        const result = await deliver(chatAudience(threadId), {
-          text: caption ?? '',
-          attachment: { pathOrUrl, required: true },
-        });
-        return imageOutcomeStep(result);
+        const result = await deliver(
+          chatAudience(threadId),
+          { text: caption ?? '', attachment: { pathOrUrl, required: true } },
+          undefined,
+          { actor: ref },
+        );
+        return imageOutcomeStep(result, !owner);
       },
     }),
     ...(threadId.startsWith('app:')
       ? {
           send_video: tool({
-            ...SEND_VIDEO_SPEC,
-            execute: async ({ pathOrUrl, caption }) => {
-              const result = await deliver(chatAudience(threadId), {
-                text: caption ?? '',
-                attachment: { pathOrUrl, required: true },
-              });
+            ...(owner ? SEND_VIDEO_SPEC : MEMBER_SEND_VIDEO_SPEC),
+            execute: async ({ pathOrUrl, caption }: { pathOrUrl: string; caption?: string }) => {
+              const result = await deliver(
+                chatAudience(threadId),
+                { text: caption ?? '', attachment: { pathOrUrl, required: true } },
+                undefined,
+                { actor: ref },
+              );
               const path = result?.media && 'path' in result.media ? result.media.path : null;
-              return path
+              if (!path)
+                return `VIDEO NOT SENT: ${result?.mediaError ?? 'unknown error'}. Nothing was delivered.`;
+              return owner
                 ? `Video delivered (saved at ${path}).`
-                : `VIDEO NOT SENT: ${result?.mediaError ?? 'unknown error'}. Nothing was delivered.`;
+                : `Video delivered, as media:${path.split('/').pop()}.`;
             },
           }),
         }
@@ -552,61 +550,67 @@ function buildTools(ctx: {
       execute: ({ seconds }) => waitStep(seconds),
     }),
     // Grant-mapped tools (memory / runs_read / host / credentials / mcp + live MCP server
-    // tools). Live MCP defs are discovered in `setupTurn` for the owner-DM turn only
-    // (attended-only) — everywhere else `mcpTools` is undefined by construction.
+    // tools). Live MCP defs are discovered in `setupTurn` for an owner's private chat only.
     ...grantTools(authority, {
-      ownerScope: ownerPresent,
-      runs: { threadId, subject },
+      ref,
+      role,
+      runsThreadId: isGroup ? null : threadId,
       mcpTools,
-      ...(trustedDm ? { tasks: { who: subject, unattended: false } } : {}),
+      ...(isGroup ? {} : { tasks: { unattended: false } }),
     }),
     // Delegation (durable-subagents): spawn an isolated child that reports back, and steer one
     // that is still working. Non-blocking — a child's report arrives as a later inbound the
-    // router folds into a fresh turn (D-DS2/3/4). Trusted DMs only (delegation acts with host reach).
+    // router folds into a fresh turn (D-DS2/3/4). Owners only: a child acts with host reach.
     ...(has('delegate')
       ? {
           delegate_task: tool({
             ...DELEGATE_TASK_SPEC,
             execute: ({ task, label, toolset, model }) =>
-              delegateStep(threadId, authority, ownerPresent, { task, label, toolset, model }),
+              delegateStep(threadId, authority, { task, label, toolset, model }, ref),
           }),
         }
       : {}),
-    // One addressed messaging verb over the delivery bus (D-RA15): reach a roster person
-    // (relay → their bound DM) OR steer one of your running subagents (→ its detached
-    // inbox). Unifies the former message_person + message_subagent. AUDIENCE-axis, not a
-    // grant: a live-thread run speaks outward; the trust mask keeps it out of groups.
-    ...(trustedDm
-      ? {
+    // One addressed messaging verb over the delivery bus (D-RA15): reach someone in a family with
+    // this person (→ their own conversation) OR steer one of your running subagents (→ its
+    // detached inbox). AUDIENCE-axis, not a grant; kept out of groups.
+    ...(isGroup
+      ? {}
+      : {
           message: tool({
-            ...MESSAGE_SPEC,
-            execute: ({ recipient, text, image }) =>
-              relayToPerson(threadId, recipient, text, image),
+            ...(owner ? MESSAGE_SPEC : MEMBER_MESSAGE_SPEC),
+            execute: ({
+              recipient,
+              text,
+              image,
+            }: {
+              recipient: string;
+              text: string;
+              image?: string;
+            }) => relayToPerson(threadId, recipient, text, image, ref),
           }),
-          // Public OAuth-redirect hosting (callback-hosting spec): mints live endpoints on
-          // Sunny's public domain and its captured params flow back into this thread, so it
-          // stays trusted-DM-only alongside bash/credentials/mcp_manage. The capture wakes
-          // this thread via the standard inter-run inbox append (no in-turn blocking).
+        }),
+    // Public OAuth-redirect hosting (callback-hosting spec): mints live endpoints on Sunny's
+    // public domain and its captured params flow back into this thread, so it goes with
+    // credentials. The capture wakes this thread via the standard inter-run inbox append.
+    ...(has('credentials')
+      ? {
           oauth_callback: tool({
             ...OAUTH_CALLBACK_SPEC,
-            execute: (args: OauthCallbackInput) => oauthCallbackStep(threadId, args),
+            execute: (args: OauthCallbackInput) => oauthCallbackStep(threadId, args, ref),
           }),
         }
       : {}),
     // Self-scheduling (scheduling D-SC3; run-audiences Phase 1a) + run cancellation
-    // (run-audiences Phase 3.2). Trusted DMs only. A fired schedule delivers back to THIS
-    // thread by default and its authority is attenuated against this turn's (never `schedule`/
-    // `delegate` — anti-recursion, D-SC4). Each execute is a `'use step'` so a replay never
-    // double-inserts / double-deletes.
+    // (run-audiences Phase 3.2). A fired run acts for this account, whoever hears about it.
     ...(has('schedule')
       ? {
           schedule_create: tool({
             ...scheduleSpecs.schedule_create,
-            execute: (args) => scheduleCreateStep(threadId, ownerPresent, subject, args),
+            execute: (args: ScheduleCreateArgs) => scheduleCreateStep(threadId, args, ref),
           }),
           cancel_run: tool({
             ...RUNS_TOOL_SPECS.cancel_run,
-            execute: ({ id }) => cancelRunStep(id, threadId, ownerPresent, subject),
+            execute: ({ id }) => cancelRunStep(id, threadId, ref),
           }),
         }
       : {}),
@@ -629,58 +633,30 @@ async function setupTurn(threadId: string, isGroup: boolean): Promise<TurnSetup>
   const { assembleTurnInstructions } = await import('../src/agent/instructions.js');
   const { anthropicProviderOptions } = await import('../src/agent/model.js');
   const { testModelResponses } = await import('../src/agent/turnModel.js');
-  const { Authorizer } = await import('../src/gateway/auth.js');
-  const { personId, ensureAndLoadPeople } = await import('../src/memory/index.js');
-  const { rosterMatch } = await import('../src/agent/audience.js');
-  const { config, store } = await getRuntime();
+  const { promptInputs } = await import('../src/agent/instructions.js');
+  const { configFor } = await import('../src/accounts/directory.js');
+  const { scopeOf } = await import('../src/accounts/scope.js');
+  const { config, db, gateway } = await getRuntime();
 
-  // Resolve the thread's trusted participants from persisted history (multiplayer-family D3).
-  // Owner presence comes from the persisted `isOwner` tag (also correct for the loopback test
-  // channel's synthetic owner); family participants are resolved fresh from the current roster,
-  // and their profile docs are auto-created on first contact and loaded into context.
-  const window = await store.recentWindow(threadId);
-  const authorizer = new Authorizer(config);
-  const userRows = window.filter((m) => m.role === 'user');
-  const ownerPresent = userRows.some((m) => m.isOwner);
-  const seen = new Set<string>();
-  const familyRefs: { id: string; name: string; identity: string }[] = [];
-  for (const m of userRows) {
-    if (m.isOwner || authorizer.resolveRole(m.senderId) !== 'family') continue;
-    const id = personId(m.senderId);
-    if (seen.has(id)) continue;
-    seen.add(id);
-    familyRefs.push({ id, name: m.senderName ?? m.senderId, identity: m.senderId });
-  }
-  // A never-contacted family DM has no user rows yet, but the thread id itself encodes who
-  // the conversation is WITH — e.g. a person-audience schedule's first report waking Kate's
-  // constructed DM (audience collapse follow-up, code-review 2026-07-15). Without this the
-  // relay turn is framed for the OWNER while its replies land on Kate's phone. The owner
-  // case needs no fallback: owner framing is already the default.
-  if (!isGroup && !ownerPresent && familyRefs.length === 0) {
-    const { rosterMemberOfThread } = await import('../src/agent/audience.js');
-    const encoded = rosterMemberOfThread(threadId, config);
-    if (encoded && encoded.name !== config.owner.name) {
-      familyRefs.push({
-        id: personId(encoded.identity),
-        name: encoded.name,
-        identity: encoded.identity,
-      });
-    }
-  }
-  const docs = await ensureAndLoadPeople(config, familyRefs);
-  const people = docs.length > 0 ? { ownerPresent, docs } : undefined;
+  // Whose conversation this is comes from the thread, never from who spoke in it lately. Throws
+  // for a thread that is nobody's: the turn fails and nothing is read or said.
+  const scope = await scopeOf({ db, config }, { threadId });
+  const account = scope.kind === 'account' ? scope.account : null;
+  if (!account !== isGroup) throw new Error(`conversation ${threadId} does not match its people`);
+  const inputs = await promptInputs(db, config, scope);
+  const role = inputs.who.role;
 
-  // Live MCP tool discovery (mcp D-MCP6/7) — owner-DM turns only (attended-only seam).
+  // Live MCP tool discovery (mcp D-MCP6/7), from this account's own servers.
   // Runs INSIDE this journaled step, so the defs are plain data the body rebuilds tools
-  // from identically on every replay. Connect failures degrade to an owner notice (once
+  // from identically on every replay. Connect failures degrade to a notice (once
   // per server) and never fail the turn.
   let mcpTools: TurnSetup['mcpTools'];
-  if (ownerPresent && !isGroup) {
+  if (account?.role === 'owner') {
     const { discoverMcpToolDefs } = await import('../src/mcp/turnTools.js');
     const { resolverFromEnv } = await import('../src/credentials/index.js');
     const { logger } = await import('../src/logger.js');
-    const { gateway } = await getRuntime();
-    mcpTools = await discoverMcpToolDefs(config, resolverFromEnv() ?? undefined, (text) => {
+    const own = configFor(config, account);
+    mcpTools = await discoverMcpToolDefs(own, resolverFromEnv() ?? undefined, (text) => {
       void gateway.send(threadId, { text }).catch((err) => {
         logger('conversation').warn('mcp owner notice failed', { threadId, err: String(err) });
       });
@@ -688,24 +664,15 @@ async function setupTurn(threadId: string, isGroup: boolean): Promise<TurnSetup>
   }
 
   return {
-    instructions: assembleTurnInstructions(config, people),
+    instructions: assembleTurnInstructions(config, inputs),
     modelId: config.modelId,
     providerOptions: anthropicProviderOptions(config, config.conversationEffort),
     speechMode: config.speechMode,
     translatorEveryNSteps: config.translatorEveryNSteps,
-    ownerName: config.owner.name,
-    timezone: config.timezone,
-    ownerPresent,
-    // A job promoted from a family-only thread acts for that family member (D-RA4); when the
-    // owner is present the subject is the owner (undefined → default owner framing). Resolve to
-    // the CANONICAL roster name (not the raw iMessage senderName) so it matches the subject
-    // `list_runs`/`cancel_run` derive from a schedule's audience — otherwise a family member whose
-    // push-name ≠ roster name can't see or cancel their own schedules.
-    subjectName: ownerPresent
-      ? undefined
-      : familyRefs[0]
-        ? (rosterMatch(familyRefs[0].identity, config) ?? familyRefs[0].name)
-        : undefined,
+    accountId: account?.id ?? null,
+    role,
+    subjectName: inputs.who.name,
+    timezone: account?.timezone ?? config.timezone,
     // Read here (in the step, where a test's globalThis override is visible) and threaded to
     // the body to build a mock; undefined in production. Keyed per-thread (persists until the
     // route clears it), so a scripted reply reliably drives this thread's turns and never leaks
@@ -723,7 +690,7 @@ async function setupTurn(threadId: string, isGroup: boolean): Promise<TurnSetup>
  * Compaction overlay (context-lifecycle): when the thread has a compaction summary, the
  * window rows are already the post-watermark tail (`recentWindow` is watermark-aware) and
  * the summary is PREPENDED here as a directly-built `ModelMessage` — never a synthetic
- * store row, which would contaminate `setupTurn`'s presence detection, acquire group
+ * store row, which would acquire group
  * speaker prefixes, and complicate R6/steering exclusion. The summary carries no message
  * ids, so `windowUserIds` (R6) still derives exclusively from real rows. Provider cache
  * breakpoints go on the summary (stable between dreams) and the window tail (stable within
@@ -739,7 +706,11 @@ async function loadPending(
   const { getRuntime } = await import('../src/runtime.js');
   const { toModelMessages, trimTrailingNonUser } = await import('../src/agent/turn.js');
   const { openTasks, openTasksNote, taskPerson } = await import('../src/tasks/index.js');
-  const { store, config, db } = await getRuntime();
+  const { accountOfThread } = await import('../src/accounts/threads.js');
+  const runtime = await getRuntime();
+  const { store, config, db } = runtime;
+  const account = isGroup ? null : await accountOfThread(db, config, threadId);
+  if (!isGroup && !account) return { messages: [], windowUserIds: [], hasUnanswered: false };
   const window = await store.recentWindow(threadId);
   let messages = trimTrailingNonUser(
     await toModelMessages(window, isGroup, {
@@ -747,7 +718,8 @@ async function loadPending(
       // 'attributed' shows the model what the user already heard; 'excluded' strips them.
       speechMode: config.speechMode,
       translatorHistory: config.translatorHistory,
-      translatorSubject: config.owner.name,
+      translatorSubject: subject,
+      fileName: await fileNamer(runtime, { threadId }),
     }),
   );
   if (messages.length > 0) {
@@ -757,7 +729,7 @@ async function loadPending(
     }
     messages = markHistoryBreakpoints(messages);
     // After the breakpoints: this note is never stored, so next turn's prefix still matches.
-    const person = isGroup ? null : taskPerson(config, subject);
+    const person = account && taskPerson(account);
     const note = person && openTasksNote(person.name, await openTasks(db, person.key));
     if (note) messages.push({ role: 'user', content: note });
   }
@@ -870,6 +842,8 @@ function chatAudience(threadId: string) {
  *  persist. Its own step (previewFromFile reads the filesystem). */
 async function imageOutcomeStep(
   result: Awaited<ReturnType<typeof deliver>>,
+  /** The reader isn't told where files are on this host. */
+  hidePaths = false,
 ): Promise<SendImageOutput | string> {
   'use step';
 
@@ -878,16 +852,22 @@ async function imageOutcomeStep(
       status: 'not_sent',
       error:
         `${result?.mediaError ?? 'this channel cannot deliver images'}. Nothing was sent — ` +
-        `not even the caption. If the image is still being generated, finish writing the ` +
-        `file and confirm it exists before calling send_image again (view_image shows you ` +
-        `the finished file).`,
+        `not even the caption.` +
+        (hidePaths
+          ? ''
+          : ` If the image is still being generated, finish writing the file and confirm it ` +
+            `exists before calling send_image again (view_image shows you the finished file).`),
     };
   }
   const media = result.media;
   const { previewFromFile } = await import('../src/agent/tools/imagePreview.js');
   const hosted = media as { path?: string; mediaType?: string };
   const preview = hosted.path ? previewFromFile(hosted.path, hosted.mediaType) : null;
-  return { status: 'delivered', media, ...(preview ? { preview } : {}) };
+  const shown =
+    hidePaths && hosted.path
+      ? { ref: `media:${hosted.path.split('/').pop()}`, mediaType: hosted.mediaType }
+      : media;
+  return { status: 'delivered', media: shown, ...(preview ? { preview } : {}) };
 }
 
 /** Abnormal-turn-end backstop as a step: when a turn ends without reply text (step limit /
@@ -955,12 +935,14 @@ async function askedByPersonStep(threadId: string, ids: string[]): Promise<boole
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
-  const { Authorizer } = await import('../src/gateway/auth.js');
+  const { accountsOf } = await import('../src/accounts/directory.js');
   const { config, store } = await getRuntime();
-  const authorizer = new Authorizer(config);
+  const people = accountsOf(config);
   const unanswered = await store.unansweredSteers(threadId, []);
   return unanswered.some(
-    (m) => ids.includes(m.messageId) && (m.isOwner || authorizer.resolveRole(m.senderId) !== null),
+    (m) =>
+      ids.includes(m.messageId) &&
+      (m.isOwner || people.byId(m.senderId) || people.byIdentity(m.senderId)) !== null,
   );
 }
 
@@ -1147,16 +1129,20 @@ async function noteUnanswered(threadId: string): Promise<void> {
 async function delegateStep(
   parentThreadId: string,
   parentAuthority: Authority,
-  ownerScope: boolean,
   args: { task: string; label?: string; toolset?: ChildToolset; model?: ChildModelName },
+  ref?: RunRef,
 ): Promise<string> {
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
   const { resolveChildModel } = await import('../src/agent/tools/delegationSpecs.js');
+  const { accountOf } = await import('../src/accounts/scope.js');
   const rt = await getRuntime();
   if (!rt.spawnChild) return 'Delegation is unavailable in this runtime.';
+  const account = await accountOf(rt, ref).catch(() => null);
+  if (account?.role !== 'owner') return 'Delegation refused: only an owner can delegate.';
   const res = await rt.spawnChild({
+    accountId: account.id,
     parentThreadId,
     task: args.task,
     label: args.label,
@@ -1165,9 +1151,8 @@ async function delegateStep(
     depth: 1,
     orchestrator: false,
     // The child's preset grants are attenuated (intersected) against THIS turn's authority at
-    // spawn (D-RA5) — so a host child of a family DM never gets the owner-facing registries.
+    // spawn (D-RA5).
     parentAuthority,
-    ownerScope,
   });
   if ('error' in res) {
     if (res.error === 'depth_cap') return 'Delegation refused: max delegation depth reached.';
@@ -1185,7 +1170,7 @@ async function delegateStep(
 /**
  * One addressed message over the delivery bus (D-RA15). Dispatches on the recipient: a subagent id
  * (a `subagent:` inbox that is a running child of THIS conversation) → steer it (detached mailbox,
- * append + wake via `loadSteers`); anything else → relay to a roster person (their bound DM via the
+ * append + wake via `loadSteers`); anything else → relay to someone in a family with this account (their own conversation via the
  * gateway). Memoized as a `'use step'` so a durable replay never double-sends. Unifies the former
  * `steerChildStep` (message_subagent) + `messagePersonStep` (message_person).
  */
@@ -1193,12 +1178,17 @@ async function messageStep(
   parentThreadId: string,
   recipient: string,
   text: string,
+  ref?: RunRef,
 ): Promise<string | { refusal: string } | { threadId: string; name: string }> {
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
   const { isChildThread, getLinkByChildThread } = await import('../src/agent/delegation.js');
+  const { accountsOf } = await import('../src/accounts/directory.js');
+  const { accountOf } = await import('../src/accounts/scope.js');
   const rt = await getRuntime();
+  const account = await accountOf(rt, ref).catch(() => null);
+  if (!account) return { refusal: 'ERROR: this run has no account, so nothing was sent.' };
 
   // Subagent recipient — steer one of THIS conversation's running children.
   if (isChildThread(recipient)) {
@@ -1216,24 +1206,20 @@ async function messageStep(
 
   // Person recipient: resolve here (model-facing refusals — better than the bus's
   // owner-notify for a tool call); the SEND itself rides the bus below, outside this step.
-  const { resolveRosterMember, resolveMemberThread } = await import('../src/agent/audience.js');
-  const member = resolveRosterMember(recipient, rt.config);
+  const people = accountsOf(rt.config);
+  const member = people.resolveFrom(account.id, recipient);
   if (!member) {
-    const known = [rt.config.owner.name, ...rt.config.family.map((f) => f.name)].join(', ');
+    const known = people
+      .reachableFrom(account.id)
+      .flatMap((a) => (a.name && a.id !== account.id ? [a.name] : []));
     return {
       refusal:
-        `I can only text people in your family roster (right now: ${known}). ` +
-        `"${recipient}" isn't one of them, so I didn't send anything.`,
+        `I can only message people in a family with ${account.name ?? 'this person'} (right now: ` +
+        `${known.join(', ') || 'nobody'}). "${recipient}" isn't one of them, so I didn't send anything.`,
     };
   }
-  const dmThreadId = await resolveMemberThread(rt.store, member.identity);
-  if (!dmThreadId) {
-    return {
-      refusal: `I don't have a conversation with ${member.name} yet and can't start one right now.`,
-    };
-  }
-  const { proactiveThread } = await import('../src/app-channel/proactive.js');
-  return { threadId: await proactiveThread(rt, dmThreadId), name: member.name };
+  const { homeThread } = await import('../src/app-channel/proactive.js');
+  return { threadId: await homeThread(rt, member), name: member.name ?? 'them' };
 }
 
 /**
@@ -1249,22 +1235,22 @@ async function relayToPerson(
   parentThreadId: string,
   recipient: string,
   text: string,
-  image?: string,
+  image: string | undefined,
+  ref: RunRef,
 ): Promise<string> {
-  const target = await messageStep(parentThreadId, recipient, text);
+  const target = await messageStep(parentThreadId, recipient, text, ref);
   if (typeof target === 'string') return target; // child-steer outcome
   if ('refusal' in target) return target.refusal;
   const result = await deliver(
     chatAudience(target.threadId),
     { text, ...(image ? { attachment: { pathOrUrl: image, required: true } } : {}) },
     undefined,
-    { persist: true },
+    { persist: true, actor: ref },
   );
   if (image && (result?.mediaError || !result?.media)) {
     return (
       `NOT sent to ${target.name}: ${result?.mediaError ?? 'the channel could not attach the image'}. ` +
-      `Nothing was delivered (not even the text). Fix the image (view_image shows you the ` +
-      `finished file) and retry, or resend without the image.`
+      `Nothing was delivered (not even the text). Fix the image and retry, or resend without it.`
     );
   }
   return image ? `Sent to ${target.name} (with image).` : `Sent to ${target.name}.`;
@@ -1276,22 +1262,29 @@ async function relayToPerson(
  * The fired schedule delivers back to `threadId` — the thread where it was created — and carries
  * an explicit stored AUTHORITY derived from the `toolset` preset (the SAME vocabulary as
  * delegate_task; host is the default), attenuated by intersection against this turn's authority
- * (monotone, D-RA5) — so a family DM's host schedule simply comes up without the owner-facing
- * registries. Presets never contain `schedule`/`delegate` (anti-recursion, D-SC4). Timezone
- * comes from config in the step.
+ * (monotone, D-RA5) — so a member's schedule comes up with memory and web and nothing else. Presets never contain `schedule`/`delegate` (anti-recursion, D-SC4). Timezone
+ * comes from the account.
  */
 /**
  * `oauth_callback` execute (callback-hosting spec): mint / check / cancel a hosted
  * public redirect endpoint. A `'use step'` — a replay never double-mints (a duplicate
  * pending endpoint would be a live public URL nobody is watching).
  */
-async function oauthCallbackStep(threadId: string, args: OauthCallbackInput): Promise<string> {
+async function oauthCallbackStep(
+  threadId: string,
+  args: OauthCallbackInput,
+  ref?: RunRef,
+): Promise<string> {
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
   const { mintCallback, checkCallback, cancelCallback } =
     await import('../src/gateway/callbacks.js');
-  const { db } = await getRuntime();
+  const { accountOf } = await import('../src/accounts/scope.js');
+  const rt = await getRuntime();
+  const { db } = rt;
+  const account = await accountOf(rt, ref).catch(() => null);
+  if (account?.role !== 'owner') return 'ERROR: only an owner can do that.';
 
   try {
     if (args.action === 'create') {
@@ -1309,7 +1302,7 @@ async function oauthCallbackStep(threadId: string, args: OauthCallbackInput): Pr
     }
     if (!args.token) return `Action "${args.action}" needs the token returned by create.`;
     if (args.action === 'check') {
-      const res = await checkCallback(db, args.token);
+      const res = await checkCallback(db, account.id, args.token);
       if (res.status === 'unknown') return 'No callback with that token.';
       const head = `Callback '${res.label}' is ${res.status}`;
       if (res.status === 'captured') {
@@ -1319,7 +1312,7 @@ async function oauthCallbackStep(threadId: string, args: OauthCallbackInput): Pr
       return `${head}.`;
     }
     // cancel
-    return (await cancelCallback(db, args.token))
+    return (await cancelCallback(db, account.id, args.token))
       ? 'Callback cancelled — the URL is now inactive.'
       : 'Nothing to cancel: no pending callback with that token (already captured, expired, or unknown).';
   } catch (err) {
@@ -1327,44 +1320,62 @@ async function oauthCallbackStep(threadId: string, args: OauthCallbackInput): Pr
   }
 }
 
+interface ScheduleCreateArgs {
+  kind: 'once' | 'cron';
+  spec: string;
+  prompt: string;
+  label?: string;
+  deliver_to?: string;
+  /** Deprecated alias of deliver_to — models imitate old calls from recorded history. */
+  for?: string;
+  toolset?: 'host' | 'readonly';
+}
+
 async function scheduleCreateStep(
   threadId: string,
-  ownerPresent: boolean,
-  callerSubject: string,
-  args: {
-    kind: 'once' | 'cron';
-    spec: string;
-    prompt: string;
-    label?: string;
-    deliver_to?: string;
-    /** Deprecated alias of deliver_to — models imitate old calls from recorded history. */
-    for?: string;
-    toolset?: 'host' | 'readonly';
-  },
+  args: ScheduleCreateArgs,
+  ref?: RunRef,
 ): Promise<string> {
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
   const { createSchedule } = await import('../src/scheduler/index.js');
-  const { rosterMatch, attenuate, authorityForToolset } = await import('../src/agent/audience.js');
-  const { db, config, fileSchedules } = await getRuntime();
+  const { attenuate, authorityForToolset } = await import('../src/agent/audience.js');
+  const { accountsOf } = await import('../src/accounts/directory.js');
+  const { accountOf } = await import('../src/accounts/scope.js');
+  const rt = await getRuntime();
+  const { db, config, fileSchedules } = rt;
+  const account = await accountOf(rt, ref).catch(() => null);
+  if (!account) return 'ERROR: this run has no account, so nothing was scheduled.';
 
   // deliver_to is the AUDIENCE axis (unified-voice-layer D-VL6): whose conversation loop
-  // receives the fired run's reports — a roster member (`person:<name>`), or `nobody`
-  // (a silent artifact/pipeline job, record-only). Omitted → the current subject. The
+  // receives the fired run's reports, or `nobody` (record-only). Omitted → this person. The
   // deprecated `for` alias is honored so an old-shape call never silently drops addressing.
+  // The run itself always acts for this account.
   const deliverTo = args.deliver_to ?? args.for;
   let audience: string | undefined;
-  if (deliverTo) {
-    if (deliverTo.trim().toLowerCase() === 'nobody') {
-      audience = 'nobody';
-    } else {
-      const name = rosterMatch(deliverTo, config);
-      if (!name) {
-        const known = [config.owner.name, ...config.family.map((f) => f.name)].join(', ');
-        return `I can only schedule for family roster members (${known}) or "nobody"; "${deliverTo}" isn't one.`;
+  let reader: string | undefined;
+  if (deliverTo?.trim().toLowerCase() === 'nobody') {
+    audience = 'nobody';
+  } else if (deliverTo) {
+    const people = accountsOf(config);
+    const person = people.resolveFrom(account.id, deliverTo);
+    if (person?.id !== account.id) {
+      // A report wakes its reader's own Sunny, with their tools. Only an owner's run may do that.
+      if (account.role !== 'owner')
+        return (
+          `Reports from a schedule can only go to ${account.name ?? 'this person'}. To tell ` +
+          `someone else, leave deliver_to out and have the prompt message them.`
+        );
+      if (!person) {
+        const known = people.reachableFrom(account.id).flatMap((a) => a.name ?? []);
+        return (
+          `I can only schedule for people in a family with ${account.name} (${known.join(', ')}) ` +
+          `or "nobody"; "${deliverTo}" isn't one.`
+        );
       }
-      audience = `person:${name}`;
+      audience = `person:${person.id}`;
+      reader = person.name ?? undefined;
     }
   }
 
@@ -1373,19 +1384,15 @@ async function scheduleCreateStep(
   // grants make the schedule self-describing even if preset definitions later change.
   const authority = attenuate(
     authorityForToolset(args.toolset),
-    conversationAuthority(true, ownerPresent),
+    conversationAuthority(false, account.role),
   );
 
   try {
     if (args.kind === 'cron') {
       // Recurring = STANDING (portability D14): a file in state/schedules/, part of the
-      // agent's portable identity — not a DB row. A standing file carries no machine
-      // thread id, so a family member's schedule needs an explicit audience to keep
-      // delivering to them (the row used to capture this via the creating thread).
-      if (!audience && callerSubject !== config.owner.name) {
-        audience = `person:${callerSubject}`;
-      }
+      // agent's portable identity — not a DB row.
       const standing = await fileSchedules.createStanding({
+        accountId: account.id,
         name: args.label ?? `job-${Date.now().toString(36)}`,
         cron: args.spec,
         prompt: args.prompt,
@@ -1393,9 +1400,8 @@ async function scheduleCreateStep(
         authority,
       });
       return (
-        `Standing schedule "${standing.label}" created (cron ${args.spec})${describeAudience(audience)}; next run ` +
-        `${standing.nextRunAt?.toISOString() ?? 'n/a'}. It lives at state/schedules/` +
-        `${standing.label}.md — part of your portable identity, restored on any machine.`
+        `Standing schedule "${standing.label}" created (cron ${args.spec})` +
+        `${describeAudience(audience, reader)}; next run ${standing.nextRunAt?.toISOString() ?? 'n/a'}.`
       );
     }
     // One-off reminder: consumable event state — a DB row that deactivates when it fires.
@@ -1404,12 +1410,13 @@ async function scheduleCreateStep(
       spec: args.spec,
       prompt: args.prompt,
       threadId,
-      timezone: config.timezone,
+      accountId: account.id,
+      timezone: account.timezone,
       label: args.label,
       audience,
       authority,
     });
-    return `Scheduled ${row.id} (${row.kind})${describeAudience(audience)}; next run ${row.nextRunAt?.toISOString() ?? 'n/a'}.`;
+    return `Scheduled ${row.id} (${row.kind})${describeAudience(audience, reader)}; next run ${row.nextRunAt?.toISOString() ?? 'n/a'}.`;
   } catch (err) {
     return `ERROR: ${err instanceof Error ? err.message : String(err)}`;
   }
@@ -1417,64 +1424,44 @@ async function scheduleCreateStep(
 
 /** Confirmation-string suffix for a schedule's audience (D-VL6), read through the ONE
  *  shared ref parser — no local string surgery on the encoding. */
-function describeAudience(audience: string | undefined): string {
+function describeAudience(audience: string | undefined, reader: string | undefined): string {
   if (!audience) return '';
   const parsed = parseAudienceRef(audience);
   if (parsed?.kind === 'nobody') return ' (silent — outcomes recorded, nobody woken)';
-  if (parsed?.kind === 'agent' && parsed.mailbox.by === 'person') {
-    return ` for ${parsed.mailbox.person}`;
-  }
-  return '';
+  return reader ? ` for ${reader}` : '';
 }
 
 /**
  * Cancel a schedule or a running subagent of this conversation by id (run-audiences Phase 3.2),
- * ownership-scoped: the owner may cancel any run; a family member only a schedule whose subject is
- * them, or a subagent of this thread. `'use step'` so a replay never double-cancels.
+ * for the run's own account only: its schedules, and the subagents of this thread. `'use step'` so a replay never double-cancels.
  */
-async function cancelRunStep(
-  id: string,
-  threadId: string,
-  ownerPresent: boolean,
-  callerSubject: string,
-): Promise<string> {
+async function cancelRunStep(id: string, threadId: string, ref?: RunRef): Promise<string> {
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
-  const { listSchedules, deleteSchedule } = await import('../src/scheduler/index.js');
+  const { deleteSchedule } = await import('../src/scheduler/index.js');
   const { getLinkByChildThread, completeLink } = await import('../src/agent/delegation.js');
-  const { subjectName, scheduleAudience } = await import('../src/agent/audience.js');
-  const { db, config, fileSchedules } = await getRuntime();
+  const { accountOf } = await import('../src/accounts/scope.js');
+  const { accountOfThread } = await import('../src/accounts/threads.js');
+  const rt = await getRuntime();
+  const { db, config, fileSchedules } = rt;
+  const account = await accountOf(rt, ref).catch(() => null);
+  if (!account) return 'ERROR: this run has no account, so nothing was cancelled.';
 
   // File-defined schedules (portability D6/D14): builtins are code — refuse; standing
-  // schedules are the caller's identity files — deletable, ownership-scoped like rows.
-  const file = fileSchedules.list().find((b) => b.id === id || b.label === id);
-  if (file?.fileClass === 'builtin') {
-    return (
-      `"${file.label}" is a builtin system schedule — part of Sunny's code, changed only by ` +
-      `a code deploy (its definition lives at agent/builtin/schedules/${file.label}.md in the ` +
-      `sunny repo). It can't be cancelled from here.`
-    );
+  // schedules are this account's own files. Someone else's is as good as missing.
+  const file = fileSchedules.list(account.id).find((b) => b.id === id || b.label === id);
+  if (file?.fileClass === 'builtin')
+    return `"${file.label}" is a builtin system schedule, changed only by a code deploy. It can't be cancelled from here.`;
+  if (file) {
+    await fileSchedules.deleteStanding(account.id, file.id);
+    return `Cancelled standing schedule "${file.label}".`;
   }
-  if (file?.fileClass === 'standing') {
-    const owner = subjectName(scheduleAudience(file), config);
-    if (!ownerPresent && owner !== callerSubject) {
-      return `That standing schedule belongs to ${owner}, so I didn't cancel it.`;
-    }
-    await fileSchedules.deleteStanding(file.id);
-    return `Cancelled standing schedule "${file.label}" (removed state/schedules/${file.label}.md).`;
-  }
+  if (await deleteSchedule(db, account.id, id).catch(() => false))
+    return `Cancelled schedule ${id}.`;
 
-  const sched = (await listSchedules(db)).find((s) => s.id === id);
-  if (sched) {
-    const owner = subjectName(scheduleAudience(sched), config);
-    if (!ownerPresent && owner !== callerSubject) {
-      return `That schedule belongs to ${owner}, so I didn't cancel it.`;
-    }
-    const ok = await deleteSchedule(db, id);
-    return ok ? `Cancelled schedule ${id}.` : `No schedule with id ${id}.`;
-  }
-
+  if ((await accountOfThread(db, config, threadId))?.id !== account.id)
+    return `No run with id ${id} that you can cancel.`;
   const link = await getLinkByChildThread(db, id);
   if (link && link.parentThreadId === threadId && link.status === 'running') {
     await completeLink(db, id, 'cancelled');

@@ -114,7 +114,7 @@ export async function finishMedia(stored: string, name: string): Promise<AppMedi
       duration = (await probe(path)).duration;
       await run(
         'ffmpeg',
-        ['-v', 'error', '-y', '-i', path, '-frames:v', '1', '-vf', SCALE, poster],
+        ['-v', 'error', '-y', ...SAFE_INPUT, '-i', path, '-frames:v', '1', '-vf', SCALE, poster],
         { timeout: 60_000 },
       );
       await writeSheet(path, duration);
@@ -171,6 +171,14 @@ function trustContents(path: string): string {
   return renamed;
 }
 
+/** Real containers only: a playlist would make ffmpeg open whatever file or address it names. */
+const SAFE_INPUT = [
+  '-format_whitelist',
+  'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,flv,ogg,asf',
+  '-protocol_whitelist',
+  'file',
+];
+
 const SCALE = "scale='min(1280,iw)':-2";
 
 async function probe(
@@ -182,6 +190,7 @@ async function probe(
     [
       '-v',
       'error',
+      ...SAFE_INPUT,
       '-select_streams',
       `${stream}:0`,
       '-show_entries',
@@ -210,6 +219,7 @@ async function writeSheet(path: string, duration: number): Promise<void> {
       '-v',
       'error',
       '-y',
+      ...SAFE_INPUT,
       '-i',
       path,
       '-frames:v',
@@ -261,6 +271,7 @@ export async function importOutbound(runtimeDir: string, pathOrUrl: string): Pro
           '-v',
           'error',
           '-y',
+          ...SAFE_INPUT,
           '-i',
           source,
           '-c:v',

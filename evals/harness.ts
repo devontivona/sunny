@@ -1,3 +1,4 @@
+import { accountsOf, initAccounts, OWNER_ACCOUNT_ID } from '../src/accounts/index.js';
 import { finalizeSpeech } from '../src/agent/voice.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { start } from 'workflow/api';
@@ -77,6 +78,7 @@ export async function runEvalCase(
 ): Promise<Trajectory> {
   const tdb = await createTestDb();
   const config = makeConfig({ ...c.setup?.config, modelId, ...runConfig });
+  await initAccounts(tdb.db, config);
   await initMemory(config); // create the memory tree so instruction assembly reads clean files
   await seedMemory(config, c.setup?.memory ?? []);
 
@@ -84,9 +86,9 @@ export async function runEvalCase(
   // (the core — esp. SUNNY.md conventions — shapes behavior; an empty core makes elicitation
   // rates unfaithful). Written straight to the runtime's core files (after initMemory's defaults).
   if (c.setup?.memoryCore) {
-    const paths = memoryPaths(config.runtimeDir);
-    mkdirSync(paths.root, { recursive: true });
-    if (c.setup.memoryCore.user != null) writeFileSync(paths.USER, c.setup.memoryCore.user);
+    const account = accountsOf(config).byId(OWNER_ACCOUNT_ID)!;
+    const paths = memoryPaths(config, { kind: 'account', account });
+    if (c.setup.memoryCore.user != null) writeFileSync(paths.USER!, c.setup.memoryCore.user);
     if (c.setup.memoryCore.sunny != null) writeFileSync(paths.SUNNY, c.setup.memoryCore.sunny);
     if (c.setup.memoryCore.index != null) writeFileSync(paths.INDEX, c.setup.memoryCore.index);
   }
@@ -207,7 +209,12 @@ async function dumpTranscript(
   t: Trajectory,
 ): Promise<void> {
   const window = await store.recentWindow(OWNER_THREAD);
-  const lines: string[] = [`# ${caseName}`, ``, `delivered=${t.delivered} recovered=${t.recovered}`, ``];
+  const lines: string[] = [
+    `# ${caseName}`,
+    ``,
+    `delivered=${t.delivered} recovered=${t.recovered}`,
+    ``,
+  ];
   for (const row of window) {
     if (row.role === 'user') {
       lines.push(`USER (${row.senderName ?? row.senderId}): ${row.text}`);
@@ -240,7 +247,9 @@ async function dumpTranscript(
       } else if (type === 'data-translator') {
         indent('translator', String((p.data as { text?: string })?.text ?? ''));
       } else if (type === 'tool-send_message') {
-        lines.push(`  → send_message(${JSON.stringify((p.input as { text?: string })?.text ?? '')})`);
+        lines.push(
+          `  → send_message(${JSON.stringify((p.input as { text?: string })?.text ?? '')})`,
+        );
       } else if (type === 'tool-stay_silent') {
         lines.push(`  → stay_silent()`);
       } else if (type.startsWith('tool-')) {
@@ -282,8 +291,7 @@ async function buildTrajectory(
     .map((p) => ({ name: p.type.slice('tool-'.length), input: p.input }));
 
   // Under `direct` there is no hidden text: everything written was sent, so nothing is scratch.
-  const interimText =
-    payload.metadata?.speech === 'direct' ? '' : extractInterimText(uiParts);
+  const interimText = payload.metadata?.speech === 'direct' ? '' : extractInterimText(uiParts);
   const scratch = interimText;
   const parsedFinal = finalizeSpeech(extractFinalText(uiParts), 'speaker');
   const finalText = parsedFinal.final;

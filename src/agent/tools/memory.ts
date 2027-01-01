@@ -1,7 +1,9 @@
-import { tool } from 'ai';
+import { accountsOf } from '../../accounts/directory.js';
+import type { Scope } from '../../accounts/scope.js';
+import { mediaName } from '../../app-channel/ownership.js';
 import type { SunnyConfig } from '../../config/index.js';
 import type { ConversationStore, StoredMessage } from '../../gateway/store.js';
-import { normalize } from '../../gateway/auth.js';
+import { isGroupThreadId } from '../../gateway/threadId.js';
 import { attachmentRefsOf } from '../../gateway/media.js';
 import {
   applyMemoryWrite,
@@ -11,17 +13,15 @@ import {
   type MemoryWriteInput,
 } from '../../memory/index.js';
 import { stripBinaryRuns, stringifyToolValue } from '../delivery.js';
-import { MEMORY_TOOL_SPECS } from './memorySpecs.js';
-
-export { MEMORY_TOOL_SPECS };
 
 /** Apply a memory write, returning a result/error string (never throws). */
 export async function execMemoryWrite(
   config: SunnyConfig,
+  scope: Scope,
   input: MemoryWriteInput,
 ): Promise<string> {
   try {
-    return await applyMemoryWrite(config, input);
+    return await applyMemoryWrite(config, scope, input);
   } catch (err) {
     if (err instanceof MemoryOverflowError) return `ERROR (overflow): ${err.message}`;
     return `ERROR: ${err instanceof Error ? err.message : String(err)}`;
@@ -29,15 +29,18 @@ export async function execMemoryWrite(
 }
 
 /** Read a topic doc by name, or a not-found message. */
-export function execReadTopic(config: SunnyConfig, name: string): string {
-  const content = readTopic(memoryPaths(config.runtimeDir), name);
-  return content ?? `(no topic doc named "${name}")`;
+export function execReadTopic(config: SunnyConfig, scope: Scope, name: string): string {
+  try {
+    return readTopic(memoryPaths(config, scope), name) ?? `(no topic doc named "${name}")`;
+  } catch (err) {
+    return `ERROR: ${err instanceof Error ? err.message : String(err)}`;
+  }
 }
 
 /**
- * Keyword-recall older messages across ALL conversations (multiplayer-family: cross-thread
- * recall), formatted for the model to summarize. Each hit is attributed with WHO said it and
- * WHICH conversation it was in, so Sunny can cross-reference (e.g. "in your chat with Kate…").
+ * Keyword-recall older messages across the conversations this run may see (every one of its
+ * account's own), formatted for the model to summarize. Each hit is attributed with WHO said it and
+ * WHICH conversation it was in.
  *
  * Recall v2 (context-lifecycle): each hit is a match SNIPPET (never the whole stored row —
  * the projection now carries tool-result extracts), tagged with the message id for
@@ -47,28 +50,36 @@ export function execReadTopic(config: SunnyConfig, name: string): string {
 export async function execRecall(
   store: ConversationStore,
   config: SunnyConfig,
+  scope: Scope,
   query: string,
   limit?: number,
 ): Promise<string> {
-  const hits = await store.recall(query, limit ?? 10);
+  const hits = await store.recall(scope, query, limit ?? 10);
   if (hits.length === 0) return `(no past messages match "${query}")`;
   return hits
     .map((m) => {
       const who = m.role === 'assistant' ? 'Sunny' : (m.senderName ?? m.senderId);
-      const where = labelForThread(config, m.threadId);
+      const where = labelForThread(m.threadId);
       const snippet = m.snippet.replace(/\s+/g, ' ').trim() || m.text.slice(0, 200);
       const head = `[${m.timestamp.toISOString().slice(0, 10)}] ${who} (in ${where}) [id:${m.messageId}]: ${snippet}`;
-      return [head, ...attachmentLines(m)].join('\n');
+      return [head, ...attachmentLines(m, pathNamer(config, scope))].join('\n');
     })
     .join('\n');
 }
 
+/** How a run is told where a file is: owners get the path, everyone else a name for it. */
+export function pathNamer(config: SunnyConfig, scope: Scope): (path: string) => string {
+  const owners =
+    scope.kind === 'group' || accountsOf(config).byId(scope.account.id)?.role === 'owner';
+  return owners ? (path) => path : mediaName;
+}
+
 /** Rendered attachment lines for a stored row (name + saved disk path — files persist
  *  forever, so a hit's attachment is always one file_read away). */
-function attachmentLines(m: StoredMessage): string[] {
+function attachmentLines(m: StoredMessage, at: (path: string) => string): string[] {
   return attachmentRefsOf(m.payload).map((ref) =>
     ref.path && !ref.error
-      ? `    attachment: ${ref.name} (${ref.mediaType}) — saved at ${ref.path}`
+      ? `    attachment: ${ref.name} (${ref.mediaType}) — saved at ${at(ref.path)}`
       : `    attachment: ${ref.name} (${ref.mediaType}) — not saved${ref.error ? ` (${ref.error})` : ''}`,
   );
 }
@@ -84,14 +95,15 @@ const RECALL_EXPAND_MAX_CHARS = 20_000;
 export async function execRecallExpand(
   store: ConversationStore,
   config: SunnyConfig,
+  scope: Scope,
   messageId: string,
 ): Promise<string> {
-  const m = await store.messageById(messageId);
+  const m = await store.messageById(scope, messageId);
   if (!m) return `(no stored message with id "${messageId}" — use the id shown by recall_history)`;
   const who = m.role === 'assistant' ? 'Sunny' : (m.senderName ?? m.senderId);
-  const where = labelForThread(config, m.threadId);
+  const where = labelForThread(m.threadId);
   const header = `[${m.timestamp.toISOString()}] ${who} (in ${where}) [id:${m.messageId}]`;
-  const body = renderFullRow(m);
+  const body = renderFullRow(m, pathNamer(config, scope));
   const out = `${header}\n${body}`;
   return out.length > RECALL_EXPAND_MAX_CHARS
     ? `${out.slice(0, RECALL_EXPAND_MAX_CHARS)}\n…(truncated at ${RECALL_EXPAND_MAX_CHARS} chars)`
@@ -100,7 +112,7 @@ export async function execRecallExpand(
 
 /** Render a stored row in full from its rich payload (falls back to the flat text
  *  projection for legacy rows with no payload). */
-function renderFullRow(m: StoredMessage): string {
+function renderFullRow(m: StoredMessage, at: (path: string) => string): string {
   const parts = (m.payload as { parts?: Array<Record<string, unknown>> } | null)?.parts;
   if (!Array.isArray(parts) || parts.length === 0) return m.text;
   const lines: string[] = [];
@@ -113,7 +125,7 @@ function renderFullRow(m: StoredMessage): string {
       if (ref) {
         lines.push(
           ref.path
-            ? `attachment: ${ref.name} (${ref.mediaType}) — saved at ${ref.path}`
+            ? `attachment: ${ref.name} (${ref.mediaType}) — saved at ${at(ref.path)}`
             : `attachment: ${ref.name} (${ref.mediaType}) — not saved`,
         );
       }
@@ -133,55 +145,9 @@ function renderFullRow(m: StoredMessage): string {
   return lines.join('\n') || m.text;
 }
 
-/**
- * A human label for a thread, so recall hits read as "in your chat with Kate" rather than an
- * opaque id. Resolves a Sendblue DM's contact number against the owner/family roster; groups and
- * unknown threads get a generic label. Best-effort — never throws.
- */
-function labelForThread(config: SunnyConfig, threadId: string): string {
-  const parts = threadId.split(':');
-  if (parts[0] !== 'sendblue') return 'another conversation';
-  if (parts[2] === 'g') return 'a group chat';
-  let number = '';
-  try {
-    number = Buffer.from(parts[2] ?? '', 'base64url').toString('utf8');
-  } catch {
-    number = '';
-  }
-  if (!number) return 'another conversation';
-  const norm = normalize(number);
-  if (config.owner.identities.map(normalize).includes(norm)) {
-    return `the chat with ${config.owner.name}`;
-  }
-  for (const p of config.family) {
-    if (p.identities.map(normalize).includes(norm)) return `the chat with ${p.name}`;
-  }
-  return `the chat with ${number}`;
-}
-
-/**
- * Memory tools (agent-memory): a write tool with add/replace/remove and no read
- * (D2 — the core is already in context), on-demand topic-doc reads (D1/D3), and
- * keyword recall over the message archive (D5 upgrade path). All writes funnel
- * through the serialized writer (R7).
- */
-export function createMemoryTools(config: SunnyConfig, store: ConversationStore) {
-  return {
-    memory_write: tool({
-      ...MEMORY_TOOL_SPECS.memory_write,
-      execute: (input: MemoryWriteInput) => execMemoryWrite(config, input),
-    }),
-    read_topic: tool({
-      ...MEMORY_TOOL_SPECS.read_topic,
-      execute: ({ name }) => Promise.resolve(execReadTopic(config, name)),
-    }),
-    recall_history: tool({
-      ...MEMORY_TOOL_SPECS.recall_history,
-      execute: ({ query, limit }) => execRecall(store, config, query, limit),
-    }),
-    recall_expand: tool({
-      ...MEMORY_TOOL_SPECS.recall_expand,
-      execute: ({ messageId }) => execRecallExpand(store, config, messageId),
-    }),
-  };
+/** Which of this account's conversations a hit is from. */
+function labelForThread(threadId: string): string {
+  if (isGroupThreadId(threadId)) return 'a group chat';
+  const channel = threadId.split(':')[0];
+  return channel === 'sendblue' ? 'iMessage' : channel === 'slack' ? 'Slack' : 'the Sunny app';
 }

@@ -1,7 +1,9 @@
 import { tool } from '@ai-sdk/provider-utils';
 import { buildTurnModel, type MockResponseDescriptor } from '../src/agent/turnModel.js';
-import { MESSAGE_SPEC } from '../src/agent/tools/messageSpec.js';
-import { type Audience, type RunIdentity, subjectName } from '../src/agent/audience.js';
+import { MEMBER_MESSAGE_SPEC, MESSAGE_SPEC } from '../src/agent/tools/messageSpec.js';
+import type { AccountRole } from '../src/accounts/directory.js';
+import type { RunRef } from '../src/accounts/scope.js';
+import type { Audience, RunIdentity } from '../src/agent/audience.js';
 import { finalizeSpeech } from '../src/agent/voice.js';
 import type { McpToolDef } from '../src/mcp/turnTools.js';
 import { deliver, grantTools, incompleteReport, streamReporter } from './runShell.js';
@@ -17,7 +19,7 @@ import { deliver, grantTools, incompleteReport, streamReporter } from './runShel
  * the same host/readonly vocabulary as delegate_task — attenuated against the creator), mapped
  * through the shared `grantTools` builder. Legacy rows (null authority, pre-preset) get the
  * memory tools. How the run SPEAKS is the AUDIENCE axis, not a grant: every scheduled run can
- * `message` the roster (a nobody-audience run's only voice — its terminal result is recorded,
+ * `message` the people its account can reach (a nobody-audience run's only voice — its terminal result is recorded,
  * not sent). No `schedule`/`delegate` grants ever (anti-recursion, D-SC4 — a scheduled run
  * cannot create schedules or spawn children). Tool `execute`s are step-wrapped so a replay
  * never re-applies a non-idempotent action. The outcome is always recorded (`recordRun`);
@@ -29,9 +31,12 @@ import { deliver, grantTools, incompleteReport, streamReporter } from './runShel
 export interface ScheduledJobInput {
   scheduleId: string;
   runId: string;
+  /** Whose run this is: their memory, tasks and credentials, whoever reads the report. Absent only
+   *  on runs started before accounts existed, which are looked up by schedule. */
+  accountId?: string;
   prompt: string;
   ownerName: string;
-  /** Who the fired run is for — its reports land on this audience's conversation loop
+  /** Who hears about it — its reports land on this audience's conversation loop
    *  (unified-voice-layer D-VL1). `nobody` = record-only (structurally silent, e.g.
    *  nightly consolidation). */
   audience: Audience;
@@ -61,16 +66,23 @@ export async function runScheduledJob(input: ScheduledJobInput): Promise<void> {
     throw new Error('a scheduled run cannot have a chat audience (one-speaker rule, D-VL10)');
   }
 
-  const grants = input.authority ?? DEFAULT_SCHEDULE_GRANTS;
+  const ref: RunRef = input.accountId
+    ? { accountId: input.accountId, scheduleId: input.scheduleId }
+    : { scheduleId: input.scheduleId };
+  const requested = input.authority ?? DEFAULT_SCHEDULE_GRANTS;
   const setup = await buildSetup(
     input.model ?? DEFAULT_SCHEDULED_MODEL,
     input.audience,
-    grants,
+    requested,
     input.label,
+    ref,
   );
+  const grants = setup.grants ?? requested;
+  const role = setup.role ?? 'owner';
 
   // The run's identity stamps every report it emits (D-VL2/D-VL10).
   const identity: RunIdentity = {
+    accountId: input.accountId ?? setup.accountId,
     id: input.scheduleId,
     name: input.label ?? 'schedule',
     kind: 'scheduled',
@@ -96,30 +108,24 @@ export async function runScheduledJob(input: ScheduledJobInput): Promise<void> {
     instructions: setup.instructions,
     tools: {
       // Grant-mapped tools (the shared builder): memory, host, registries, live MCP tools.
-      // ownerScope: a scheduled run may edit the owner-core files only when it acts FOR the
-      // owner (a household/owner-audience run, e.g. consolidation) — never for a family subject.
       ...grantTools(grants, {
-        ownerScope: setup.subject === input.ownerName,
-        runs: {
-          threadId: boundThreadId ?? '',
-          subject: setup.subject,
-        },
+        ref,
+        role,
+        runsThreadId: boundThreadId ?? '',
         mcpTools: setup.mcpTools,
-        tasks: {
-          who: input.audience.kind === 'nobody' ? null : setup.subject,
-          unattended: true,
-        },
+        tasks: { unattended: true },
       }),
       // How the run SPEAKS is the AUDIENCE axis, never a grant (D-RA14 revised 2026-07-07):
-      // - message: EVERY scheduled run can deliberately fan out to roster members — including a
+      // - message: EVERY scheduled run can deliberately fan out to people its account can reach — including a
       //   nobody-audience run (whose terminal result is recorded only; the message tool is its
-      //   one way to reach people, e.g. a job briefing each member). Roster-only; a delivering
-      //   run is refused its OWN subject (that person gets the terminal report — no double-send).
+      //   one way to reach people, e.g. a job briefing each member). A delivering
+      //   run is refused its own reader (that person gets the terminal report — no double-send).
       // No send_image (unified-voice-layer D-VL9): a reporter references produced media by path
       // in its report; the mediating conversation turn sends it with its own send_image.
       message: tool({
-        ...MESSAGE_SPEC,
-        execute: ({ recipient, text }) => scheduledMessage(input.audience, recipient, text),
+        ...(role === 'owner' ? MESSAGE_SPEC : MEMBER_MESSAGE_SPEC),
+        execute: ({ recipient, text }: { recipient: string; text: string }) =>
+          scheduledMessage(input.audience, recipient, text, ref),
       }),
     },
     providerOptions: {
@@ -151,8 +157,10 @@ export async function runScheduledJob(input: ScheduledJobInput): Promise<void> {
 interface ScheduledSetup {
   instructions: string;
   modelId: string;
-  /** The audience's canonical subject name (resolved in the step, where config is visible). */
-  subject: string;
+  accountId?: string;
+  role?: AccountRole;
+  /** What the run may do now: its stored grants, less what its account's role doesn't allow. */
+  grants?: string[];
   /** Live MCP server tool defs (mcp D-MCP6/7) — discovered here only when the run holds the
    *  `mcp` grant; plain data, so it journals across the step boundary. */
   mcpTools?: McpToolDef[];
@@ -165,29 +173,36 @@ interface ScheduledSetup {
  * job-prompt builder — same identity, memory semantics, core, and SKILLS index as the interactive
  * thread — with the prompt's tool sections gated on the run's actual grants. When the run holds
  * the `mcp` grant, the enabled MCP servers' tools are discovered here (the same journaled-defs
- * seam as the owner-DM turn); connect failures degrade to a log line and never fail the run.
+ * seam as the conversation turn); connect failures degrade to a log line and never fail the run.
  * Reads the test-model seam here (in the step, where a test's `globalThis` override is visible)
  * and threads it to the body, so a scheduled run is mockable in the workflow suite.
  */
 async function buildSetup(
   modelId: string,
   audience: Audience,
-  grants: string[],
+  requested: string[],
   label?: string,
+  ref?: RunRef,
 ): Promise<ScheduledSetup> {
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
-  const { loadCore, memoryPaths } = await import('../src/memory/index.js');
-  const { loadAllSkills, renderSkillIndex } = await import('../src/skills/index.js');
+  const { promptInputs } = await import('../src/agent/instructions.js');
+  const { authorityNow } = await import('../src/agent/audience.js');
+  const { accountOf } = await import('../src/accounts/scope.js');
+  const { accountName, configFor } = await import('../src/accounts/directory.js');
   const { buildJobPrompt } = await import('../src/agent/prompt.js');
   const { testModelResponses } = await import('../src/agent/turnModel.js');
-  const { config } = await getRuntime();
-  const core = loadCore(memoryPaths(config.runtimeDir));
-  const skillsIndex = renderSkillIndex(loadAllSkills(config), config.skills);
-  // Frame the run for its subject (D-RA4), derived from the audience — a schedule fired in Kate's
-  // thread reports for Kate, not the owner. `nobody` (consolidation) → owner framing.
-  const subject = subjectName(audience, config);
+  const rt = await getRuntime();
+  const { config, db } = rt;
+  // Throws for a schedule whose account is missing or gone: the run fails without doing anything.
+  const account = await accountOf(rt, ref);
+  const builtin = ref?.scheduleId
+    ? rt.fileSchedules?.get(ref.scheduleId)?.fileClass === 'builtin'
+    : false;
+  const grants = authorityNow(requested, account, builtin);
+  const { who, core, skillsIndex } = await promptInputs(db, config, { kind: 'account', account });
+  const reader = await readerOf(rt, audience, account.id);
 
   // Live MCP tool discovery (mcp D-MCP6/7) — only for runs endowed the `mcp` grant. No owner
   // notice channel here (the run is unattended); failures log and degrade to no tools.
@@ -196,74 +211,95 @@ async function buildSetup(
     const { discoverMcpToolDefs } = await import('../src/mcp/turnTools.js');
     const { resolverFromEnv } = await import('../src/credentials/index.js');
     const { logger } = await import('../src/logger.js');
-    mcpTools = await discoverMcpToolDefs(config, resolverFromEnv() ?? undefined, (text) => {
+    const own = configFor(config, account);
+    mcpTools = await discoverMcpToolDefs(own, resolverFromEnv() ?? undefined, (text) => {
       logger('scheduled-job').warn('mcp notice (unattended run)', { text });
     });
   }
 
   return {
-    instructions: buildJobPrompt(config, core, skillsIndex, {
+    instructions: buildJobPrompt(core, who, skillsIndex, {
       label,
       memoryTools: grants.includes('memory_read') || grants.includes('memory_write'),
       hostTools: grants.includes('bash'),
-      subject,
+      ...(reader && reader.id !== account.id ? { reader: accountName(reader) } : {}),
     }),
     modelId,
-    subject,
+    accountId: account.id,
+    role: account.role,
+    grants,
     mcpTools,
     testModelResponses: testModelResponses(),
   };
 }
 
+/** The one person who hears about this run, when there is one. */
+async function readerOf(
+  rt: Awaited<ReturnType<typeof import('../src/runtime.js').getRuntime>>,
+  audience: Audience,
+  accountId: string,
+) {
+  const { accountsOf } = await import('../src/accounts/directory.js');
+  const { accountOfThread } = await import('../src/accounts/threads.js');
+  if (audience.kind === 'nobody') return null;
+  return audience.mailbox.by === 'person'
+    ? accountsOf(rt.config).resolveFrom(accountId, audience.mailbox.person)
+    : accountOfThread(rt.db, rt.config, audience.mailbox.threadId);
+}
+
 /**
- * Resolve a roster recipient for a scheduled run's deliberate fan-out (run-audiences D-RA10,
- * Phase 3.1). Roster-only; a DELIVERING run is refused its OWN audience subject — that person
- * is reached by the terminal report, so self-messaging would double-send. A nobody-audience
- * run has no terminal delivery, so it may message anyone (fan-out is its only voice). The
- * SEND itself rides the bus (`scheduledMessage` composes this step + `deliver`) — this step
+ * Resolve a recipient for a scheduled run's deliberate fan-out (run-audiences D-RA10, Phase 3.1),
+ * among the people its account can reach. A DELIVERING run is refused its own reader — that person
+ * is reached by the terminal report, so messaging them would double-send. A nobody-audience
+ * run has no terminal delivery, so it may message anyone it can reach (fan-out is its only voice).
+ * The SEND itself rides the bus (`scheduledMessage` composes this step + `deliver`) — this step
  * only resolves + refuses with model-facing strings.
  */
 async function scheduledResolveRecipientStep(
   audience: Audience,
   recipient: string,
+  ref?: RunRef,
 ): Promise<string | { threadId: string; name: string }> {
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
-  const { resolveRosterMember, resolveMemberThread } = await import('../src/agent/audience.js');
-  const { proactiveThread } = await import('../src/app-channel/proactive.js');
-  const runtime = await getRuntime();
-  const { config, store } = runtime;
+  const { accountOf } = await import('../src/accounts/scope.js');
+  const { accountName, accountsOf } = await import('../src/accounts/directory.js');
+  const { homeThread } = await import('../src/app-channel/proactive.js');
+  const rt = await getRuntime();
+  const account = await accountOf(rt, ref).catch(() => null);
+  if (!account) return 'ERROR: this run has no account, so I sent nothing.';
+  const people = accountsOf(rt.config);
 
-  const member = resolveRosterMember(recipient, config);
+  const member = people.resolveFrom(account.id, recipient);
   if (!member) {
-    const known = [config.owner.name, ...config.family.map((f) => f.name)].join(', ');
-    return `I can only message the family roster (${known}); "${recipient}" isn't one, so I sent nothing.`;
+    const known = people.reachableFrom(account.id).map(accountName).join(', ');
+    return `I can only message ${known}; "${recipient}" isn't one of them, so I sent nothing.`;
   }
-  if (audience.kind !== 'nobody' && member.name === subjectName(audience, config)) {
-    return `${member.name}'s conversation already receives this run's report — put it in your final report instead of messaging them.`;
+  const name = accountName(member);
+  if ((await readerOf(rt, audience, account.id))?.id === member.id) {
+    return `${name}'s conversation already receives this run's report — put it in your final report instead of messaging them.`;
   }
-  const threadId = await resolveMemberThread(store, member.identity);
-  if (!threadId) return `I don't have a conversation with ${member.name} yet and can't start one.`;
-  return { threadId: await proactiveThread(runtime, threadId), name: member.name };
+  return { threadId: await homeThread(rt, member), name };
 }
 
 /** Deliberate addressed fan-out through the bus: chat speech to the resolved member's DM,
  *  persisted (it is real conversation content in their thread). The message tool is the one
- *  sanctioned chat construction outside the conversation profile — deliberate + roster-guarded
+ *  sanctioned chat construction outside the conversation profile — deliberate + limited to people it can reach
  *  (the one-speaker gate governs TERMINAL audiences, which stay nobody/agent for workers). */
 async function scheduledMessage(
   audience: Audience,
   recipient: string,
   text: string,
+  ref: RunRef,
 ): Promise<string> {
-  const target = await scheduledResolveRecipientStep(audience, recipient);
+  const target = await scheduledResolveRecipientStep(audience, recipient, ref);
   if (typeof target === 'string') return target;
   await deliver(
     { kind: 'chat', mailbox: { by: 'thread', threadId: target.threadId } },
     text,
     undefined,
-    { persist: true },
+    { persist: true, actor: ref },
   );
   return `Sent to ${target.name}.`;
 }

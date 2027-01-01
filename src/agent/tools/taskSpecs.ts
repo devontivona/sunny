@@ -65,7 +65,6 @@ const write = z.object({
         FORMATTED,
     ),
 });
-const person = z.string().describe('Whose list: a roster name.');
 
 export const TASK_TOOL_SPECS = {
   task_list: {
@@ -88,18 +87,5 @@ export const TASK_TOOL_SPECS = {
   },
 };
 
-/** For a run that acts for no one in particular (dreaming), which must say whose list it means. */
-export const ANYONE_TASK_TOOL_SPECS = {
-  task_list: { ...TASK_TOOL_SPECS.task_list, inputSchema: list.extend({ person }) },
-  task_write: { ...TASK_TOOL_SPECS.task_write, inputSchema: write.extend({ person }) },
-};
-
-export type TaskListInput = z.infer<typeof list> & { person?: string };
-export type TaskWriteInput = z.infer<typeof write> & { person?: string };
-
-/** Whose list a run may use. `who` null = it must name someone on each call. */
-export interface TaskScope {
-  who: string | null;
-  /** No person is present to say yes, so new tasks are suggestions and dismissals stand. */
-  unattended: boolean;
-}
+export type TaskListInput = z.infer<typeof list>;
+export type TaskWriteInput = z.infer<typeof write>;

@@ -48,9 +48,9 @@ describe('scheduleAudience', () => {
 
 describe('subjectName', () => {
   it('a byPerson mailbox resolves to the roster name', () => {
-    expect(
-      subjectName({ kind: 'agent', mailbox: { by: 'person', person: 'Kate' } }, config),
-    ).toBe('Kate');
+    expect(subjectName({ kind: 'agent', mailbox: { by: 'person', person: 'Kate' } }, config)).toBe(
+      'Kate',
+    );
     expect(
       subjectName({ kind: 'agent', mailbox: { by: 'person', person: '+17193146820' } }, config),
     ).toBe('Kate');

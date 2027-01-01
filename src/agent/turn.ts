@@ -50,6 +50,8 @@ export {
 export interface MediaResolveOptions {
   /** Injectable byte reader (tests pass a fake; production reads from disk). */
   readFile?: (path: string) => Buffer;
+  /** How notes name a saved file. Default: where it is on this host. */
+  fileName?: (path: string) => string;
   /** Injectable image preparer (tests fake it; production downscales via ImageMagick). */
   prepareImage?: (bytes: Buffer, mediaType: string) => PreparedImage | null;
   maxInlineCount?: number;
@@ -295,7 +297,9 @@ export function resolveInboundMediaParts(
     }
     const ref = (part as { data?: AttachmentRef }).data;
     if (!ref) continue;
-    out.push(attachmentToPart(ref, { read, prepare, maxBytes, atCap: inlined >= maxCount }));
+    const fileName = opts.fileName ?? ((p: string) => p);
+    const atCap = inlined >= maxCount;
+    out.push(attachmentToPart(ref, { read, prepare, maxBytes, atCap, fileName }));
     if (out[out.length - 1]?.type === 'file') inlined++;
     else if (ref.kind === 'video' && ref.path && inlined < maxCount) {
       // A video itself stays a note; its contact sheet, when the channel made one, is viewable.
@@ -331,9 +335,10 @@ function attachmentToPart(
     prepare: (bytes: Buffer, mediaType: string) => PreparedImage | null;
     maxBytes: number;
     atCap: boolean;
+    fileName: (path: string) => string;
   },
 ): UIMessage['parts'][number] {
-  const at = ref.path ? `, saved at ${ref.path}` : '';
+  const at = ref.path ? `, saved at ${ctx.fileName(ref.path)}` : '';
   const head = `[attachment: ${ref.name} (${ref.mediaType})`;
   if (ref.error || !ref.path)
     return note(`${head} — could not be saved: ${ref.error ?? 'no file'}]`);
@@ -368,7 +373,7 @@ function attachmentToPart(
 }
 
 export function rowToUIMessage(row: StoredMessage, isGroup: boolean): Omit<UIMessage, 'id'> {
-  const prefix = row.role === 'user' && isGroup ? speakerPrefix(row.senderName, row.isOwner) : '';
+  const prefix = row.role === 'user' && isGroup ? speakerPrefix(row.senderName) : '';
   if (row.payload && typeof row.payload === 'object') {
     const msg = row.payload as UIMessage;
     if (prefix && msg.role === 'user') return prefixUserMessage(msg, prefix);

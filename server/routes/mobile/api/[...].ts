@@ -6,11 +6,12 @@ import type { ReadableStream as NodeWebStream } from 'node:stream/web';
 import { createEventStream, defineEventHandler, getRequestIP, type H3Event } from 'nitro/h3';
 import { AppAuth } from '../../../../src/app-channel/auth.js';
 import { asAppGateway } from '../../../../src/app-channel/gateway.js';
+import { accountsOf, OWNER_ACCOUNT_ID } from '../../../../src/accounts/directory.js';
+import { ownMediaPath, recordMedia } from '../../../../src/app-channel/ownership.js';
 import { appPerson, parsePhone } from '../../../../src/app-channel/people.js';
 import {
   MAX_UPLOAD_BYTES,
   UnsupportedMediaError,
-  appMediaPath,
   finishMedia,
   newMediaPath,
   parseRange,
@@ -38,7 +39,7 @@ import { getRuntime } from '../../../../src/runtime.js';
 
 /**
  * The Sunny iOS app's API (app-channel). Everything except pairing needs a device token. The app
- * acts as the owner or a family member, so this fails closed: no session secret, no channel.
+ * acts as one account and reaches only what is that account's; this fails closed: no session secret, no channel.
  */
 
 const log = logger('mobile-api');
@@ -84,14 +85,18 @@ export default defineEventHandler(async (event) => {
       const phone = body.phone === undefined ? null : parsePhone(String(body.phone));
       if (body.phone !== undefined && !phone)
         return json(400, { error: 'That doesn’t look like a phone number.' });
+      // Texted over iMessage, which is for owners.
       const person = appPerson(config, phone);
-      if (!person) return json(403, { error: 'Sunny doesn’t know that number.' });
+      const owner = accountsOf(config).byId(person?.accountId ?? OWNER_ACCOUNT_ID);
+      const number = phone ?? owner?.identities[0];
+      if (!person || owner?.role !== 'owner' || !number)
+        return json(403, { error: 'Sunny doesn’t know that number.' });
       const hint = String(body.device ?? 'iPhone')
         .replace(/[^\w .,'()-]/g, '')
         .slice(0, 40);
-      const pairing = await auth.begin(hint, person.identity);
+      const pairing = await auth.begin(hint, person.accountId);
       await gateway.send(
-        sendblueDmThreadId(from, person.identity),
+        sendblueDmThreadId(from, number),
         {
           text:
             `Someone wants to sign in to the Sunny app as you, on "${hint}". If that's you and the app ` +
@@ -106,7 +111,8 @@ export default defineEventHandler(async (event) => {
 
     const device = await auth.device(req.headers.get('authorization'));
     const person = device && appPerson(config, device.identity);
-    const list = person && taskPerson(config, person.identity);
+    const account = person && accountsOf(config).byId(person.accountId);
+    const list = account && taskPerson(account);
     if (!person || !list) return json(401, { error: 'signed out' });
 
     if (route === 'GET messages') {
@@ -128,8 +134,9 @@ export default defineEventHandler(async (event) => {
         return json(400, { error: 'bad message id' });
       if ((!text && media.length === 0) || text.length > 20_000 || media.length > 10)
         return json(400, { error: 'empty or oversized message' });
-      if (!media.every((m) => typeof m?.id === 'string' && appMediaPath(config.runtimeDir, m.id)))
-        return json(400, { error: 'unknown attachment' });
+      for (const m of media)
+        if (typeof m?.id !== 'string' || !(await ownMediaPath(db, config, person.accountId, m.id)))
+          return json(400, { error: 'unknown attachment' });
       const about =
         typeof body.taskId === 'string' ? await getTask(db, list.key, body.taskId) : null;
       return {
@@ -241,9 +248,10 @@ export default defineEventHandler(async (event) => {
       return { task: task ?? before };
     }
 
-    if (route === 'POST media') return await upload(req, config.runtimeDir);
+    if (route === 'POST media')
+      return await upload(req, config.runtimeDir, (id) => recordMedia(db, person.accountId, id));
     if (req.method === 'GET' && path.startsWith('media/')) {
-      const file = appMediaPath(config.runtimeDir, path.slice('media/'.length));
+      const file = await ownMediaPath(db, config, person.accountId, path.slice('media/'.length));
       const wanted = file && url.searchParams.has('poster') ? posterPath(file) : file;
       if (!wanted || !existsSync(wanted)) return json(404, { error: 'not found' });
       return serveFile(wanted, req.headers.get('range'));
@@ -327,7 +335,11 @@ function cleanMedia(m: AppMedia): AppMedia {
   };
 }
 
-async function upload(req: Request, runtimeDir: string): Promise<Response> {
+async function upload(
+  req: Request,
+  runtimeDir: string,
+  record: (id: string) => Promise<void>,
+): Promise<Response> {
   let path: string | null = null;
   try {
     if (!req.body) return json(400, { error: 'empty upload' });
@@ -345,7 +357,9 @@ async function upload(req: Request, runtimeDir: string): Promise<Response> {
       createWriteStream(path),
     );
     const name = decodeURIComponent(req.headers.get('x-file-name') ?? '') || 'attachment';
-    return json(200, { media: await finishMedia(path, name.slice(0, 120)) });
+    const media = await finishMedia(path, name.slice(0, 120));
+    await record(media.id);
+    return json(200, { media });
   } catch (err) {
     if (path) rmSync(path, { force: true });
     if (!(err instanceof UnsupportedMediaError)) throw err;

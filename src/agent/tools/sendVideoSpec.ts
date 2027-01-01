@@ -12,3 +12,14 @@ export const SEND_VIDEO_SPEC = {
     caption: z.string().optional().describe('Optional short caption delivered with the video.'),
   }),
 } as const;
+
+export const MEMBER_SEND_VIDEO_SPEC = {
+  description:
+    'Send ONE video in this conversation: one already in it, by the media:… name shown next to ' +
+    'it, or a public link that points directly at a video. Up to 95 MB. An optional short caption ' +
+    'rides along. Fails, sending nothing, if it is not a video.',
+  inputSchema: z.object({
+    pathOrUrl: z.string().min(1).describe('A media:… name, or a direct public https link.'),
+    caption: z.string().optional().describe('Optional short caption delivered with the video.'),
+  }),
+} as const;

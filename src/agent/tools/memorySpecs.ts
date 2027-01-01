@@ -12,9 +12,9 @@ export const MEMORY_TOOL_SPECS = {
   memory_write: {
     description:
       'Record durable memory. Use for facts worth remembering across conversations. ' +
-      'file: "USER" (facts about the owner), "SUNNY" (your own operating notes), ' +
-      '"INDEX" (one line per topic doc), "people:<id>" (facts about a specific family member — ' +
-      'use the handle shown for them in the PEOPLE block), or "topic:<name>" (deeper notes). ' +
+      'file: "USER" (facts about the person you are working for), "SUNNY" (your own operating ' +
+      'notes), "INDEX" (one line per topic doc), or "topic:<name>" (deeper notes). Everything is ' +
+      "this person's own; what they tell you about someone else goes here too, as their view. " +
       'action: "add" appends content; "replace" swaps `target` for `content` (or, with no ' +
       'target, rewrites the whole file — use to consolidate); "remove" deletes `target`. ' +
       'Core files (USER/SUNNY/INDEX) are capped: if a write overflows you get an error — ' +
@@ -43,14 +43,12 @@ export const MEMORY_TOOL_SPECS = {
   },
   recall_history: {
     description:
-      'Search past message history by keyword across ALL conversations — every thread, not just ' +
-      "this one (the owner's and family members' chats alike). The search covers what was SAID " +
-      'and what past turns READ in tool output (emails, documents, fetched pages). Use it to ' +
-      'recall things beyond the recent window OR to cross-reference another conversation (e.g. ' +
-      "someone mentions a person or event you don't see here). Returns match SNIPPETS (newest " +
-      'first), each attributed with who/which chat, its [id:…], and any attachment names + saved ' +
-      'file paths. For the full message behind a load-bearing snippet, call recall_expand with ' +
-      "its id. Use discretion about repeating one person's private remarks to another.",
+      'Search past messages by keyword across every conversation you have had with this person, on ' +
+      'any channel. The search covers what was SAID and what past turns READ in tool output ' +
+      '(emails, documents, fetched pages). Use it for things beyond the recent window. Returns ' +
+      'match SNIPPETS (newest first), each with who said it, which chat, its [id:…], and any ' +
+      'attachments. For the full message behind a load-bearing snippet, call recall_expand with ' +
+      "its id. Other people's conversations are private and never searched.",
     inputSchema: z.object({
       query: z.string().describe('Keywords to search for in past messages.'),
       limit: z
@@ -66,10 +64,23 @@ export const MEMORY_TOOL_SPECS = {
     description:
       'Fetch ONE past message in full by the [id:…] a recall_history snippet showed: the ' +
       'complete text, the tool calls that turn made with their outputs, and any attachment ' +
-      'names + saved file paths. Use when a snippet looks load-bearing and you need the detail ' +
+      'names. Use when a snippet looks load-bearing and you need the detail ' +
       'behind it (length-capped; one message per call).',
     inputSchema: z.object({
       messageId: z.string().describe('The message id shown in a recall_history hit ([id:…]).'),
     }),
+  },
+};
+
+/** Owners also share notes on running this host and its tools. */
+export const OWNER_MEMORY_TOOL_SPECS = {
+  ...MEMORY_TOOL_SPECS,
+  memory_write: {
+    ...MEMORY_TOOL_SPECS.memory_write,
+    description:
+      MEMORY_TOOL_SPECS.memory_write.description +
+      ' Owners share one more set of notes: "owners:<name>" is a how-to or operations note about ' +
+      'this host, its accounts and its tools ("owners:INDEX" lists them). The other owners read ' +
+      'these, so nothing personal goes there.',
   },
 };

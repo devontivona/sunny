@@ -24,12 +24,11 @@ import type { BashToolInput, FileReadToolInput } from '../src/agent/tools/bashSp
 import { FILE_TOOL_SPECS } from '../src/agent/tools/fileSpecs.js';
 import { VIEW_IMAGE_SPEC, type ViewImageOutput } from '../src/agent/tools/viewImageSpec.js';
 import type { FileEditToolInput, FileWriteToolInput } from '../src/agent/tools/fileSpecs.js';
-import { MEMORY_TOOL_SPECS } from '../src/agent/tools/memorySpecs.js';
+import { MEMORY_TOOL_SPECS, OWNER_MEMORY_TOOL_SPECS } from '../src/agent/tools/memorySpecs.js';
+import { DREAM_TOOL_SPECS } from '../src/agent/tools/dreamSpecs.js';
 import {
-  ANYONE_TASK_TOOL_SPECS,
   TASK_TOOL_SPECS,
   type TaskListInput,
-  type TaskScope,
   type TaskWriteInput,
 } from '../src/agent/tools/taskSpecs.js';
 import {
@@ -44,6 +43,8 @@ import {
 } from '../src/agent/tools/credentialManageSpecs.js';
 import { MCP_MANAGE_SPEC, type McpManageInput } from '../src/agent/tools/mcpManageSpecs.js';
 import type { McpToolDef } from '../src/mcp/turnTools.js';
+import type { Account, AccountRole } from '../src/accounts/directory.js';
+import type { RunRef, Scope } from '../src/accounts/scope.js';
 import type { Audience, Authority, RunIdentity } from '../src/agent/audience.js';
 import type { SendResult } from '../src/gateway/types.js';
 
@@ -552,8 +553,9 @@ export interface SpeechContent {
 /**
  * The single delivery bus (run-audiences D-RA15; unified-voice-layer, audience collapse).
  * Dispatch on WHO READS the text — the three audience kinds — after resolving the mailbox
- * (byPerson → the roster member's bound DM at delivery time, notifying the owner when
- * unresolvable, D-RA2; byThread → that thread). Memoized as a `'use step'`, so a replayed run
+ * (byPerson → that person's own conversation, looked up at delivery time among the people the
+ * reporting run's account can reach; byThread → that thread, which for a schedule must be its
+ * account's). When there is nobody to deliver to, the account it ran for is told. Memoized as a `'use step'`, so a replayed run
  * never re-emits.
  *  - nobody → nothing (the run's result is recorded elsewhere; fan-out is the `message` tool).
  *  - agent  → the mailbox's AGENT reads it: appended as an attributed report
@@ -572,7 +574,9 @@ export async function deliver(
   audience: Audience,
   content: string | SpeechContent,
   from?: RunIdentity,
-  opts?: { persist?: boolean },
+  /** `actor`: whose run is sending. An attachment without one is refused, because what a run may
+   *  send depends on who it works for. */
+  opts?: { persist?: boolean; actor?: RunRef },
 ): Promise<SendResult | undefined> {
   'use step';
 
@@ -585,15 +589,25 @@ export async function deliver(
 
   // Resolve the mailbox to a concrete thread.
   let threadId: string;
+  const ref: RunRef | undefined = from?.accountId
+    ? { accountId: from.accountId }
+    : from?.kind === 'scheduled'
+      ? { scheduleId: from.id }
+      : undefined;
   if (audience.mailbox.by === 'person') {
-    const resolved = await resolvePersonThread(runtime, audience.mailbox.person);
-    if (!resolved) {
-      await notifyOwnerUndeliverable(runtime, audience.mailbox.person, speech.text);
-      return undefined;
-    }
-    threadId = resolved;
+    const found = await personThread(runtime, ref, audience.mailbox.person, speech.text);
+    if (!found) return undefined;
+    threadId = found;
   } else {
     threadId = audience.mailbox.threadId;
+    if (from?.kind === 'scheduled') {
+      const { accountOf } = await import('../src/accounts/scope.js');
+      const { accountsOfThread } = await import('../src/accounts/threads.js');
+      const account = await accountOf(runtime, ref);
+      const people = await accountsOfThread(runtime.db, runtime.config, threadId);
+      if (!people.some((p) => p.id === account.id))
+        throw new Error(`schedule ${from.id} cannot report to a conversation of someone else`);
+    }
   }
 
   if (audience.kind === 'agent') {
@@ -617,50 +631,57 @@ export async function deliver(
   }
 
   // chat: the run participates in the conversation itself.
-  return runtime.gateway.send(
-    threadId,
-    { text: speech.text, ...(speech.attachment ? { attachment: speech.attachment } : {}) },
-    { persist: opts?.persist ?? false },
-  );
+  const send = (attachment?: SpeechContent['attachment']) =>
+    runtime.gateway.send(
+      threadId,
+      { text: speech.text, ...(attachment ? { attachment } : {}) },
+      { persist: opts?.persist ?? false },
+    );
+  if (!speech.attachment) return send();
+  const { scopeOf } = await import('../src/accounts/scope.js');
+  const { sendableMedia } = await import('../src/app-channel/ownership.js');
+  let file: Awaited<ReturnType<typeof sendableMedia>>;
+  try {
+    const scope = await scopeOf(runtime, opts?.actor);
+    file = await sendableMedia(
+      runtime.db,
+      runtime.config,
+      scope.kind === 'account' ? scope.account : 'owners',
+      speech.attachment.pathOrUrl,
+    );
+  } catch (err) {
+    return { mediaError: err instanceof Error ? err.message : String(err) };
+  }
+  try {
+    return await send({ ...speech.attachment, pathOrUrl: file.path });
+  } finally {
+    if (file.temporary) (await import('node:fs')).rmSync(file.path, { force: true });
+  }
 }
 
-/** Resolve a roster member to their existing bound DM thread, or construct one from
- *  `SENDBLUE_FROM_NUMBER`. Returns null when the person is off-roster or no thread can be
- *  formed. Matching + the resolve tail are the SHARED helpers (resolveRosterMember /
- *  resolveMemberThread) — this was the last hand-copied duplicate of that tail
- *  (code-review 2026-07-15). */
-async function resolvePersonThread(
-  runtime: Awaited<ReturnType<typeof import('../src/runtime.js').getRuntime>>,
-  person: string,
-): Promise<string | null> {
-  const { resolveRosterMember, resolveMemberThread } = await import('../src/agent/audience.js');
-  const member = resolveRosterMember(person, runtime.config);
-  if (!member) return null;
-  return resolveMemberThread(runtime.store, member.identity);
-}
+type Runtime = Awaited<ReturnType<typeof import('../src/runtime.js').getRuntime>>;
 
-/** A `person` audience that couldn't be resolved at delivery time (D-RA2): don't drop the message
- *  silently — surface it to the owner's DM so a scheduled reminder for a never-contacted person
- *  becomes visible instead of vanishing. Best-effort. */
-async function notifyOwnerUndeliverable(
-  runtime: Awaited<ReturnType<typeof import('../src/runtime.js').getRuntime>>,
+/** The conversation of `person`, as the account behind `ref` means it. If it can't reach anyone by
+ *  that name, its own conversation, with a note saying so: never someone else's, and never lost. */
+async function personThread(
+  runtime: Runtime,
+  ref: RunRef | undefined,
   person: string,
   text: string,
-): Promise<void> {
-  try {
-    const { normalize } = await import('../src/gateway/auth.js');
-    const { sendblueDmThreadId } = await import('../src/gateway/threadId.js');
-    const ownerId = runtime.config.owner.identities[0];
-    const from = process.env.SENDBLUE_FROM_NUMBER;
-    if (!ownerId || !from) return;
-    const ownerThread = sendblueDmThreadId(from, normalize(ownerId));
-    const { proactiveThread } = await import('../src/app-channel/proactive.js');
-    await runtime.gateway.send(await proactiveThread(runtime, ownerThread), {
-      text: `I couldn't reach "${person}" (no conversation with them yet), so this went undelivered: ${text}`,
-    });
-  } catch {
-    // best-effort — never throw out of the bus
-  }
+): Promise<string | null> {
+  const { accountOf } = await import('../src/accounts/scope.js');
+  const { accountsOf } = await import('../src/accounts/directory.js');
+  const { homeThread } = await import('../src/app-channel/proactive.js');
+  const account = await accountOf(runtime, ref);
+  const member = accountsOf(runtime.config).resolveFrom(account.id, person);
+  // A report wakes its reader's own Sunny, with their tools, so a member's run may wake only theirs.
+  if (member && (member.id === account.id || account.role === 'owner'))
+    return homeThread(runtime, member);
+  const own = await homeThread(runtime, account);
+  await runtime.gateway.send(own, {
+    text: `I couldn't reach "${person}", so this went undelivered: ${text}`,
+  });
+  return null;
 }
 
 /**
@@ -683,13 +704,25 @@ export async function loadSteersStep(
 
   const { getRuntime } = await import('../src/runtime.js');
   const { toModelMessages } = await import('../src/agent/turn.js');
-  const { store } = await getRuntime();
+  const runtime = await getRuntime();
+  const { store } = runtime;
   const steers = await store.unansweredSteers(threadId, excludeIds);
   if (steers.length === 0) return { ids: [], messages: [] };
   return {
     ids: steers.map((s) => s.messageId),
-    messages: await toModelMessages(steers, isGroup),
+    messages: await toModelMessages(steers, isGroup, {
+      fileName: await fileNamer(runtime, { threadId }),
+    }),
   };
+}
+
+/** How files are named to a conversation: with host paths only for owners. */
+export async function fileNamer(runtime: Runtime, ref: RunRef): Promise<(path: string) => string> {
+  const { scopeOf } = await import('../src/accounts/scope.js');
+  const { pathNamer } = await import('../src/agent/tools/memory.js');
+  const { mediaName } = await import('../src/app-channel/ownership.js');
+  const scope = await scopeOf(runtime, ref).catch(() => null);
+  return scope ? pathNamer(runtime.config, scope) : mediaName;
 }
 
 /** Mark a thread's inbound messages answered (the watermark) — shared across profiles. */
@@ -732,238 +765,326 @@ type HostToolRuntime = Awaited<ReturnType<typeof import('../src/runtime.js').get
   hostToolOverride?: (tool: string, args: unknown) => string;
 };
 
+/**
+ * Do something for the account behind `ref`, or answer with why not. Every private tool goes
+ * through here, so the run's account is looked up again at each call, and a run without one, or
+ * whose role has changed, gets an error the model can read. `ref` comes last in every step: a call
+ * left over from before accounts has none, and is refused.
+ */
+async function asAccount<T>(
+  ref: RunRef | undefined,
+  need: 'owner' | 'anyone',
+  run: (rt: Runtime, account: Account) => Promise<T> | T,
+): Promise<T | string> {
+  const { getRuntime } = await import('../src/runtime.js');
+  const { accountOf } = await import('../src/accounts/scope.js');
+  const { NoAccountError } = await import('../src/accounts/directory.js');
+  const rt = await getRuntime();
+  let account: Account;
+  try {
+    account = await accountOf(rt, ref);
+  } catch (err) {
+    if (err instanceof NoAccountError) return `ERROR: ${err.message}`;
+    throw err;
+  }
+  if (need === 'owner' && account.role !== 'owner') return 'ERROR: only an owner can do that.';
+  return run(rt, account);
+}
+
+/** The same, for what a group of owners may also do. */
+async function inScope<T>(
+  ref: RunRef | undefined,
+  run: (rt: Runtime, scope: Scope) => Promise<T> | T,
+): Promise<T | string> {
+  const { getRuntime } = await import('../src/runtime.js');
+  const { scopeOf } = await import('../src/accounts/scope.js');
+  const { NoAccountError } = await import('../src/accounts/directory.js');
+  const rt = await getRuntime();
+  let scope: Scope;
+  try {
+    scope = await scopeOf(rt, ref);
+  } catch (err) {
+    if (err instanceof NoAccountError) return `ERROR: ${err.message}`;
+    throw err;
+  }
+  return run(rt, scope);
+}
+
 /** Run a host shell command as a durable step (shared host-tool execute). */
-export async function bashStep(args: BashToolInput): Promise<string> {
+export async function bashStep(args: BashToolInput, ref?: RunRef): Promise<string> {
   'use step';
 
-  const { getRuntime } = await import('../src/runtime.js');
-  const { execBash } = await import('../src/agent/tools/bash.js');
-  const { resolverFromEnv } = await import('../src/credentials/index.js');
-  const { config, hostToolOverride } = (await getRuntime()) as HostToolRuntime;
-  if (hostToolOverride) return hostToolOverride('bash', args);
-  return execBash(config, resolverFromEnv() ?? undefined, {
-    command: args.command,
-    cwd: args.cwd,
-    timeout_ms: args.timeout_ms,
-    credentials: args.credentials
-      ? Object.fromEntries(Object.entries(args.credentials).map(([k, v]) => [k, String(v)]))
-      : undefined,
+  return asAccount(ref, 'owner', async (rt, account) => {
+    const { execBash } = await import('../src/agent/tools/bash.js');
+    const { configFor } = await import('../src/accounts/directory.js');
+    const { resolverFromEnv } = await import('../src/credentials/index.js');
+    const { config, hostToolOverride } = rt as HostToolRuntime;
+    if (hostToolOverride) return hostToolOverride('bash', args);
+    const input = {
+      command: args.command,
+      cwd: args.cwd,
+      timeout_ms: args.timeout_ms,
+      credentials: args.credentials
+        ? Object.fromEntries(Object.entries(args.credentials).map(([k, v]) => [k, String(v)]))
+        : undefined,
+    };
+    return execBash(
+      config,
+      resolverFromEnv() ?? undefined,
+      input,
+      configFor(config, account).runtimeDir,
+    );
   });
 }
 
 /** Read a host file as a durable step (shared host-tool execute). */
-export async function fileReadStep(args: FileReadToolInput): Promise<string> {
+export async function fileReadStep(args: FileReadToolInput, ref?: RunRef): Promise<string> {
   'use step';
 
   const { readFileSafe } = await import('../src/agent/tools/bash.js');
-  return readFileSafe(args.path, {
-    offset: args.offset,
-    limit: args.limit,
-    maxBytes: args.max_bytes,
-  });
+  return asAccount(ref, 'owner', () =>
+    readFileSafe(args.path, {
+      offset: args.offset,
+      limit: args.limit,
+      maxBytes: args.max_bytes,
+    }),
+  );
 }
 
 /** `view_image` execution (image-send-integrity): read + downscale a local image so the tool
  *  result shows it to the model as vision content (`viewImageToModelOutput`). Memoized — a
  *  replay reuses the journaled output; the persist boundary strips the preview bytes. */
-export async function viewImageStep(path: string): Promise<ViewImageOutput> {
+export async function viewImageStep(path: string, ref?: RunRef): Promise<ViewImageOutput> {
   'use step';
 
   const { readImageForViewing } = await import('../src/agent/tools/imagePreview.js');
-  return readImageForViewing(path);
+  const seen = await asAccount(ref, 'owner', () => readImageForViewing(path));
+  return typeof seen === 'string' ? { status: 'error', error: seen } : seen;
 }
 
 /** Create/overwrite a host file as a durable step (shared host-tool execute). */
-export async function fileWriteStep(args: FileWriteToolInput): Promise<string> {
+export async function fileWriteStep(args: FileWriteToolInput, ref?: RunRef): Promise<string> {
   'use step';
 
-  const { getRuntime } = await import('../src/runtime.js');
-  const { hostToolOverride } = (await getRuntime()) as HostToolRuntime;
-  if (hostToolOverride) return hostToolOverride('file_write', args);
   const { writeFileSafe } = await import('../src/agent/tools/bash.js');
-  return writeFileSafe(args.path, args.content);
+  return asAccount(ref, 'owner', (rt) => {
+    const { hostToolOverride } = rt as HostToolRuntime;
+    if (hostToolOverride) return hostToolOverride('file_write', args);
+    return writeFileSafe(args.path, args.content);
+  });
 }
 
 /** Exact-string-edit a host file as a durable step (shared host-tool execute). */
-export async function fileEditStep(args: FileEditToolInput): Promise<string> {
+export async function fileEditStep(args: FileEditToolInput, ref?: RunRef): Promise<string> {
   'use step';
 
-  const { getRuntime } = await import('../src/runtime.js');
-  const { hostToolOverride } = (await getRuntime()) as HostToolRuntime;
-  if (hostToolOverride) return hostToolOverride('file_edit', args);
   const { editFileSafe } = await import('../src/agent/tools/bash.js');
-  return editFileSafe(args.path, args.old_string, args.new_string, args.replace_all ?? false);
+  return asAccount(ref, 'owner', (rt) => {
+    const { hostToolOverride } = rt as HostToolRuntime;
+    if (hostToolOverride) return hostToolOverride('file_edit', args);
+    return editFileSafe(args.path, args.old_string, args.new_string, args.replace_all ?? false);
+  });
 }
 
-/** Write to the memory core as a durable step (shared memory execute). `ownerScope` gates the
- *  owner-only core files (USER.md, SUNNY.md; multiplayer-family D2): false refuses those edits,
- *  true (an owner-scoped run) permits them. A replay never re-applies (add appends). */
-export async function memoryWriteStep(args: {
+/** Write to the run's own memory as a durable step. A replay never re-applies (add appends). */
+export async function memoryWriteStep(args: MemoryWriteArgs, ref?: RunRef): Promise<string> {
+  'use step';
+
+  const { execMemoryWrite } = await import('../src/agent/tools/memory.js');
+  const { file, action, content, target } = args;
+  return inScope(ref, ({ config }, scope) =>
+    execMemoryWrite(config, scope, { file, action, content, target }),
+  );
+}
+
+interface MemoryWriteArgs {
   file: string;
   action: 'add' | 'replace' | 'remove';
   content?: string;
   target?: string;
-  ownerScope: boolean;
-}): Promise<string> {
-  'use step';
-
-  const { getRuntime } = await import('../src/runtime.js');
-  const { execMemoryWrite } = await import('../src/agent/tools/memory.js');
-  const { config } = await getRuntime();
-  const fileKey = args.file.trim().toUpperCase();
-  if (!args.ownerScope && (fileKey === 'USER' || fileKey === 'SUNNY')) {
-    return (
-      `ERROR: editing ${fileKey}.md is restricted to the owner. ` +
-      `Record durable facts about another person with file "people:<id>" instead.`
-    );
-  }
-  const { file, action, content, target } = args;
-  return execMemoryWrite(config, { file, action, content, target });
 }
 
-/** Read the shared task list as a durable step. */
-export async function taskListStep(scope: TaskScope, input: TaskListInput): Promise<string> {
+/** Read the run's task list as a durable step. */
+export async function taskListStep(input: TaskListInput, ref?: RunRef): Promise<string> {
   'use step';
 
-  const { getRuntime } = await import('../src/runtime.js');
   const { execTaskList } = await import('../src/agent/tools/tasks.js');
-  return execTaskList(await getRuntime(), scope, input);
+  return asAccount(ref, 'anyone', (rt, account) => execTaskList(rt, account, input));
 }
 
 /** Create or update a task as a durable step (a replay never logs an update twice). */
-export async function taskWriteStep(scope: TaskScope, input: TaskWriteInput): Promise<string> {
-  'use step';
-
-  const { getRuntime } = await import('../src/runtime.js');
-  const { execTaskWrite } = await import('../src/agent/tools/tasks.js');
-  return execTaskWrite(await getRuntime(), scope, input);
-}
-
-/** Read the list of apps built together as a durable step. */
-export async function appListStep(who: string, input: AppListInput): Promise<string> {
-  'use step';
-
-  const { getRuntime } = await import('../src/runtime.js');
-  const { execAppList } = await import('../src/agent/tools/apps.js');
-  return execAppList(await getRuntime(), who, input);
-}
-
-/** Add, change or remove an app as a durable step. */
-export async function appWriteStep(who: string, input: AppWriteInput): Promise<string> {
-  'use step';
-
-  const { getRuntime } = await import('../src/runtime.js');
-  const { execAppWrite } = await import('../src/agent/tools/apps.js');
-  return execAppWrite(await getRuntime(), who, input);
-}
-
-/** Read a memory topic doc as a durable step (shared memory execute). */
-export async function readTopicStep(name: string): Promise<string> {
-  'use step';
-
-  const { getRuntime } = await import('../src/runtime.js');
-  const { execReadTopic } = await import('../src/agent/tools/memory.js');
-  const { config } = await getRuntime();
-  return execReadTopic(config, name);
-}
-
-/** Search conversation history as a durable step (shared memory execute). */
-export async function recallStep(query: string, limit?: number): Promise<string> {
-  'use step';
-
-  const { getRuntime } = await import('../src/runtime.js');
-  const { execRecall } = await import('../src/agent/tools/memory.js');
-  const { store, config } = await getRuntime();
-  return execRecall(store, config, query, limit);
-}
-
-/** Deep-fetch one recalled message in full as a durable step (context-lifecycle recall v2). */
-export async function recallExpandStep(messageId: string): Promise<string> {
-  'use step';
-
-  const { getRuntime } = await import('../src/runtime.js');
-  const { execRecallExpand } = await import('../src/agent/tools/memory.js');
-  const { store, config } = await getRuntime();
-  return execRecallExpand(store, config, messageId);
-}
-
-/**
- * List the durable runs the caller can see (run-audiences Phase 3.2): active schedules they own
- * plus `threadId`'s running subagents. An owner-scoped caller sees ALL schedules; anyone else only
- * schedules whose audience subject is them. `'use step'` — pure read. Shared across profiles
- * (the conversation's `list_runs` and any run holding the `runs_read` grant).
- */
-export async function listRunsStep(
-  threadId: string,
-  ownerScope: boolean,
-  callerSubject: string,
+export async function taskWriteStep(
+  input: TaskWriteInput,
+  unattended: boolean,
+  ref?: RunRef,
 ): Promise<string> {
   'use step';
 
-  const { getRuntime } = await import('../src/runtime.js');
+  const { execTaskWrite } = await import('../src/agent/tools/tasks.js');
+  return asAccount(ref, 'anyone', (rt, account) =>
+    execTaskWrite(rt, account, unattended !== false, input),
+  );
+}
+
+/** Read the list of apps built together as a durable step. */
+export async function appListStep(input: AppListInput, ref?: RunRef): Promise<string> {
+  'use step';
+
+  const { execAppList } = await import('../src/agent/tools/apps.js');
+  return asAccount(ref, 'anyone', (rt, account) => execAppList(rt, account, input));
+}
+
+/** Add, change or remove an app as a durable step. */
+export async function appWriteStep(input: AppWriteInput, ref?: RunRef): Promise<string> {
+  'use step';
+
+  const { execAppWrite } = await import('../src/agent/tools/apps.js');
+  return asAccount(ref, 'owner', (rt, account) => execAppWrite(rt, account, input));
+}
+
+/** Read a memory topic doc as a durable step. */
+export async function readTopicStep(name: string, ref?: RunRef): Promise<string> {
+  'use step';
+
+  const { execReadTopic } = await import('../src/agent/tools/memory.js');
+  return inScope(ref, ({ config }, scope) => execReadTopic(config, scope, name));
+}
+
+/** Search the run's own conversations as a durable step. */
+export async function recallStep(query: string, limit?: number, ref?: RunRef): Promise<string> {
+  'use step';
+
+  const { execRecall } = await import('../src/agent/tools/memory.js');
+  return inScope(ref, ({ store, config }, scope) => execRecall(store, config, scope, query, limit));
+}
+
+/** Deep-fetch one recalled message in full as a durable step (context-lifecycle recall v2). */
+export async function recallExpandStep(messageId: string, ref?: RunRef): Promise<string> {
+  'use step';
+
+  const { execRecallExpand } = await import('../src/agent/tools/memory.js');
+  return inScope(ref, ({ store, config }, scope) =>
+    execRecallExpand(store, config, scope, messageId),
+  );
+}
+
+/** What was said since this account's last dream, as a durable step. */
+export async function dreamDigestStep(ref?: RunRef): Promise<string> {
+  'use step';
+
+  const { digest } = await import('../src/cli/dream.js');
+  return asAccount(ref, 'anyone', ({ db, config }, account) => digest(db, config, account));
+}
+
+/** Save a conversation's compaction summary as a durable step. A refusal is for the model to read. */
+export async function dreamCompactStep(
+  args: { thread: string; boundary: string; summary: string },
+  ref?: RunRef,
+): Promise<string> {
+  'use step';
+
+  const { compact, CliError } = await import('../src/cli/dream.js');
+  const { thread: threadId, boundary: boundaryMessageId, summary } = args;
+  return asAccount(ref, 'anyone', ({ db, config }, account) =>
+    compact(db, config, account, { threadId, boundaryMessageId, summary }).catch((err) => {
+      if (err instanceof CliError) return err.message;
+      throw err;
+    }),
+  );
+}
+
+/** Move the account's dream watermark as a durable step. */
+export async function dreamAdvanceStep(
+  args: { thread: string; message: string },
+  ref?: RunRef,
+): Promise<string> {
+  'use step';
+
+  const { advance, CliError } = await import('../src/cli/dream.js');
+  return asAccount(ref, 'anyone', ({ db }, account) =>
+    advance(db, account, { threadId: args.thread, messageId: args.message }).catch((err) => {
+      if (err instanceof CliError) return err.message;
+      throw err;
+    }),
+  );
+}
+
+/**
+ * The durable runs of the run's account (run-audiences Phase 3.2): its active schedules plus
+ * `threadId`'s running subagents, when that conversation is its own. Another owner's are as
+ * invisible as anyone's. `'use step'` — pure read.
+ */
+export async function listRunsStep(threadId: string, ref?: RunRef): Promise<string> {
+  'use step';
+
   const { listSchedules, computeNextRun } = await import('../src/scheduler/index.js');
   const { listRunningLinks } = await import('../src/agent/delegation.js');
-  const { subjectName, scheduleAudience } = await import('../src/agent/audience.js');
-  const { db, config, fileSchedules } = await getRuntime();
+  const { accountOfThread } = await import('../src/accounts/threads.js');
+  return asAccount(ref, 'anyone', async ({ db, config, fileSchedules }, account) => {
+    // File-defined schedules (builtin + standing) merge into the same view, tagged by class
+    // (portability D6/D14). Their next-fire time is recomputed for display (the live state is
+    // the scheduler's in-memory map, not a row).
+    const visible = [...fileSchedules.list(account.id), ...(await listSchedules(db, account.id))];
+    const own = threadId && (await accountOfThread(db, config, threadId))?.id === account.id;
+    const children = own
+      ? (await listRunningLinks(db)).filter((l) => l.parentThreadId === threadId)
+      : [];
 
-  // File-defined schedules (builtin + standing) merge into the same view, tagged by
-  // class (portability D6/D14). Their next-fire time is recomputed for display (the
-  // live state is the scheduler's in-memory map, not a row).
-  const scheds = [...fileSchedules.list(), ...(await listSchedules(db))];
-  const visible = ownerScope
-    ? scheds
-    : scheds.filter((s) => subjectName(scheduleAudience(s), config) === callerSubject);
-  const children = (await listRunningLinks(db)).filter((l) => l.parentThreadId === threadId);
-
-  const lines: string[] = [];
-  if (visible.length > 0) {
-    lines.push('Schedules:');
-    for (const s of visible) {
-      const cls = 'fileClass' in s ? s.fileClass : null;
-      const next = cls ? computeNextRun('cron', s.spec, new Date(), s.timezone) : s.nextRunAt;
-      const note =
-        cls === 'builtin'
-          ? ' (system schedule; changed only by code deploy)'
-          : cls === 'standing'
-            ? ' (standing schedule; lives in state/schedules/)'
-            : '';
-      lines.push(
-        `  ${s.id} [${cls ? `${cls} ` : ''}${s.kind} ${s.spec}]${s.label ? ` "${s.label}"` : ''} next ${next?.toISOString() ?? 'n/a'}: ${s.prompt.slice(0, 50)}${note}`,
-      );
+    const lines: string[] = [];
+    if (visible.length > 0) {
+      lines.push('Schedules:');
+      for (const s of visible) {
+        const cls = 'fileClass' in s ? s.fileClass : null;
+        const next = cls ? computeNextRun('cron', s.spec, new Date(), s.timezone) : s.nextRunAt;
+        const note =
+          cls === 'builtin'
+            ? ' (system schedule; changed only by code deploy)'
+            : cls === 'standing'
+              ? ' (standing schedule)'
+              : '';
+        lines.push(
+          `  ${s.id} [${cls ? `${cls} ` : ''}${s.kind} ${s.spec}]${s.label ? ` "${s.label}"` : ''} next ${next?.toISOString() ?? 'n/a'}: ${s.prompt.slice(0, 50)}${note}`,
+        );
+      }
     }
-  }
-  if (children.length > 0) {
-    lines.push('Subagents (working):');
-    for (const l of children) lines.push(`  ${l.childThreadId} — ${l.task.slice(0, 50)}`);
-  }
-  return lines.length > 0 ? lines.join('\n') : '(no active runs)';
+    if (children.length > 0) {
+      lines.push('Subagents (working):');
+      for (const l of children) lines.push(`  ${l.childThreadId} — ${l.task.slice(0, 50)}`);
+    }
+    return lines.length > 0 ? lines.join('\n') : '(no active runs)';
+  });
 }
 
 /** Credential-registry actions (list/discover/register) as a durable step. The resolver comes
  *  from env exactly like `bashStep`'s injection path, so "register" verifies against the SAME
  *  1Password client the bash `credentials` argument resolves through. Journaled — a replayed
  *  run never re-registers. */
-export async function credentialManageStep(args: CredentialManageInput): Promise<string> {
+export async function credentialManageStep(
+  args: CredentialManageInput,
+  ref?: RunRef,
+): Promise<string> {
   'use step';
 
-  const { getRuntime } = await import('../src/runtime.js');
   const { execCredentialManage } = await import('../src/agent/tools/credentialManage.js');
+  const { configFor } = await import('../src/accounts/directory.js');
   const { resolverFromEnv } = await import('../src/credentials/index.js');
-  const { config } = await getRuntime();
-  return execCredentialManage(config, resolverFromEnv() ?? undefined, args);
+  return asAccount(ref, 'owner', ({ config }, account) =>
+    execCredentialManage(configFor(config, account), resolverFromEnv() ?? undefined, args),
+  );
 }
 
 /** MCP-registry actions (add/probe/test/list/enable/disable/remove) as a durable step —
  *  `credential_manage`'s sibling. No consent driver: an OAuth authorization URL is returned
  *  in the result text for Sunny to relay. Journaled — a replayed run never re-adds. */
-export async function mcpManageStep(args: McpManageInput): Promise<string> {
+export async function mcpManageStep(args: McpManageInput, ref?: RunRef): Promise<string> {
   'use step';
 
-  const { getRuntime } = await import('../src/runtime.js');
   const { execMcpManage } = await import('../src/agent/tools/mcpManage.js');
+  const { configFor } = await import('../src/accounts/directory.js');
   const { resolverFromEnv } = await import('../src/credentials/index.js');
-  const { config } = await getRuntime();
-  return execMcpManage(config, resolverFromEnv() ?? undefined, {}, args);
+  return asAccount(ref, 'owner', ({ config }, account) =>
+    execMcpManage(configFor(config, account), resolverFromEnv() ?? undefined, {}, args),
+  );
 }
 
 /** One MCP tool invocation as a durable step (connect → call → close on the host;
@@ -974,29 +1095,38 @@ export async function mcpCallStep(
   server: string,
   toolName: string,
   input: unknown,
+  ref?: RunRef,
 ): Promise<unknown> {
   'use step';
 
-  const { getRuntime } = await import('../src/runtime.js');
   const { callMcpTool } = await import('../src/mcp/turnTools.js');
+  const { configFor } = await import('../src/accounts/directory.js');
   const { resolverFromEnv } = await import('../src/credentials/index.js');
-  const { config } = await getRuntime();
-  return callMcpTool(config, resolverFromEnv() ?? undefined, server, toolName, input);
+  return asAccount<unknown>(ref, 'owner', ({ config }, account) =>
+    callMcpTool(
+      configFor(config, account),
+      resolverFromEnv() ?? undefined,
+      server,
+      toolName,
+      input,
+    ),
+  );
 }
 
 /** Context `grantTools` needs beyond the grant list itself. */
 export interface GrantToolsCtx {
-  /** May this run edit the owner-only core files (USER.md/SUNNY.md)? Conversation turns pass
-   *  `ownerPresent`; spawned runs inherit their creator's scope. */
-  ownerScope: boolean;
-  /** `list_runs` scoping (`runs_read`): the thread whose subagents are visible + the caller's
-   *  canonical subject name. */
-  runs?: { threadId: string; subject: string };
+  /** Whose run this is. Every tool looks the account up through it. */
+  ref: RunRef;
+  /** That account's role, for the tools whose wording differs. */
+  role: AccountRole;
+  /** `list_runs` (`runs_read`): the conversation whose subagents are visible. Null in a group. */
+  runsThreadId: string | null;
   /** Live MCP server tool defs discovered in the profile's setup step (`mcp` grant) — plain
    *  data, so it journals across the step boundary. */
   mcpTools?: McpToolDef[];
-  /** Whose task list this run shares. Absent in a group: a list belongs to one person. */
-  tasks?: TaskScope;
+  /** The account's task list and apps, and whether it runs with no one there to say yes. Absent
+   *  in a group: a list belongs to one person. */
+  tasks?: { unattended: boolean };
 }
 
 /**
@@ -1008,113 +1138,127 @@ export interface GrantToolsCtx {
  */
 export function grantTools(grants: Authority, ctx: GrantToolsCtx) {
   const has = (g: string) => grants.includes(g);
-  const { tasks } = ctx;
-  const who = tasks?.who;
-  const taskSpecs = tasks?.who ? TASK_TOOL_SPECS : ANYONE_TASK_TOOL_SPECS;
+  const { ref, role, tasks, runsThreadId } = ctx;
+  const memorySpecs = role === 'owner' ? OWNER_MEMORY_TOOL_SPECS : MEMORY_TOOL_SPECS;
   return {
     // Tasks are what Sunny remembers about open work, so they ride the memory grants.
     ...(has('memory_read') && tasks
       ? {
           task_list: tool({
-            ...taskSpecs.task_list,
-            execute: (input: TaskListInput) => taskListStep(tasks, input),
+            ...TASK_TOOL_SPECS.task_list,
+            execute: (input: TaskListInput) => taskListStep(input, ref),
           }),
         }
       : {}),
     ...(has('memory_write') && tasks
       ? {
           task_write: tool({
-            ...taskSpecs.task_write,
-            execute: (input: TaskWriteInput) => taskWriteStep(tasks, input),
+            ...TASK_TOOL_SPECS.task_write,
+            execute: (input: TaskWriteInput) => taskWriteStep(input, tasks.unattended, ref),
           }),
         }
       : {}),
     // What they've built together, for the same people as tasks.
-    ...(has('memory_read') && who
+    ...(has('memory_read') && tasks
       ? {
           app_list: tool({
             ...APP_TOOL_SPECS.app_list,
-            execute: (input: AppListInput) => appListStep(who, input),
+            execute: (input: AppListInput) => appListStep(input, ref),
           }),
         }
       : {}),
-    ...(has('memory_write') && who
+    ...(has('memory_write') && tasks && role === 'owner'
       ? {
           app_write: tool({
             ...APP_TOOL_SPECS.app_write,
-            execute: (input: AppWriteInput) => appWriteStep(who, input),
+            execute: (input: AppWriteInput) => appWriteStep(input, ref),
           }),
         }
       : {}),
     ...(has('memory_read')
       ? {
           read_topic: tool({
-            ...MEMORY_TOOL_SPECS.read_topic,
-            execute: ({ name }: { name: string }) => readTopicStep(name),
+            ...memorySpecs.read_topic,
+            execute: ({ name }: { name: string }) => readTopicStep(name, ref),
           }),
           recall_history: tool({
-            ...MEMORY_TOOL_SPECS.recall_history,
+            ...memorySpecs.recall_history,
             execute: ({ query, limit }: { query: string; limit?: number }) =>
-              recallStep(query, limit),
+              recallStep(query, limit, ref),
           }),
           recall_expand: tool({
-            ...MEMORY_TOOL_SPECS.recall_expand,
-            execute: ({ messageId }: { messageId: string }) => recallExpandStep(messageId),
+            ...memorySpecs.recall_expand,
+            execute: ({ messageId }: { messageId: string }) => recallExpandStep(messageId, ref),
           }),
         }
       : {}),
     ...(has('memory_write')
       ? {
           memory_write: tool({
-            ...MEMORY_TOOL_SPECS.memory_write,
-            execute: (args: {
-              file: string;
-              action: 'add' | 'replace' | 'remove';
-              content?: string;
-              target?: string;
-            }) => memoryWriteStep({ ...args, ownerScope: ctx.ownerScope }),
+            ...memorySpecs.memory_write,
+            execute: (args: MemoryWriteArgs) => memoryWriteStep(args, ref),
           }),
         }
       : {}),
-    ...(has('runs_read') && ctx.runs
+    ...(has('runs_read') && runsThreadId !== null
       ? {
           list_runs: tool({
             ...RUNS_TOOL_SPECS.list_runs,
-            execute: () => listRunsStep(ctx.runs!.threadId, ctx.ownerScope, ctx.runs!.subject),
+            execute: () => listRunsStep(runsThreadId, ref),
+          }),
+        }
+      : {}),
+    // The dreaming job's own tools. No conversation holds this grant.
+    ...(has('dream')
+      ? {
+          dream_digest: tool({
+            ...DREAM_TOOL_SPECS.dream_digest,
+            execute: () => dreamDigestStep(ref),
+          }),
+          dream_compact: tool({
+            ...DREAM_TOOL_SPECS.dream_compact,
+            execute: (args) => dreamCompactStep(args, ref),
+          }),
+          dream_advance: tool({
+            ...DREAM_TOOL_SPECS.dream_advance,
+            execute: (args) => dreamAdvanceStep(args, ref),
           }),
         }
       : {}),
     ...(has('file_read')
       ? {
-          file_read: tool({ ...BASH_TOOL_SPECS.file_read, execute: (a) => fileReadStep(a) }),
+          file_read: tool({ ...BASH_TOOL_SPECS.file_read, execute: (a) => fileReadStep(a, ref) }),
           // Self-vision rides file-reading (image-send-integrity): any run that can read
           // files can SEE a local image — file_read itself is text-only.
           view_image: tool({
             ...VIEW_IMAGE_SPEC,
-            execute: ({ path }: { path: string }) => viewImageStep(path),
+            execute: ({ path }: { path: string }) => viewImageStep(path, ref),
           }),
         }
       : {}),
     ...(has('bash')
-      ? { bash: tool({ ...BASH_TOOL_SPECS.bash, execute: (a) => bashStep(a) }) }
+      ? { bash: tool({ ...BASH_TOOL_SPECS.bash, execute: (a) => bashStep(a, ref) }) }
       : {}),
     ...(has('file_write')
       ? {
-          file_write: tool({ ...FILE_TOOL_SPECS.file_write, execute: (a) => fileWriteStep(a) }),
-          file_edit: tool({ ...FILE_TOOL_SPECS.file_edit, execute: (a) => fileEditStep(a) }),
+          file_write: tool({
+            ...FILE_TOOL_SPECS.file_write,
+            execute: (a) => fileWriteStep(a, ref),
+          }),
+          file_edit: tool({ ...FILE_TOOL_SPECS.file_edit, execute: (a) => fileEditStep(a, ref) }),
         }
       : {}),
     ...(has('credentials')
       ? {
           credential_manage: tool({
             ...CREDENTIAL_MANAGE_SPEC,
-            execute: (args) => credentialManageStep(args),
+            execute: (args) => credentialManageStep(args, ref),
           }),
         }
       : {}),
     ...(has('mcp')
       ? {
-          mcp_manage: tool({ ...MCP_MANAGE_SPEC, execute: (args) => mcpManageStep(args) }),
+          mcp_manage: tool({ ...MCP_MANAGE_SPEC, execute: (args) => mcpManageStep(args, ref) }),
           // Live MCP server tools (mcp D-MCP6/7), namespaced `<server>__<tool>` to avoid
           // clobbering native tools; the schema is the server's own JSON Schema; results are
           // untrusted content.
@@ -1124,7 +1268,7 @@ export function grantTools(grants: Authority, ctx: GrantToolsCtx) {
               tool({
                 description: d.description,
                 inputSchema: jsonSchema<Record<string, unknown>>(d.inputSchema),
-                execute: (args) => mcpCallStep(d.server, d.name, args),
+                execute: (args) => mcpCallStep(d.server, d.name, args, ref),
               }),
             ]),
           ),

@@ -1,7 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { asc, eq } from 'drizzle-orm';
+import { accountsOf, OWNER_ACCOUNT_ID } from '../src/accounts/directory.js';
+import { loadConfig } from '../src/config/index.js';
 import { createDb } from '../src/db/client.js';
 import { memoryPaths } from '../src/memory/index.js';
 import { messages } from '../src/db/schema.js';
@@ -28,8 +29,10 @@ function trimLongStrings(v: unknown, key = ''): unknown {
  *  system prompt production used — without it the eval is missing ~half the prompt
  *  (incl. SUNNY.md's behavior conventions), which silently skews elicitation rates. */
 function snapshotMemoryCore(): { user: string; sunny: string; index: string } {
-  const runtimeDir = process.env.SUNNY_HOME ?? join(homedir(), '.sunny');
-  const p = memoryPaths(runtimeDir);
+  const config = loadConfig();
+  const account = accountsOf(config).byId(OWNER_ACCOUNT_ID);
+  if (!account) throw new Error('config.json has no owner');
+  const p = memoryPaths(config, { kind: 'account', account });
   const read = (f: string): string => {
     try {
       return readFileSync(f, 'utf8');
@@ -37,7 +40,7 @@ function snapshotMemoryCore(): { user: string; sunny: string; index: string } {
       return '';
     }
   };
-  return { user: read(p.USER), sunny: read(p.SUNNY), index: read(p.INDEX) };
+  return { user: read(p.USER!), sunny: read(p.SUNNY), index: read(p.INDEX) };
 }
 
 /**
@@ -62,7 +65,9 @@ function flag(name: string): string | undefined {
 async function main(): Promise<void> {
   const threadId = process.argv[2];
   if (!threadId || threadId.startsWith('--')) {
-    console.error('usage: tsx evals/capture-turn.ts <threadId> [--input-id <messageId>] [--limit N] [--out path]');
+    console.error(
+      'usage: tsx evals/capture-turn.ts <threadId> [--input-id <messageId>] [--limit N] [--out path]',
+    );
     process.exit(2);
   }
   const url = process.env.DATABASE_URL;

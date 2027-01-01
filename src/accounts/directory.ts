@@ -25,6 +25,14 @@ export interface Account {
   identities: string[];
 }
 
+/** Thrown when something would run without knowing whose it is. Callers refuse; nobody guesses. */
+export class NoAccountError extends Error {
+  constructor(what: string) {
+    super(`no account for ${what}; refusing`);
+    this.name = 'NoAccountError';
+  }
+}
+
 export interface Family {
   id: string;
   name: string;
@@ -94,6 +102,26 @@ export class AccountDirectory {
     const named = people.filter((a) => a.name?.toLowerCase() === wanted.toLowerCase());
     return named.length === 1 ? named[0]! : null;
   }
+}
+
+/** An account's directory name. Ids are `owner`, an E.164 number or `acc_<hex>`, so it is unique. */
+export function accountSlug(accountId: string): string {
+  const slug = accountId
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!slug) throw new NoAccountError(`'${accountId}'`);
+  return slug;
+}
+
+/**
+ * The config to hand anything that reads credentials or MCP servers: its `runtimeDir` is this
+ * account's own. Devon's is the original directory, since everything registered so far is his.
+ */
+export function configFor(config: SunnyConfig, account: Account): SunnyConfig {
+  return account.id === OWNER_ACCOUNT_ID
+    ? config
+    : { ...config, runtimeDir: `${config.runtimeDir}/accounts/${accountSlug(account.id)}` };
 }
 
 /** What to call someone in a prompt when they haven't said yet. */

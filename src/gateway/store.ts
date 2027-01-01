@@ -13,8 +13,11 @@ import {
   notInArray,
   or,
   sql,
+  type SQL,
 } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+import type { Scope } from '../accounts/scope.js';
+import { claimThread, threadsOf } from '../accounts/threads.js';
 import type { Db } from '../db/client.js';
 import {
   messages,
@@ -110,6 +113,13 @@ export class ConversationStore {
      *  (pure sliding window — every new message shifts the start and misses the cache). */
     private readonly windowStepRows: number = 1,
   ) {}
+
+  /** Record whose conversation a thread is, before anything is kept in it. False when it is already
+   *  someone else's. */
+  async claim(threadId: string, accountIds: string[]): Promise<boolean> {
+    for (const id of accountIds) if (!(await claimThread(this.db, threadId, id))) return false;
+    return accountIds.length > 0;
+  }
 
   /**
    * Persist an inbound (user) message. Returns `true` if newly inserted, `false`
@@ -672,19 +682,26 @@ export class ConversationStore {
     return rows.map(toStored);
   }
 
+  /** The threads a run may search: its account's own, or just the group it is in. */
+  private within(scope: Scope): SQL {
+    return scope.kind === 'group'
+      ? eq(messages.threadId, scope.threadId)
+      : inArray(messages.threadId, threadsOf(this.db, scope.account.id));
+  }
+
   /** Fetch ONE stored row by its message id — `recall_expand`'s deep-fetch
    *  (context-lifecycle recall v2). */
-  async messageById(messageId: string): Promise<StoredMessage | null> {
+  async messageById(scope: Scope, messageId: string): Promise<StoredMessage | null> {
     const rows = await this.db
       .select()
       .from(messages)
-      .where(eq(messages.messageId, messageId))
+      .where(and(eq(messages.messageId, messageId), this.within(scope)))
       .limit(1);
     return rows[0] ? toStored(rows[0]) : null;
   }
 
   /**
-   * Keyword recall over the full archive (agent-memory: keyword recall, D5
+   * Keyword recall over the conversations `scope` may see (agent-memory: keyword recall, D5
    * upgrade path). Full-text match via the GIN-indexed tsvector. The recall
    * *interface* is intentionally search-by-query so a `pgvector` semantic
    * implementation can slot in later without agent-loop changes (3.6).
@@ -693,7 +710,7 @@ export class ConversationStore {
    * index fully, display narrowly) — the projection now includes tool-result extracts, so
    * returning whole rows would paste tool output walls into context.
    */
-  async recall(query: string, limit = 10): Promise<RecallHit[]> {
+  async recall(scope: Scope, query: string, limit = 10): Promise<RecallHit[]> {
     if (!query.trim()) return [];
     const rows = await this.db
       .select({
@@ -701,7 +718,7 @@ export class ConversationStore {
         snippet: sql<string>`ts_headline('english', ${messages.text}, plainto_tsquery('english', ${query}), 'StartSel=«, StopSel=», MaxFragments=2, MaxWords=40')`,
       })
       .from(messages)
-      .where(sql`"text_search" @@ plainto_tsquery('english', ${query})`)
+      .where(and(sql`"text_search" @@ plainto_tsquery('english', ${query})`, this.within(scope)))
       .orderBy(desc(messages.timestamp))
       .limit(limit);
     return rows.map((r) => ({ ...toStored(r), snippet: r.snippet }));

@@ -23,6 +23,7 @@ import { defaultRedactor } from '../../../../src/observability/redact.js';
 import { messages } from '../../../../src/db/schema.js';
 import { logger } from '../../../../src/logger.js';
 import { DashboardData } from '../../../../src/dashboard/data.js';
+import { accountsOf, configFor } from '../../../../src/accounts/directory.js';
 import { getMcpServer } from '../../../../src/mcp/registry.js';
 import { SunnyOAuthProvider, findOAuthServerByState } from '../../../../src/mcp/oauth.js';
 import {
@@ -269,15 +270,20 @@ export default defineEventHandler(async (event) => {
       setResponseStatus(event, 400);
       return approvalPage('Missing authorization code or state.', false);
     }
-    const serverName = findOAuthServerByState(config.runtimeDir, state);
-    const entry = serverName ? getMcpServer(config.runtimeDir, serverName) : undefined;
-    if (!serverName || !entry) {
+    // Whoever asked for it: each owner connects their own servers.
+    const runtimeDir = accountsOf(config)
+      .all()
+      .map((account) => configFor(config, account).runtimeDir)
+      .find((dir) => findOAuthServerByState(dir, state));
+    const serverName = runtimeDir && findOAuthServerByState(runtimeDir, state);
+    const entry = serverName ? getMcpServer(runtimeDir, serverName) : undefined;
+    if (!runtimeDir || !serverName || !entry) {
       setResponseStatus(event, 400);
       return approvalPage('Unknown or expired authorization request (state mismatch).', false);
     }
     try {
       const provider = new SunnyOAuthProvider({
-        runtimeDir: config.runtimeDir,
+        runtimeDir,
         serverName,
         serverUrl: entry.url,
       });

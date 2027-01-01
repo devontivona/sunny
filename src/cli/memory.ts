@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import type { Scope } from '../accounts/scope.js';
 import type { SunnyConfig } from '../config/index.js';
 import { indexHasTopicLine, memoryPaths } from '../memory/index.js';
 
@@ -6,8 +7,7 @@ import { indexHasTopicLine, memoryPaths } from '../memory/index.js';
  * The `sunny memory` subcommands (context-lifecycle): deterministic checks over the
  * files-first memory tree. First command: `memory lint` — the INDEX↔topics consistency
  * report. Nothing here is dream-specific (no watermark, no DB); the dreaming job is just
- * the first consumer (`dream digest` embeds the same report and skill:dreaming runs the
- * standalone command as its verify-after-fix loop).
+ * the first consumer (its digest embeds the same report).
  */
 
 export interface IndexLint {
@@ -56,20 +56,33 @@ export function renderLintReport(lint: IndexLint): string {
   return lines.length > 0 ? lines.join('\n') : 'INDEX.md and topics/ are consistent — clean.';
 }
 
-/** INDEX lint against the live memory tree (topics/ dir + INDEX.md). */
-export function lintIndexFromDisk(config: SunnyConfig): IndexLint {
-  const paths = memoryPaths(config.runtimeDir);
-  const indexBody = existsSync(paths.INDEX) ? readFileSync(paths.INDEX, 'utf8') : '';
-  const slugs = existsSync(paths.topicsDir)
-    ? readdirSync(paths.topicsDir)
+/** INDEX lint against one account's live memory (and, for owners, the notes they share). */
+export function lintIndexFromDisk(config: SunnyConfig, scope: Scope): IndexLint {
+  const paths = memoryPaths(config, scope);
+  const own = lintDir(paths.INDEX, paths.topicsDir);
+  if (!paths.shared) return own;
+  const shared = lintDir(paths.shared.INDEX, paths.shared.topicsDir);
+  const all = (kind: keyof IndexLint) => [
+    ...own[kind],
+    ...shared[kind].map((slug) => `owners:${slug}`),
+  ];
+  return {
+    missingFromIndex: all('missingFromIndex'),
+    staleIndexLines: all('staleIndexLines'),
+    stubLines: all('stubLines'),
+  };
+}
+
+function lintDir(index: string, topicsDir: string): IndexLint {
+  const slugs = existsSync(topicsDir)
+    ? readdirSync(topicsDir)
         .filter((f) => f.endsWith('.md'))
         .map((f) => f.slice(0, -'.md'.length))
     : [];
-  return lintIndex(indexBody, slugs);
+  return lintIndex(existsSync(index) ? readFileSync(index, 'utf8') : '', slugs);
 }
 
-/** The `memory lint` command: recompute + render the report from the live memory tree.
- *  Read-only; the dreaming run re-runs it after fixes until it reports clean. */
-export function lint(config: SunnyConfig): string {
-  return renderLintReport(lintIndexFromDisk(config));
+/** The `memory lint` command: recompute + render the report. Read-only. */
+export function lint(config: SunnyConfig, scope: Scope): string {
+  return renderLintReport(lintIndexFromDisk(config, scope));
 }
