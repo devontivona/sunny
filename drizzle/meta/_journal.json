@@ -162,6 +162,13 @@
       "when": 1798750867865,
       "tag": "0022_message_parts",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798772744742,
+      "tag": "0023_apps",
+      "breakpoints": true
     }
   ]
 }

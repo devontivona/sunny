@@ -18,6 +18,8 @@ describe('toolCatalog', () => {
         'recall_expand',
         'task_list',
         'task_write',
+        'app_list',
+        'app_write',
         'delegate_task',
         'message',
         'oauth_callback',
