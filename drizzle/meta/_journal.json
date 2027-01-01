@@ -176,6 +176,13 @@
       "when": 1798833026466,
       "tag": "0024_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798834470215,
+      "tag": "0025_spend",
+      "breakpoints": true
     }
   ]
 }

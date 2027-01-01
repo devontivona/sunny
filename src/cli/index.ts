@@ -26,6 +26,7 @@ commands:
                                        write one thread's compaction summary (validated)
   dream advance --thread <threadId> --message <messageId>
                                        advance the global dream watermark to that row
+  spend report                         print the last 24 hours of model spending, ready to send
 `;
 
 function fail(message: string): never {
@@ -59,11 +60,25 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (group !== 'dream') fail(USAGE);
+  if (group !== 'dream' && !(group === 'spend' && command === 'report')) fail(USAGE);
   if (!process.env.DATABASE_URL) {
-    fail('DATABASE_URL is not set (and no repo .env supplied it) — dream commands need Postgres.');
+    fail(
+      `DATABASE_URL is not set (and no repo .env supplied it) — ${group} commands need Postgres.`,
+    );
   }
   const { createDb } = await import('../db/client.js');
+
+  if (group === 'spend') {
+    const { spendReport } = await import('../spend/report.js');
+    const { db, pool } = createDb(process.env.DATABASE_URL);
+    try {
+      process.stdout.write(`${await spendReport(db, config)}\n`);
+    } finally {
+      await pool.end().catch(() => {});
+    }
+    return;
+  }
+
   const dream = await import('./dream.js');
   const { db, pool } = createDb(process.env.DATABASE_URL);
 

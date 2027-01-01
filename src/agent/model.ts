@@ -1,6 +1,7 @@
 import { openrouterModel, type OpenRouterTags } from './openrouterModel.js';
 import type { LanguageModel } from 'ai';
 import type { SunnyConfig } from '../config/index.js';
+import type { SpendSource } from '../spend/record.js';
 
 /**
  * The cheap utility model: the interim-progress translator and the abnormal-turn-end
@@ -11,8 +12,9 @@ export function getUtilityModel(
   config: SunnyConfig,
   feature: string,
   tags?: OpenRouterTags,
+  spend?: SpendSource,
 ): LanguageModel {
-  return openrouterModel(config.utilityModelId, { feature, ...tags });
+  return openrouterModel(config.utilityModelId, { feature, ...tags }, spend);
 }
 
 /**

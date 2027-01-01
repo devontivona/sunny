@@ -1,5 +1,5 @@
 import { openTasks } from '../../src/tasks/index.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { start } from 'workflow/api';
 import { runScheduledJob } from '../../workflows/scheduledJob.js';
@@ -12,6 +12,7 @@ import {
   teardownTestRuntime,
   type TestRuntimeCtx,
 } from './harness.js';
+import { setSpendSink, type SpendRecord } from '../../src/spend/record.js';
 import { makeChannelEvent } from '../factories.js';
 import { AppGateway } from '../../src/app-channel/gateway.js';
 import { appPerson } from '../../src/app-channel/people.js';
@@ -421,6 +422,72 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
     const [row] = await ctx.db.db.select().from(scheduleRuns).where(eq(scheduleRuns.id, runId));
     expect(row?.status).toBe('completed');
     expect(row?.output).toBe('dream: idle');
+  });
+
+  it('records what the run cost, under its own name, through the real model transport', async () => {
+    ctx = await setupTestRuntime();
+    const { runId } = await seedScheduleRun();
+    setTurnModel([]); // no script: the real OpenRouter model, over a fake network
+    const event = (data: object) => `data: ${JSON.stringify(data)}\n\n`;
+    const sse = [
+      event({
+        type: 'message_start',
+        message: { id: 'msg_1', model: 'm', usage: { input_tokens: 9, output_tokens: 0 } },
+      }),
+      event({
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'text', text: '' },
+      }),
+      event({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } }),
+      event({ type: 'content_block_stop', index: 0 }),
+      event({
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn' },
+        usage: { input_tokens: 9, output_tokens: 1, cost: 0.0042 },
+      }),
+      event({ type: 'message_stop' }),
+    ].join('');
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-key');
+    vi.stubGlobal(
+      'fetch',
+      async () =>
+        new Response(sse, {
+          headers: { 'content-type': 'text/event-stream', 'x-generation-id': 'gen-1' },
+        }),
+    );
+    const records: SpendRecord[] = [];
+    setSpendSink((r) => records.push(r));
+    try {
+      const run = await start(runScheduledJob, [
+        {
+          scheduleId: 'sched-1',
+          runId,
+          prompt: 'Say ok.',
+          ownerName: 'Devon',
+          label: 'morning-news',
+          audience: { kind: 'agent', mailbox: { by: 'person', person: 'Devon' } },
+        },
+      ]);
+      await run.returnValue;
+      expect(records).toMatchObject([
+        {
+          costUsd: 0.0042,
+          generationId: 'gen-1',
+          feature: 'scheduled-job',
+          source: {
+            kind: 'scheduled',
+            taskId: 'sched-1',
+            label: 'morning-news',
+            person: 'Devon',
+          },
+        },
+      ]);
+    } finally {
+      setSpendSink(undefined);
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('tasks: an unattended run suggests to its own person, and one for nobody must say who', async () => {
