@@ -56,6 +56,7 @@ export interface RunIdentity {
  *   - memory_write  → memory_write
  *   - credentials   → credential_manage (vault discovery/registration)
  *   - mcp           → mcp_manage + the enabled MCP servers' live tools
+ *   - web           → web_search, web_fetch (public internet only)
  *   - schedule      → schedule_create, cancel_run
  *   - delegate      → delegate_task
  *  How a run SPEAKS (its reply lane, `message` fan-out, send_image) is NOT a grant — it derives
@@ -69,6 +70,7 @@ export type Grant =
   | 'memory_write'
   | 'credentials'
   | 'mcp'
+  | 'web'
   | 'schedule'
   | 'delegate';
 
@@ -145,7 +147,8 @@ export function parseAudienceRef(ref: string): Audience | null {
   const rest = sep === -1 ? '' : a.slice(sep + 1);
   if (kind === 'person' && rest) return { kind: 'agent', mailbox: { by: 'person', person: rest } };
   if (kind === 'nobody' || kind === 'household') return { kind: 'nobody' };
-  if (kind === 'thread' && rest) return { kind: 'agent', mailbox: { by: 'thread', threadId: rest } };
+  if (kind === 'thread' && rest)
+    return { kind: 'agent', mailbox: { by: 'thread', threadId: rest } };
   return null;
 }
 
