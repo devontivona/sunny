@@ -33,6 +33,14 @@ shell technically can; that is accepted.)
 - Memory: `state/memory/accounts/<slug>/{USER,INDEX}.md` and `topics/`. `SUNNY.md` (how Sunny
   operates) is shared by owners; each member has their own. Dreaming runs per account and can write
   only to that account's memory.
+- Owners also share `state/memory/owners/topics/`: how-to and operations notes about this host and its
+  tools. Never readable by members, and never part of family memory.
+- Every schedule (standing file or row) names its account. Existing ones with no audience are given an
+  explicit owner at migration; afterwards a schedule with no account is refused, never run as Devon.
+  The cutover must not silently stop a job that runs today.
+- Migration mapping targets: an account, a family, `sunny`, or owners' topics, with splits by line
+  range checked against the file's hash, since Sunny edits these files daily. Rebuild each INDEX
+  from the result.
 - No automatic move of today's memory files. Devon approves the sorted list first. Until then the
   code must read the current layout for owners without loss.
 
