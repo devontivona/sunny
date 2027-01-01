@@ -1,5 +1,5 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { eq } from 'drizzle-orm';
+import { eq, type SQL } from 'drizzle-orm';
 import { mockEvent } from 'nitro/h3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '../server/routes/mobile/api/[...].js';
@@ -27,7 +27,7 @@ import { createApp } from '../src/apps/index.js';
 import { digest } from '../src/cli/dream.js';
 import type { SunnyConfig } from '../src/config/index.js';
 import { signSession } from '../src/dashboard/auth/session.js';
-import { accounts, appDevices, families, familyInvites } from '../src/db/schema.js';
+import { accounts, appDevices, families, familyInvites, familyMembers } from '../src/db/schema.js';
 import { leaveAllFamilies } from '../src/families/index.js';
 import { familiesNote } from '../src/families/note.js';
 import { passMessage } from '../src/families/relay.js';
@@ -458,11 +458,31 @@ describe('at the same time', () => {
   });
 
   it('a reload that began before someone left does not let them back in', async () => {
-    await Promise.all([
-      ...Array.from({ length: 5 }, () => refreshAccounts(t.db, config)),
-      call('Cleo', 'POST', `families/${camp}/leave`, {}),
-      ...Array.from({ length: 5 }, () => refreshAccounts(t.db, config)),
-    ]);
+    // It has read who is in what, and is slow to use it.
+    let hasRead = () => {};
+    const read = new Promise<void>((resolve) => (hasRead = resolve));
+    const slow = new Proxy(t.db, {
+      get: (db, key) =>
+        key !== 'select'
+          ? Reflect.get(db, key)
+          : () => ({
+              from: (table: typeof familyMembers) => {
+                const query = db.select().from(table);
+                if (table !== familyMembers) return query;
+                return {
+                  orderBy: async (by: SQL) => {
+                    const rows = await query.orderBy(by);
+                    hasRead();
+                    await new Promise((resolve) => setTimeout(resolve, 300));
+                    return rows;
+                  },
+                };
+              },
+            }),
+    });
+    const reload = refreshAccounts(slow, config);
+    await read;
+    await Promise.all([reload, call('Cleo', 'POST', `families/${camp}/leave`, {})]);
     expect(accountsOf(config).familiesOf(who('Cleo').id)).toEqual([]);
   });
 

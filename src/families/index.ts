@@ -238,8 +238,10 @@ export async function answerInvite(
       .from(familyInvites)
       .where(and(inArray(familyInvites.phone, actor.identities), eq(familyInvites.status, answer)));
     const before = mine.find((i) => i.id === inviteId);
-    const inIt = accountsOf(config).familiesOf(actor.id);
-    if (before && (!accept || inIt.some((f) => f.id === before.familyId))) return;
+    if (!before) throw missing;
+    // The first tap may be saved and not in the directory yet.
+    const inIt = (await refreshAccounts(db, config)).familiesOf(actor.id);
+    if (!accept || inIt.some((f) => f.id === before.familyId)) return;
     throw missing;
   }
   await db.transaction(async (tx) => {
