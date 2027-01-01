@@ -36,6 +36,11 @@ import {
   type AppListInput,
   type AppWriteInput,
 } from '../src/agent/tools/appSpecs.js';
+import {
+  WEB_TOOL_SPECS,
+  type WebFetchInput,
+  type WebSearchInput,
+} from '../src/agent/tools/webSpecs.js';
 import { RUNS_TOOL_SPECS } from '../src/agent/tools/scheduleSpecs.js';
 import {
   CREDENTIAL_MANAGE_SPEC,
@@ -640,10 +645,10 @@ export async function deliver(
   if (!speech.attachment) return send();
   const { scopeOf } = await import('../src/accounts/scope.js');
   const { sendableMedia } = await import('../src/app-channel/ownership.js');
-  let file: Awaited<ReturnType<typeof sendableMedia>>;
+  let pathOrUrl: string;
   try {
     const scope = await scopeOf(runtime, opts?.actor);
-    file = await sendableMedia(
+    pathOrUrl = await sendableMedia(
       runtime.db,
       runtime.config,
       scope.kind === 'account' ? scope.account : 'owners',
@@ -652,11 +657,7 @@ export async function deliver(
   } catch (err) {
     return { mediaError: err instanceof Error ? err.message : String(err) };
   }
-  try {
-    return await send({ ...speech.attachment, pathOrUrl: file.path });
-  } finally {
-    if (file.temporary) (await import('node:fs')).rmSync(file.path, { force: true });
-  }
+  return send({ ...speech.attachment, pathOrUrl });
 }
 
 type Runtime = Awaited<ReturnType<typeof import('../src/runtime.js').getRuntime>>;
@@ -759,8 +760,8 @@ function lastStepText(
   return stepNarrationText(steps.slice(-1)).trim();
 }
 
-/** Runtime plus the eval seam that stands in for tools that change the host (bash, file writes),
- *  so replaying a real conversation can't repeat its side effects. Never set in production. */
+/** Runtime plus the eval seam that stands in for tools that reach outside (bash, file writes, the
+ *  web), so replaying a real conversation can't repeat its side effects. Never set in production. */
 type HostToolRuntime = Awaited<ReturnType<typeof import('../src/runtime.js').getRuntime>> & {
   hostToolOverride?: (tool: string, args: unknown) => string;
 };
@@ -940,6 +941,32 @@ export async function appWriteStep(input: AppWriteInput, ref?: RunRef): Promise<
 
   const { execAppWrite } = await import('../src/agent/tools/apps.js');
   return asAccount(ref, 'owner', (rt, account) => execAppWrite(rt, account, input));
+}
+
+/** Search the web as a durable step. */
+export async function webSearchStep(input: WebSearchInput, ref?: RunRef): Promise<string> {
+  'use step';
+
+  const { execWebSearch, webDeps } = await import('../src/agent/tools/web.js');
+  const { resolverFromEnv } = await import('../src/credentials/index.js');
+  return asAccount(ref, 'anyone', (rt) => {
+    const { config, hostToolOverride } = rt as HostToolRuntime;
+    if (hostToolOverride) return hostToolOverride('web_search', input);
+    return execWebSearch(webDeps(config, resolverFromEnv()), input);
+  });
+}
+
+/** Read a public web page as a durable step. */
+export async function webFetchStep(input: WebFetchInput, ref?: RunRef): Promise<string> {
+  'use step';
+
+  const { execWebFetch, webDeps } = await import('../src/agent/tools/web.js');
+  const { resolverFromEnv } = await import('../src/credentials/index.js');
+  return asAccount(ref, 'anyone', (rt) => {
+    const { config, hostToolOverride } = rt as HostToolRuntime;
+    if (hostToolOverride) return hostToolOverride('web_fetch', input);
+    return execWebFetch(webDeps(config, resolverFromEnv()), input);
+  });
 }
 
 /** Read a memory topic doc as a durable step. */
@@ -1205,6 +1232,18 @@ export function grantTools(grants: Authority, ctx: GrantToolsCtx) {
           list_runs: tool({
             ...RUNS_TOOL_SPECS.list_runs,
             execute: () => listRunsStep(runsThreadId, ref),
+          }),
+        }
+      : {}),
+    ...(has('web')
+      ? {
+          web_search: tool({
+            ...WEB_TOOL_SPECS.web_search,
+            execute: (input: WebSearchInput) => webSearchStep(input, ref),
+          }),
+          web_fetch: tool({
+            ...WEB_TOOL_SPECS.web_fetch,
+            execute: (input: WebFetchInput) => webFetchStep(input, ref),
           }),
         }
       : {}),

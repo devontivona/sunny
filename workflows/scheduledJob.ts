@@ -222,6 +222,7 @@ async function buildSetup(
       label,
       memoryTools: grants.includes('memory_read') || grants.includes('memory_write'),
       hostTools: grants.includes('bash'),
+      web: grants.includes('web'),
       ...(reader && reader.id !== account.id ? { reader: accountName(reader) } : {}),
     }),
     modelId,

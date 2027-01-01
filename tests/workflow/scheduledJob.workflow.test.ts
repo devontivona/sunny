@@ -346,6 +346,33 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
     expect(window.some((m) => m.text.includes('(scheduled): Tagged 3 docs.'))).toBe(true);
   });
 
+  it('authority: the web grant reads the web without a shell, and never this network', async () => {
+    ctx = await setupTestRuntime();
+    const { runId } = await seedScheduleRun('nobody');
+    setTurnModel([
+      {
+        type: 'tool-call',
+        toolName: 'web_fetch',
+        input: JSON.stringify({ url: 'http://2130706433:5544/' }), // 127.0.0.1
+      },
+      { type: 'text', text: 'Could not open it.' },
+    ]);
+
+    const run = await start(runScheduledJob, [
+      {
+        scheduleId: 's',
+        runId,
+        prompt: 'check that page',
+        ownerName: 'Devon',
+        audience: { kind: 'nobody' },
+        authority: ['web'],
+      },
+    ]);
+    await run.returnValue;
+    expect(await run.status).toBe('completed');
+    expect(JSON.stringify(capturedPrompts().at(-1))).toContain('not on the public internet');
+  });
+
   it('dreaming shape (context-lifecycle): a silent run with the dream grants executes the sunny CLI over bash; idle outcome recorded', async () => {
     // The dreaming job is a PLAIN scheduled run — no dedicated workflow. This drives the
     // craft-style shape end-to-end: household/silent + authority ['memory_read',

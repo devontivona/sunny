@@ -97,7 +97,8 @@ export function attenuate(requested: Authority, parent: Authority): Authority {
   return requested.filter((g) => p.has(g));
 }
 
-/** The read-side preset: inspect without mutating. Safe enough for untrusted-content work. */
+/** The read-side preset: inspect without mutating. Safe enough for untrusted-content work, which is
+ *  why it has no `web`: a fetched address is a way to send out what the run has read. */
 export const READONLY_GRANTS: Authority = ['file_read', 'memory_read', 'runs_read'];
 
 /** The act-side preset: everything readonly has, plus host mutation and the registries. */
@@ -111,8 +112,7 @@ export const HOST_GRANTS: Authority = [
   'web',
 ];
 
-/** An owner's private chat: a spawn-derivation ROOT (run-audiences D-RA5). No `web`: owners have a
- *  shell. */
+/** An owner's private chat: a spawn-derivation ROOT (run-audiences D-RA5). */
 export const OWNER_AUTHORITY: Authority = [
   ...READONLY_GRANTS,
   'bash',
@@ -122,6 +122,7 @@ export const OWNER_AUTHORITY: Authority = [
   'delegate',
   'credentials',
   'mcp',
+  'web',
 ];
 
 /** A member's private chat. Nothing here reaches the host, and nothing derived from it can. */
@@ -143,11 +144,9 @@ export function authorityOf(role: AccountRole): Authority {
  * they also keep the grants no conversation has.
  */
 export function authorityNow(stored: Authority, account: Account, builtin = false): Authority {
-  return attenuate(stored, [
-    ...authorityOf(account.role),
-    'web',
-    ...(builtin ? ['dream'] : []),
-  ]).filter((g) => g !== 'schedule' && g !== 'delegate');
+  return attenuate(stored, [...authorityOf(account.role), ...(builtin ? ['dream'] : [])]).filter(
+    (g) => g !== 'schedule' && g !== 'delegate',
+  );
 }
 
 /** A group turn's root: memory only (no host reach, no spawning; design D5). Owners only. */

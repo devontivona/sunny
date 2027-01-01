@@ -325,6 +325,8 @@ export interface JobPromptOptions {
   memoryTools?: boolean;
   /** The run has the host tools (bash/file_read) — and so can act on skills. */
   hostTools?: boolean;
+  /** The run has web_search and web_fetch. */
+  web?: boolean;
 }
 
 /**
@@ -354,8 +356,13 @@ export function buildJobPrompt(
   if (opts.hostTools) {
     lines.push(
       `You have real tools — USE them, do not describe using them:`,
-      `- bash: your universal tool. Run CLIs, fetch URLs (curl), host a site (the devbox CLI),`,
-      `  inspect the filesystem. Web fetch = curl via bash.`,
+      `- bash: your universal tool. Run CLIs, host a site (the devbox CLI), inspect the`,
+      `  filesystem.${opts.web ? '' : ' To fetch a URL, use curl.'}`,
+      ...(opts.web
+        ? [
+            `- web_search / web_fetch: find and read public pages. Use curl only for APIs and files.`,
+          ]
+        : []),
       `- file_read: read a file's contents (line-numbered; window big files with offset/limit).`,
       `- file_write / file_edit: create or surgically edit files — prefer these over bash`,
       `  heredocs or sed for any file mutation.`,
