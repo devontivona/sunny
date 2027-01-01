@@ -54,6 +54,8 @@ const log = logger('accounts:erase');
 
 const SETTLE_MS = 3 * 60_000;
 const CHECK_EVERY_MS = 5 * 60_000;
+/** The app gives up on an answer after 20 seconds. */
+const ANSWER_WITHIN_MS = 8_000;
 
 export interface EraseDeps {
   db: Db;
@@ -64,10 +66,15 @@ export interface EraseDeps {
 }
 
 /**
- * Delete a member. Once this returns they are signed out everywhere and nothing runs for them, and
- * what is left to erase, if a step failed, is retried until it is gone. False: not a member.
+ * Delete a member. Once this returns they are signed out everywhere and no run of theirs takes
+ * another step. Erasing gets `waitMs`, then carries on without the caller; what fails or is cut
+ * short is retried until it is gone. False: not a member.
  */
-export async function deleteAccount(deps: EraseDeps, accountId: string): Promise<boolean> {
+export async function deleteAccount(
+  deps: EraseDeps,
+  accountId: string,
+  waitMs = ANSWER_WITHIN_MS,
+): Promise<boolean> {
   const { db, config } = deps;
   const marked = await db.transaction(async (tx) => {
     const [account] = await tx
@@ -86,12 +93,15 @@ export async function deleteAccount(deps: EraseDeps, accountId: string): Promise
   if (!marked) return false;
   await refreshAccounts(db, config);
   log.info('account deleted', { account: accountId });
-  await erase(deps, accountId).catch((err) =>
+  const erasing = erase(deps, accountId).catch((err) =>
     log.error('erasing did not finish; it will be tried again', {
       account: accountId,
       err: String(err),
     }),
   );
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([erasing, new Promise((done) => (timer = setTimeout(done, waitMs)))]);
+  clearTimeout(timer);
   return true;
 }
 
@@ -104,8 +114,8 @@ export async function finishErasures(deps: EraseDeps, settleMs = SETTLE_MS): Pro
     .where(and(eq(accounts.role, 'member'), isNotNull(accounts.deletedAt)));
   for (const { id, deletedAt } of unfinished) {
     try {
-      await erase(deps, id);
-      if (Date.now() - deletedAt!.getTime() < settleMs) continue;
+      const running = await erase(deps, id);
+      if (running || Date.now() - deletedAt!.getTime() < settleMs) continue;
       await deps.db.delete(accounts).where(eq(accounts.id, id));
       log.info('account erased', { account: id });
     } catch (err) {
@@ -139,9 +149,10 @@ async function revokeDevices(db: Db, accountId: string): Promise<void> {
 
 /**
  * One pass. Whatever says where something else is goes after it, so that a pass cut short leaves
- * nothing the next one can't find: files before their rows, and their phone number last.
+ * nothing the next one can't find: files before their rows, and their phone number last. Returns how
+ * many of their runs are still ending.
  */
-async function erase(deps: EraseDeps, accountId: string): Promise<void> {
+async function erase(deps: EraseDeps, accountId: string): Promise<number> {
   const { db, config, gateway, fileSchedules, history = workflowHistory(db) } = deps;
   const phones = (
     await db
@@ -196,8 +207,8 @@ async function erase(deps: EraseDeps, accountId: string): Promise<void> {
       (t) => typeof t === 'string' && inboxes.includes(t),
     );
   // If the engine's records can't be reached, the rest is still erased now.
-  const failed = await history.erase(theirs).then(
-    () => null,
+  const runs = await history.erase(theirs).then(
+    (running) => ({ running }),
     (err: unknown) => ({ err }),
   );
 
@@ -252,7 +263,8 @@ async function erase(deps: EraseDeps, accountId: string): Promise<void> {
   await db.delete(threadAccounts).where(eq(threadAccounts.accountId, accountId));
   await db.delete(accountIdentities).where(eq(accountIdentities.accountId, accountId));
   await refreshAccounts(db, config);
-  if (failed) throw failed.err;
+  if ('err' in runs) throw runs.err;
+  return runs.running;
 }
 
 async function eraseMedia(

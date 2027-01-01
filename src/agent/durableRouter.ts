@@ -61,7 +61,7 @@ export interface WelcomeLimits {
   typedInactivityMs: number;
 }
 
-const DEFAULT_WELCOME: WelcomeLimits = { attempts: 2, helloMs: 18_000, typedInactivityMs: 90_000 };
+const DEFAULT_WELCOME: WelcomeLimits = { attempts: 2, helloMs: 15_000, typedInactivityMs: 90_000 };
 
 /** How the serial worker bounds a turn that keeps FAILING (throwing / failing to start), so a
  *  deterministically-broken turn can't spin the loop forever — each fresh run re-answers from
