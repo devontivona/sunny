@@ -5,7 +5,7 @@ import { start } from 'workflow/api';
 import { runScheduledJob } from '../../workflows/scheduledJob.js';
 import { runConversation } from '../../workflows/conversation.js';
 import { FileScheduleRegistry } from '../../src/scheduler/index.js';
-import { schedules, scheduleRuns } from '../../src/db/schema.js';
+import { messages, schedules, scheduleRuns } from '../../src/db/schema.js';
 import {
   capturedPrompts,
   setTurnModel,
@@ -389,7 +389,9 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
   it('dreaming shape: one account, no shell, and only that account’s chats in the digest', async () => {
     ctx = await setupTestRuntime({ family: [{ name: 'Kate', identities: ['+17193146820'] }] });
     const kateThread = 'sendblue:owner:kate';
-    await ctx.store.appendInbound(makeChannelEvent({ text: 'the gift is a canoe' }));
+    await ctx.store.appendInbound(
+      makeChannelEvent({ messageId: 'gift', text: 'the gift is a canoe' }),
+    );
     await ctx.store.appendInbound(
       makeChannelEvent({
         threadId: kateThread,
@@ -400,6 +402,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
       }),
     );
     await claimThread(ctx.db.db, kateThread, '+17193146820');
+    await ctx.db.db.update(messages).set({ createdAt: new Date(Date.now() - 86_400_000) });
     const { runId } = await seedScheduleRun('nobody');
     // Only the builtin may dream, so this has to be it.
     const runtime = (await (globalThis as Record<symbol, unknown>)[
@@ -414,7 +417,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
         type: 'tool-call',
         toolName: 'dream_advance',
         // Devon's conversation, from Kate's dream.
-        input: JSON.stringify({ thread: 'sendblue:owner:contact', message: 'whatever' }),
+        input: JSON.stringify({ thread: 'sendblue:owner:contact', message: 'gift' }),
       },
       { type: 'text', text: 'dream: idle' },
     ]);
@@ -434,7 +437,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
     const digest = JSON.stringify(capturedPrompts()[1]);
     expect(digest).toContain('quilt class');
     expect(digest).not.toContain('canoe');
-    expect(JSON.stringify(capturedPrompts()[2])).toContain('ERROR');
+    expect(JSON.stringify(capturedPrompts()[2])).toContain('refused: no message');
     expect(ctx.gateway.sendCount).toBe(0);
     const [row] = await ctx.db.db.select().from(scheduleRuns).where(eq(scheduleRuns.id, runId));
     expect(row?.output).toBe('dream: idle');

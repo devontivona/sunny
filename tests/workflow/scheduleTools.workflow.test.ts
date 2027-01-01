@@ -284,8 +284,7 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
     expect(standing).toHaveLength(1);
     expect(standing[0]?.authority).toEqual(expect.arrayContaining(['bash', 'credentials', 'mcp']));
     expect(standing[0]?.accountId).toBe(KATE);
-    // Left to report to its own account, which is her.
-    expect(standing[0]?.audience).toBeNull();
+    expect(standing[0]?.audience).toBe(`person:${KATE}`); // unsaid, so its own account
   });
 
   it('authority: readonly preset stores only the read-side grants', async () => {
