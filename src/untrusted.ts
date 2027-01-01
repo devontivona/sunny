@@ -30,7 +30,7 @@ export const NAME_MAX = 40;
  *  look like a label or a quote. Empty when nothing is left. */
 export function cleanName(text: string, max = NAME_MAX): string {
   const line = visible(text.normalize('NFKC').replace(/\s/gu, ' '))
-    .replace(/[[\]{}<>()|"“”„«»`:\\/…]/gu, ' ')
+    .replace(/[[\]{}<>()|"“”„«»`:#\\/…]/gu, ' ')
     .replace(/\s+/gu, ' ')
     .trim();
   return [...line].slice(0, max).join('').trim();

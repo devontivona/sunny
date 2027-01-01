@@ -16,7 +16,7 @@ import {
   familyMembers,
   type AppRow,
 } from '../db/schema.js';
-import { removeFamilyMemory } from '../memory/index.js';
+import { eraseFamilyMemory } from '../memory/index.js';
 import { taskPerson } from '../tasks/index.js';
 import { cleanName } from '../untrusted.js';
 
@@ -276,7 +276,7 @@ export async function cancelInvite(
 }
 
 /** Invites this person could accept right now, newest last. */
-async function openInvites({ db, config }: FamilyDeps, actor: Account) {
+export async function openInvites({ db, config }: FamilyDeps, actor: Account) {
   if (actor.identities.length === 0) return [];
   const rows = await db
     .select()
@@ -414,6 +414,8 @@ async function depart(
         .select({ phone: familyInvites.phone })
         .from(familyInvites)
         .where(and(eq(familyInvites.familyId, familyId), eq(familyInvites.status, 'pending')));
+      // Notes first: cut short here, the family is still there to try again with.
+      await eraseFamilyMemory(config, familyId);
       await tx.delete(families).where(eq(families.id, familyId));
       return 'empty';
     }
@@ -450,7 +452,8 @@ async function depart(
   await refreshAccounts(db, config);
   const phones = uninvited.map((i) => i.phone);
   changed(deps, [...before, ...holdersOf(deps, phones)]);
-  if (result === 'empty') await removeFamilyMemory(config, familyId);
+  // Again, for anything written before the directory knew.
+  if (result === 'empty') await eraseFamilyMemory(config, familyId);
   return result !== 'not in it';
 }
 

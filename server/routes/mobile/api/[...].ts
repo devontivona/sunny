@@ -7,6 +7,7 @@ import { createEventStream, defineEventHandler, getRequestIP, type H3Event } fro
 import { AppAuth } from '../../../../src/app-channel/auth.js';
 import { asAppGateway } from '../../../../src/app-channel/gateway.js';
 import { accountsOf, OWNER_ACCOUNT_ID } from '../../../../src/accounts/directory.js';
+import { deleteAccount } from '../../../../src/accounts/erase.js';
 import { ownMediaPath, recordMedia } from '../../../../src/app-channel/ownership.js';
 import { appPerson, parsePhone } from '../../../../src/app-channel/people.js';
 import { signInRoute } from '../../../../src/app-channel/signIn.js';
@@ -177,14 +178,18 @@ export default defineEventHandler(async (event) => {
       });
       void auth.update(device.id, { lastSeenAt: new Date() });
       void app
-        .follow(
-          person.threadId,
-          device.id,
-          Number(url.searchParams.get('after')) || 0,
-          (e) => {
-            if (!closed) void stream.push(JSON.stringify(e));
-          },
-          { tasks: url.searchParams.has('tasks') },
+        .arrive(person)
+        .catch((err) => log.error('welcome failed', { err: String(err) }))
+        .then(() =>
+          app.follow(
+            person.threadId,
+            device.id,
+            Number(url.searchParams.get('after')) || 0,
+            (e) => {
+              if (!closed) void stream.push(JSON.stringify(e));
+            },
+            { tasks: url.searchParams.has('tasks'), close: () => void stream.close() },
+          ),
         )
         .then((unfollow) => {
           stop = unfollow;
@@ -270,6 +275,11 @@ export default defineEventHandler(async (event) => {
     }
     if (route === 'POST logout') {
       await auth.update(device.id, { revoked: true, pushToken: null });
+      return { ok: true };
+    }
+    if (route === 'DELETE account') {
+      if (!(await deleteAccount(await getRuntime(), person.accountId)))
+        return json(403, { error: 'You run this Sunny, so your account can’t be deleted here.' });
       return { ok: true };
     }
     return json(404, { error: 'not found' });

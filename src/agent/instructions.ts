@@ -67,3 +67,13 @@ export function assembleTurnInstructions(
     providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
   };
 }
+
+/** For people whose runs have no shell to read a clock with. Goes after the cached history. */
+export function clockNote(timezone: string, now = new Date()): string {
+  const local = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    dateStyle: 'full',
+    timeStyle: 'short',
+  }).format(now);
+  return `[CONTEXT: where they are it is now ${local} (${timezone}). Don't look the time up.]`;
+}

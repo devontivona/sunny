@@ -8,6 +8,9 @@ export interface SpendPerson {
   name: string;
 }
 
+/** Whose spending it was, once their account is gone. No name can look like this. */
+export const ERASED_PERSON = '(erased)';
+
 export function spendPerson({ id, name, identities }: Account): SpendPerson {
   const digits = identities[0]?.replace(/\D/g, '').slice(-2);
   return { id, name: name ?? (digits ? `New person ending ${digits}` : 'New person') };
@@ -20,6 +23,7 @@ export async function personForRun(
   config: SunnyConfig,
   run: { threadId?: string | null; person?: string | null },
 ): Promise<SpendPerson | null> {
+  if (run.person === ERASED_PERSON) return null;
   const directory = accountsOf(config);
   const account = run.person
     ? (directory.byId(run.person) ?? directory.resolveFrom(OWNER_ACCOUNT_ID, run.person))

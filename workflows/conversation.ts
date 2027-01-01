@@ -12,6 +12,7 @@ import { MEMBER_SEND_VIDEO_SPEC, SEND_VIDEO_SPEC } from '../src/agent/tools/send
 import { FAMILY_SPEC, type FamilyInput } from '../src/agent/tools/familySpecs.js';
 import { inline } from '../src/untrusted.js';
 import { WAIT_SPEC } from '../src/agent/tools/waitSpec.js';
+import { SET_NAME_SPEC } from '../src/agent/tools/setNameSpec.js';
 import { MEMBER_MESSAGE_SPEC, MESSAGE_SPEC } from '../src/agent/tools/messageSpec.js';
 import { RUNS_TOOL_SPECS, scheduleToolSpecs } from '../src/agent/tools/scheduleSpecs.js';
 import type { McpToolDef } from '../src/mcp/turnTools.js';
@@ -47,6 +48,7 @@ import { finalizeSpeech } from '../src/agent/voice.js';
 import {
   deliver,
   grantTools,
+  loadSteersStep,
   streamAgent,
   type SpokenText,
   type StreamAgentOpts,
@@ -108,6 +110,8 @@ interface PendingTurn {
   messages: ModelMessage[];
   windowUserIds: string[];
   hasUnanswered: boolean;
+  /** This turn only says hello to someone new, under this id. */
+  hello?: string;
 }
 
 export async function runConversation(input: ConversationInput): Promise<void> {
@@ -156,6 +160,8 @@ export async function runConversation(input: ConversationInput): Promise<void> {
     }),
     providerOptions: setup.providerOptions,
     messages: pending.messages,
+    // So that a hello is exactly one message.
+    ...(pending.hello ? { toolChoice: 'none' as const } : {}),
     steering: {
       inboxThreadId: threadId,
       isGroup,
@@ -192,6 +198,7 @@ export async function runConversation(input: ConversationInput): Promise<void> {
   // work still in context. Silence stays available: this is a check, not a forced reply.
   if (
     direct &&
+    !pending.hello &&
     endedWithoutClosing(steps) &&
     (await askedByPersonStep(threadId, [...pending.windowUserIds, ...foldedIds]))
   ) {
@@ -215,6 +222,12 @@ export async function runConversation(input: ConversationInput): Promise<void> {
     foldedIds = [...foldedIds, ...second.foldedIds];
     usage = addUsage(usage, second.usage);
     result = second.result;
+  }
+
+  // They wrote while the hello was being written: start over, so one reply does both.
+  if (pending.hello) {
+    const typed = await loadSteersStep(threadId, pending.windowUserIds, isGroup);
+    if (typed.ids.length > 0) return;
   }
 
   const answered = await finalizeTurn({
@@ -246,6 +259,7 @@ export async function runConversation(input: ConversationInput): Promise<void> {
     priorMessages: pending.messages,
     translatorUpdates: first.translatorUpdates,
     spoken,
+    hello: pending.hello,
   });
   // Only mark answered when the turn actually produced a deliverable outcome (a reply, a
   // delivered backstop, deliberate silence, or tool work). A turn that delivered nothing
@@ -348,8 +362,11 @@ async function finalizeTurn(args: {
   translatorUpdates: { text: string; step: number }[];
   /** Text already sent mid-turn (`speechMode: 'direct'`; already delivered). */
   spoken: SpokenText[];
+  /** Send the reply at most once, under this id. Silence is then not an answer. */
+  hello?: string;
 }): Promise<boolean> {
-  const { threadId, subject, setup, priorMessages } = args;
+  const { threadId, subject, setup, priorMessages, hello } = args;
+  const sendAs = hello ? { id: hello } : undefined;
   // Relayed translator updates persist at their TRUE chronological position: an update
   // triggered at step N was texted before step N generated, so its `data-translator` part
   // is inserted before that step's parts (2026-07-05: the old post-hoc "after the last
@@ -397,7 +414,7 @@ async function finalizeTurn(args: {
   if (delivered === 'text') {
     // One message per reply (2026-07-05: bubble-splitting on blank lines was too noisy —
     // a multi-paragraph reply arrives as a single text).
-    await deliver(chatAudience(threadId), finalText);
+    await deliver(chatAudience(threadId), finalText, undefined, sendAs);
     sent = true;
   } else if (delivered === 'fallback_text') {
     // Abnormal turn end: the turn narrated work but never wrote the reply (step limit,
@@ -408,7 +425,7 @@ async function finalizeTurn(args: {
     recovered = true;
     const recoveryText = await recoverDelivery(threadId, subject, priorMessages, interim);
     if (recoveryText) {
-      await deliver(chatAudience(threadId), recoveryText);
+      await deliver(chatAudience(threadId), recoveryText, undefined, sendAs);
       // Recorded as a PLAIN TEXT part — never a synthetic tool part (tool_use id hygiene).
       // Replayed as history it reads as the turn's final reply text, so the persisted
       // precedent reinforces the correct shape (the PR #30 self-reinforcement argument).
@@ -467,7 +484,7 @@ async function finalizeTurn(args: {
   //  - a failed backstop → NOT answered, even if the turn did tool work (no reply reached the user).
   //  - tool activity but no text/sentinel (e.g. an image sent via a tool) → answered (work landed).
   //  - nothing deliverable at all → NOT answered.
-  if (sent || speech.sentinel) return true;
+  if (sent || (speech.sentinel && !hello)) return true;
   if (backstopFailed) return false;
   if (parts.some((p) => p.type.startsWith('tool-'))) return true;
   return false;
@@ -560,6 +577,11 @@ export function buildTools(ctx: {
       mcpTools,
       ...(isGroup ? {} : { tasks: { unattended: false } }),
     }),
+    ...(!owner && !isGroup
+      ? {
+          set_name: tool({ ...SET_NAME_SPEC, execute: ({ name }) => setNameStep(name, ref) }),
+        }
+      : {}),
     // Delegation (durable-subagents): spawn an isolated child that reports back, and steer one
     // that is still working. Non-blocking — a child's report arrives as a later inbound the
     // router folds into a fresh turn (D-DS2/3/4). Owners only: a child acts with host reach.
@@ -716,11 +738,22 @@ async function loadPending(
   const { fileNamer } = await import('../src/app-channel/ownership.js');
   const { familiesNote } = await import('../src/families/note.js');
   const { scopeOf } = await import('../src/accounts/scope.js');
+  const { clockNote } = await import('../src/agent/instructions.js');
+  const { settleHello, welcomeContext } = await import('../src/accounts/welcome.js');
   const runtime = await getRuntime();
   const { store, config, db } = runtime;
   const account = isGroup ? null : await accountOfThread(db, config, threadId);
   if (!isGroup && !account) return { messages: [], windowUserIds: [], hasUnanswered: false };
+  if (account?.role === 'member') await settleHello(db, store, account.id);
   const window = await store.recentWindow(threadId);
+  // Derive the mark-answered id set from the SAME window snapshot the prompt was built from
+  // (R6). A second `windowUserIds` query is a separate DB read: a message inserted in the gap
+  // could land in that query but NOT in the prompt window — then it would be excluded from
+  // steering (in baseExcludeIds) AND stamped answered by `markAnswered`, silently dropped
+  // without ever being seen. Deriving from `window` guarantees a message not in the prompt can
+  // never be marked answered; a gap arrival stays unprocessed and is picked up next turn.
+  const windowUserIds = window.filter((m) => m.role === 'user').map((m) => m.messageId);
+  let hello: string | undefined;
   let messages = trimTrailingNonUser(
     await toModelMessages(window, isGroup, {
       // Read-time rendering of persisted translator updates (text-delivery Phase 3):
@@ -744,16 +777,14 @@ async function loadPending(
     const person = account && taskPerson(account);
     const note = person && openTasksNote(person.name, await openTasks(db, person.key));
     if (note) messages.push({ role: 'user', content: note });
+    if (account?.role === 'member')
+      messages.push({ role: 'user', content: clockNote(account.timezone) });
+    const welcome = account && (await welcomeContext(db, config, store, account, windowUserIds));
+    if (welcome) messages.push({ role: 'user', content: welcome.note });
+    hello = welcome?.hello;
   }
-  // Derive the mark-answered id set from the SAME window snapshot the prompt was built from
-  // (R6). A second `windowUserIds` query is a separate DB read: a message inserted in the gap
-  // could land in that query but NOT in the prompt window — then it would be excluded from
-  // steering (in baseExcludeIds) AND stamped answered by `markAnswered`, silently dropped
-  // without ever being seen. Deriving from `window` guarantees a message not in the prompt can
-  // never be marked answered; a gap arrival stays unprocessed and is picked up next turn.
-  const windowUserIds = window.filter((m) => m.role === 'user').map((m) => m.messageId);
   const hasUnanswered = await store.hasUnansweredInbound(threadId);
-  return { messages, windowUserIds, hasUnanswered };
+  return { messages, windowUserIds, hasUnanswered, ...(hello ? { hello } : {}) };
 }
 
 /**
@@ -925,6 +956,23 @@ async function recoverDelivery(
       err: String(err),
     });
     return '';
+  }
+}
+
+async function setNameStep(name: string, ref?: RunRef): Promise<string> {
+  'use step';
+
+  const { getRuntime } = await import('../src/runtime.js');
+  const { accountOf, NoAccountError } = await import('../src/accounts/index.js');
+  const { saveName } = await import('../src/accounts/welcome.js');
+  const rt = await getRuntime();
+  try {
+    const account = await accountOf(rt, ref);
+    if (account.role !== 'member') return 'ERROR: their name comes from config.json.';
+    return await saveName(rt.db, rt.config, account, name);
+  } catch (err) {
+    if (err instanceof NoAccountError) return `ERROR: ${err.message}`;
+    throw err;
   }
 }
 

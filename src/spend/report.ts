@@ -5,7 +5,7 @@ import type { Db } from '../db/client.js';
 import { accounts, modelCalls, spendReadings, type ModelCallRow } from '../db/schema.js';
 import { isGroupThreadId } from '../gateway/threadId.js';
 import { priceUnpricedCalls, takeReading } from './ledger.js';
-import { personForRun, spendPerson, type SpendPerson } from './person.js';
+import { ERASED_PERSON, personForRun, spendPerson, type SpendPerson } from './person.js';
 
 /**
  * The daily spending message, written and sent by code alone (the `spending` schedule): no model
@@ -74,16 +74,20 @@ function describe(call: ModelCallRow, person: SpendPerson | null): Named | null 
     ? { key: person.id, name: name || 'Someone without a name' }
     : !threadId && !call.person
       ? { key: 'sunny', name: "Sunny's own upkeep" }
-      : threadId && isGroupThreadId(threadId)
-        ? { key: 'group', name: 'Group chats' }
-        : threadId?.startsWith('loopback:')
-          ? { key: 'test', name: 'Test channel' }
-          : { key: 'unknown', name: 'Someone not on the list' };
+      : call.person === ERASED_PERSON
+        ? { key: 'erased', name: 'Deleted accounts' }
+        : threadId && isGroupThreadId(threadId)
+          ? { key: 'group', name: 'Group chats' }
+          : threadId?.startsWith('loopback:')
+            ? { key: 'test', name: 'Test channel' }
+            : { key: 'unknown', name: 'Someone not on the list' };
 
   if (call.kind === 'chat') {
     const chat = person
       ? `chat with ${name || 'someone without a name'}`
-      : { group: 'group chats', test: 'test chats' }[who.key];
+      : { group: 'group chats', test: 'test chats', erased: 'chats with deleted accounts' }[
+          who.key
+        ];
     return {
       who,
       task: {

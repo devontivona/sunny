@@ -198,6 +198,21 @@ function serialize<T>(fn: () => T | Promise<T>): Promise<T> {
   return next;
 }
 
+/** Erase what Sunny remembers for an account. Earlier versions stay in the state repo's history. */
+export const eraseAccountMemory = (config: SunnyConfig, accountId: string) =>
+  eraseDir(config, accountMemoryDir(config.runtimeDir, accountId));
+
+export const eraseFamilyMemory = (config: SunnyConfig, familyId: string) =>
+  eraseDir(config, familyMemoryDir(config.runtimeDir, familyId));
+
+function eraseDir(config: SunnyConfig, dir: string): Promise<void> {
+  return serialize(async () => {
+    if (!existsSync(dir)) return;
+    rmSync(dir, { recursive: true, force: true });
+    await commitState(config.runtimeDir, 'memory: erase', ['memory/']);
+  });
+}
+
 export type WriteAction = 'add' | 'replace' | 'remove';
 
 export interface MemoryWriteInput {
@@ -622,16 +637,6 @@ export function applyFamilyWrite(
     const by = scope.kind === 'account' ? scope.account.id : 'a group chat';
     await commitState(config.runtimeDir, `memory: ${by} ${input.action} ${label}`, ['memory/']);
     return `ok: ${input.action} on ${label}, which everyone in ${inline(family.name)} can read${note}`;
-  });
-}
-
-/** After its last member left. What was there stays in the state repo's history. */
-export function removeFamilyMemory(config: SunnyConfig, familyId: string): Promise<void> {
-  return serialize(async () => {
-    const dir = familyMemoryDir(config.runtimeDir, familyId);
-    if (!existsSync(dir)) return;
-    rmSync(dir, { recursive: true });
-    await commitState(config.runtimeDir, `memory: family ${familyId} is empty`, ['memory/']);
   });
 }
 

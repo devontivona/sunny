@@ -127,6 +127,8 @@ export interface StreamAgentOpts {
    * text a run ENDS on is not sent here: the caller owns the terminal reply.
    */
   speak?: (text: string) => Promise<boolean>;
+  /** `none`: this run only speaks. */
+  toolChoice?: 'none';
   /** Stream chunks to the run's live pane (default). `streamReporter`'s resume turns it off,
    *  because the first pass already closed the run's stream. */
   live?: boolean;
@@ -259,6 +261,7 @@ export async function streamAgent(opts: StreamAgentOpts): Promise<{
         steps.length >= stepLimit ||
         (budget != null && estimateStepsCostUsd(steps, budget.rates) >= budget.usd),
       telemetry: { isEnabled: false },
+      ...(opts.toolChoice ? { toolChoice: opts.toolChoice } : {}),
       ...(opts.speak ? { onToolExecutionStart: () => speakNewText() } : {}),
       prepareStep: async ({ stepNumber, messages, steps }) => {
         liveSteps = steps;
@@ -581,7 +584,7 @@ export async function deliver(
   from?: RunIdentity,
   /** `actor`: whose run is sending. An attachment without one is refused, because what a run may
    *  send depends on who it works for. */
-  opts?: { persist?: boolean; actor?: RunRef },
+  opts?: { persist?: boolean; actor?: RunRef; id?: string },
 ): Promise<SendResult | undefined> {
   'use step';
 
@@ -640,7 +643,7 @@ export async function deliver(
     runtime.gateway.send(
       threadId,
       { text: speech.text, ...(attachment ? { attachment } : {}) },
-      { persist: opts?.persist ?? false },
+      { persist: opts?.persist ?? false, ...(opts?.id ? { id: opts.id } : {}) },
     );
   if (!speech.attachment) return send();
   const { scopeOf } = await import('../src/accounts/scope.js');
