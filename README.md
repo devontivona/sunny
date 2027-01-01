@@ -206,10 +206,11 @@ credential registry and one set of MCP servers (`configFor`); members have neith
   schedule, so none stops.
 - **Welcome** (`src/accounts/welcome.ts`): a member's first connection, or first message, sets
   `welcomed_at` and queues one turn in the same transaction. The hello has a fixed id, so it is sent
-  at most once. If two tries of 18 seconds fail, Sunny says a plain hello instead.
+  at most once. If two tries of 15 seconds fail, Sunny says a plain hello instead.
 - **Deletion** (`src/accounts/erase.ts`, `DELETE account`, members only): signs the devices out, stops
   runs and schedules, then erases. It picks up where it left off at startup and every 5 minutes. Add
-  a new private thing there and to `tests/erase.integration.test.ts`. Git history of the state repo,
+  a new private thing there and to `tests/erase.integration.test.ts`. After changing it, or the
+  workflow packages, run `tests/workflow/erasePostgres.workflow.test.ts` too (its header says how). Git history of the state repo,
   backups and Langfuse traces keep what they already have.
 
 ## Capability model — authority × audience

@@ -26,8 +26,14 @@ describe('deleting an account mid-turn', () => {
     // In production the engine keeps its records here; in tests it uses files.
     await db.execute(sql`create schema workflow`);
     await db.execute(sql`create table workflow.workflow_runs (id text)`);
+    await db.execute(sql`create schema graphile_worker`);
+    await db.execute(
+      sql`create table graphile_worker._private_jobs (payload json, locked_at timestamptz)`,
+    );
     for (const part of PARTS)
-      await db.execute(sql`create table ${sql.raw(`workflow.workflow_${part}`)} (run_id text)`);
+      await db.execute(
+        sql`create table ${sql.raw(`workflow.workflow_${part}`)} (run_id text, status text)`,
+      );
 
     const ids: string[] = [];
     const turns: string[] = [];
