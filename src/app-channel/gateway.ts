@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DataUIPart } from 'ai';
-import { and, asc, desc, eq, gt, isNotNull, lt } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, isNotNull, lt } from 'drizzle-orm';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
 import { appDevices, appMessages, type AppMessageRow } from '../db/schema.js';
@@ -21,6 +21,7 @@ import { LiveFolder, type AppEvent } from './live.js';
 import { attachmentRef, appMediaPath, importOutbound, type AppMedia } from './media.js';
 import { appPerson, type AppPerson } from './people.js';
 import { sendPush } from './push.js';
+import { transcribe } from './transcribe.js';
 
 const log = logger('gateway:app');
 
@@ -40,6 +41,23 @@ export type AppPart = DataUIPart<{
   /** Something they did to `task` in the Tasks tab. */
   'task-action': { action: 'create' | 'start' | 'reopen' | 'done' | 'dismiss'; note?: string };
 }>;
+/** A voice memo nobody has listened to yet. */
+const unheard = (m: AppMedia) =>
+  m.kind === 'audio' && m.transcript === undefined && !m.untranscribed;
+
+/** How a message reads to Sunny. */
+function toSunny(message: AppMessage): string {
+  const memos = message.media
+    .filter((m) => m.kind === 'audio' && m.transcript)
+    .map((m) => {
+      const s = Math.round(m.duration ?? 0);
+      const length = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+      return `[Voice memo, ${length}. Transcribed by software, so expect a few misheard words, above all names]\n${m.transcript}`;
+    });
+  const about = message.task && `[About the task "${message.task.title}" (${message.task.id})]`;
+  return [about, ...memos, message.text].filter(Boolean).join('\n');
+}
+
 export interface MessageTask {
   id: string;
   title: string;
@@ -81,6 +99,8 @@ export class AppGateway implements Gateway {
   >();
   private readonly sentAt = new Map<string, number>();
   private readonly sendChain = new Map<string, Promise<unknown>>();
+  /** Per thread: memos being listened to, and what was sent after them. */
+  private readonly hearing = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly deps: {
@@ -88,6 +108,7 @@ export class AppGateway implements Gateway {
       store: ConversationStore;
       db: Db;
       push?: typeof sendPush;
+      transcribe?: typeof transcribe;
     },
   ) {}
 
@@ -115,6 +136,7 @@ export class AppGateway implements Gateway {
     for (const { threadId } of people)
       getLiveBus().subscribeThread(threadId, (ev) => this.liveFor(threadId).handle(ev));
     if (people.length === 0) log.warn('no one can sign in to the app', { owner: owner.name });
+    for (const person of people) await this.resumeHearing(person);
     log.info('Sunny app channel ready');
   }
 
@@ -130,7 +152,7 @@ export class AppGateway implements Gateway {
     input: { id: string; text: string; media: AppMedia[]; task?: MessageTask | null },
   ): Promise<AppMessage> {
     const { threadId } = person;
-    const { config, store, db } = this.deps;
+    const { db } = this.deps;
     const [row] = await db
       .insert(appMessages)
       .values({
@@ -152,23 +174,109 @@ export class AppGateway implements Gateway {
           .where(and(eq(appMessages.id, input.id), eq(appMessages.threadId, threadId)))
       )[0];
     if (!saved) throw new Error('message id belongs to another conversation');
-    const message = toMessage(saved);
-    const text = message.task
-      ? `[About the task "${message.task.title}" (${message.task.id})]\n${message.text}`
-      : message.text;
-    const event = this.inboundEvent(person, input.id, text, saved.createdAt);
-    // Also deduped, and run even on a retry: a crash between the two inserts must not lose it.
-    const isNew = await store.appendInbound(
-      event,
-      message.media.map((m) => attachmentRef(config.runtimeDir, m)),
-    );
-    if (isNew) {
-      this.emit(threadId, { type: 'message', message });
-      this.liveFor(threadId).asked(message.task);
-      this.liveFor(threadId).setTyping(true);
-      this.handle(event);
+    let message = toMessage(saved);
+    const again = message.media.some((m) => m.untranscribed);
+    if (again)
+      message = await this.setMedia(
+        message,
+        message.media.map(({ untranscribed: _, ...m }) => m),
+      );
+    if (!message.media.some(unheard) && !this.hearing.has(threadId)) {
+      if (await this.hand(person, message)) this.emit(threadId, { type: 'message', message });
+      return message;
     }
+    // Sunny hears things in the order they were said, so this waits for any memo before it.
+    if (row || again) this.emit(threadId, { type: 'message', message });
+    this.hear(person, message.id);
     return message;
+  }
+
+  /** Give Sunny a message. Deduped, so it is safe to repeat; false = Sunny already had it. */
+  private async hand(person: AppPerson, message: AppMessage): Promise<boolean> {
+    const { threadId } = person;
+    const event = this.inboundEvent(
+      person,
+      message.id,
+      toSunny(message),
+      new Date(message.createdAt),
+    );
+    const isNew = await this.deps.store.appendInbound(
+      event,
+      message.media.map((m) => attachmentRef(this.deps.config.runtimeDir, m)),
+    );
+    if (!isNew) return false;
+    this.liveFor(threadId).asked(message.task);
+    this.liveFor(threadId).setTyping(true);
+    this.handle(event);
+    return true;
+  }
+
+  private async setMedia(message: AppMessage, media: AppMedia[]): Promise<AppMessage> {
+    await this.deps.db.update(appMessages).set({ media }).where(eq(appMessages.id, message.id));
+    return { ...message, media };
+  }
+
+  /** In the background, in order: turn a message's memos into text, then give it to Sunny. */
+  private hear(person: AppPerson, id: string): void {
+    const { threadId } = person;
+    const job = runSerial(this.hearing, threadId, async () => {
+      const [row] = await this.deps.db.select().from(appMessages).where(eq(appMessages.id, id));
+      if (!row) return;
+      let message = toMessage(row);
+      const waiting = message.media.some(unheard);
+      const media: AppMedia[] = [];
+      for (const m of message.media) media.push(unheard(m) ? await this.listen(m) : m);
+      message = { ...message, media };
+      const failed = media.some((m) => m.untranscribed);
+      const silent =
+        !message.text &&
+        media.length > 0 &&
+        media.every((m) => m.kind === 'audio' && !m.transcript);
+      // Before the transcript is saved: until then, a restart starts this message over.
+      if (!failed && !silent) await this.hand(person, message);
+      if (!waiting) return;
+      await this.setMedia(message, media);
+      this.emit(threadId, { type: 'message', message });
+      if (failed)
+        void this.notify(threadId, 'I couldn’t make out your voice memo. Open it to retry.');
+    })
+      .catch((err) => log.error('voice memo lost its way', { id, err: String(err) }))
+      .finally(() => {
+        if (this.hearing.get(threadId) === tail) this.hearing.delete(threadId);
+      });
+    const tail = this.hearing.get(threadId);
+    void job;
+  }
+
+  private async listen(m: AppMedia): Promise<AppMedia> {
+    const { runtimeDir } = this.deps.config;
+    const path = appMediaPath(runtimeDir, m.id);
+    try {
+      if (!path) throw new Error('the file is gone');
+      const text = await (this.deps.transcribe ?? transcribe)(runtimeDir, path);
+      return { ...m, transcript: sanitizePgText(text) };
+    } catch (err) {
+      log.error('transcription failed', { media: m.id, err: String(err) });
+      return { ...m, untranscribed: true };
+    }
+  }
+
+  /** Pick up a memo that a restart cut off, and whatever was sent after it. */
+  private async resumeHearing(person: AppPerson): Promise<void> {
+    const rows = await this.deps.db
+      .select()
+      .from(appMessages)
+      .where(
+        and(
+          eq(appMessages.threadId, person.threadId),
+          eq(appMessages.role, 'user'),
+          gte(appMessages.createdAt, new Date(Date.now() - 86_400_000)),
+        ),
+      )
+      .orderBy(asc(appMessages.seq));
+    const first = rows.findIndex((r) => toMessage(r).media.some(unheard));
+    if (first < 0) return;
+    for (const r of rows.slice(first)) if (!toMessage(r).parts.length) this.hear(person, r.id);
   }
 
   /**

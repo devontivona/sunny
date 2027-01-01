@@ -13,6 +13,7 @@ import { AuthStore } from '../dashboard/auth/store.js';
 import { accessRequests, appDevices, messages } from '../db/schema.js';
 import { videoSheetPath } from '../gateway/media.js';
 import { ConversationStore } from '../gateway/store.js';
+import type { ChannelEvent } from '../gateway/types.js';
 import { getLiveBus } from '../observability/live.js';
 import { AppAuth } from './auth.js';
 import { AppGateway } from './gateway.js';
@@ -32,7 +33,8 @@ let tdb: TestDb;
 let dir: string;
 let app: AppGateway;
 const push = vi.fn(async (_tokens: string[], _body: string): Promise<string[]> => []);
-const inbound = vi.fn(async () => {});
+const inbound = vi.fn(async (_event: ChannelEvent) => {});
+const transcribe = vi.fn(async (_dir: string, _path: string) => 'book the ferry');
 
 const ffmpeg = (...args: string[]) => execFileSync('ffmpeg', ['-v', 'error', '-y', ...args]);
 const makeVideo = (path: string) =>
@@ -47,18 +49,25 @@ const makeVideo = (path: string) =>
   );
 const makeImage = (path: string) => execFileSync('convert', ['-size', '60x40', 'xc:orange', path]);
 
+function newApp() {
+  const gateway = new AppGateway({
+    config: { ...config, runtimeDir: dir },
+    store: new ConversationStore(tdb.db, 30),
+    db: tdb.db,
+    push,
+    transcribe,
+  });
+  gateway.onInbound(inbound);
+  return gateway;
+}
+
 beforeEach(async () => {
   tdb = await createTestDb();
   dir = mkdtempSync(join(tmpdir(), 'sunny-app-'));
   push.mockClear();
   inbound.mockClear();
-  app = new AppGateway({
-    config: { ...config, runtimeDir: dir },
-    store: new ConversationStore(tdb.db, 30),
-    db: tdb.db,
-    push,
-  });
-  app.onInbound(inbound);
+  transcribe.mockReset().mockResolvedValue('book the ferry');
+  app = newApp();
 });
 afterEach(async () => {
   await tdb.teardown();
@@ -284,6 +293,91 @@ describe('media', () => {
     expect(parseRange('bytes=-10', 100)).toEqual({ start: 90, end: 99 });
     expect(parseRange('bytes=100-', 100)).toBe('invalid');
     expect(parseRange(null, 100)).toBeNull();
+  });
+});
+
+describe('voice memos', () => {
+  const memo = async () => {
+    const path = newMediaPath(dir, 'audio/mp4');
+    ffmpeg('-f', 'lavfi', '-i', 'sine=duration=2', path);
+    return finishMedia(path, 'memo.m4a');
+  };
+  /** What Sunny was told, in order. */
+  const heard = async () => inbound.mock.calls.map(([event]) => event.text);
+
+  it('shows at once, then reaches Sunny as words', async () => {
+    const seen: AppEvent[] = [];
+    await app.follow(OWNER_THREAD, 'd', 0, (e) => seen.push(e));
+    const media = await memo();
+    expect(media).toMatchObject({ kind: 'audio', mediaType: 'audio/mp4' });
+    expect(media.duration).toBeCloseTo(2, 0);
+    const sent = await app.receive(owner, { id: 'memo-1', text: '', media: [media] });
+    expect(sent.media[0]!.transcript).toBeUndefined();
+    await vi.waitFor(() => expect(seen.filter((e) => e.type === 'message')).toHaveLength(2));
+    expect((await app.history(OWNER_THREAD, 10))[0]!.media[0]!.transcript).toBe('book the ferry');
+    expect(await heard()).toEqual([
+      expect.stringMatching(/^\[Voice memo, 0:02.*\]\nbook the ferry$/),
+    ]);
+    expect(inbound).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps what was sent after it in order', async () => {
+    let finish!: (text: string) => void;
+    transcribe.mockReturnValueOnce(new Promise((r) => (finish = r)));
+    await app.receive(owner, { id: 'memo-1', text: '', media: [await memo()] });
+    await app.receive(owner, { id: 'after-1', text: 'and a taxi', media: [] });
+    expect(await heard()).toEqual([]);
+    finish('book the ferry');
+    await vi.waitFor(async () => expect(await heard()).toHaveLength(2));
+    expect((await heard())[1]).toBe('and a taxi');
+    // Nothing left to wait for.
+    await vi.waitFor(async () => {
+      expect((await app.history(OWNER_THREAD, 10))[0]!.media[0]!.transcript).toBeTruthy();
+    });
+  });
+
+  it('can be sent again when transcribing it failed', async () => {
+    transcribe.mockRejectedValueOnce(new Error('no model'));
+    const input = { id: 'memo-1', text: '', media: [await memo()] };
+    await app.receive(owner, input);
+    const shown = async () => (await app.history(OWNER_THREAD, 10))[0]!.media[0]!;
+    await vi.waitFor(async () => expect((await shown()).untranscribed).toBe(true));
+    expect(inbound).not.toHaveBeenCalled();
+    await app.receive(owner, input);
+    await vi.waitFor(async () => expect((await shown()).transcript).toBe('book the ferry'));
+    expect((await shown()).untranscribed).toBeUndefined();
+    expect(inbound).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wake Sunny for silence', async () => {
+    transcribe.mockResolvedValueOnce('');
+    await app.receive(owner, { id: 'memo-1', text: '', media: [await memo()] });
+    await vi.waitFor(async () =>
+      expect((await app.history(OWNER_THREAD, 10))[0]!.media[0]!.transcript).toBe(''),
+    );
+    expect(inbound).not.toHaveBeenCalled();
+  });
+
+  it('survives a restart, once', async () => {
+    transcribe.mockReturnValueOnce(new Promise(() => {}));
+    await app.receive(owner, { id: 'memo-1', text: '', media: [await memo()] });
+    await app.receive(owner, { id: 'after-1', text: 'and a taxi', media: [] });
+    await newApp().start();
+    await vi.waitFor(async () => expect(await heard()).toHaveLength(2));
+    expect((await heard())[0]).toContain('book the ferry');
+    await vi.waitFor(async () =>
+      expect((await app.history(OWNER_THREAD, 10))[0]!.media[0]!.transcript).toBeTruthy(),
+    );
+    await newApp().start();
+    expect(transcribe).toHaveBeenCalledTimes(2);
+    expect(inbound).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a file with no sound in it', async () => {
+    const path = newMediaPath(dir, 'audio/mp4');
+    writeFileSync(path, 'not audio');
+    await expect(finishMedia(path, 'x.m4a')).rejects.toThrow(/not a readable audio/);
+    expect(existsSync(path)).toBe(false);
   });
 });
 
