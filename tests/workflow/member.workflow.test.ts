@@ -41,6 +41,7 @@ const MEMBER_TOOLS = [
   'schedule_create',
   'send_image',
   'send_video',
+  'set_name',
   'task_list',
   'task_write',
   'wait',
@@ -107,6 +108,7 @@ describe('a member’s run', () => {
       'schedule_create',
       'send_image',
       'send_video',
+      'set_name',
       'wait',
     ];
     expect(names(fired)).toEqual(MEMBER_TOOLS.filter((t) => !chatOnly.includes(t)));

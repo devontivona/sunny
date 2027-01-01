@@ -201,6 +201,13 @@ too.
   approved list, both owners still read the older shared INDEX and topics.
 - A schedule with no account is refused. The first start with accounts names one for each older
   schedule, so none stops.
+- **Welcome** (`src/accounts/welcome.ts`): a member's first connection, or first message, sets
+  `welcomed_at` and queues one turn in the same transaction. The hello has a fixed id, so it is sent
+  at most once. If two tries of 18 seconds fail, Sunny says a plain hello instead.
+- **Deletion** (`src/accounts/erase.ts`, `DELETE account`, members only): signs the devices out, stops
+  runs and schedules, then erases. It picks up where it left off at startup and every 5 minutes. Add
+  a new private thing there and to `tests/erase.integration.test.ts`. Git history of the state repo,
+  backups and Langfuse traces keep what they already have.
 
 ## Capability model — authority × audience
 

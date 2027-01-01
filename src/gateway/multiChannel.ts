@@ -81,7 +81,7 @@ export class MultiChannelGateway implements Gateway {
   send(
     threadId: string,
     message: OutboundMessage,
-    opts?: { persist?: boolean },
+    opts?: { persist?: boolean; id?: string },
   ): Promise<SendResult> {
     return this.route(threadId).send(threadId, message, opts);
   }

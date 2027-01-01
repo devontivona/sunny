@@ -6,6 +6,7 @@ import {
   signUp,
 } from '../src/accounts/index.js';
 import { finalizeSpeech } from '../src/agent/voice.js';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { start } from 'workflow/api';
 import { runConversation } from '../workflows/conversation.js';
@@ -18,6 +19,9 @@ import {
 } from '../src/agent/turn.js';
 import type { UIMessage } from 'ai';
 import { initMemory, memoryPaths } from '../src/memory/index.js';
+import { claimWelcome } from '../src/accounts/welcome.js';
+import { appMessages, families, familyInvites } from '../src/db/schema.js';
+import { FileScheduleRegistry } from '../src/scheduler/index.js';
 import { createTask } from '../src/tasks/index.js';
 import { createTestDb } from '../tests/db.js';
 import { FakeGateway } from '../tests/fakes/gateway.js';
@@ -100,19 +104,40 @@ export async function runEvalCase(
   }
 
   // A friend instead of the owner: their own conversation, their own role.
-  const member = c.setup?.member
-    ? (await signUp(tdb.db, config, { identity: '+15550000003', name: 'Ada' })).account
-    : null;
+  const newcomer = c.setup?.newcomer;
+  const phone = '+15550000003';
+  const member =
+    c.setup?.member || newcomer
+      ? (await signUp(tdb.db, config, { identity: phone, ...(newcomer ? {} : { name: 'Ada' }) }))
+          .account
+      : null;
+  if (newcomer?.invitedTo) {
+    const family = { id: 'fam_eval', name: newcomer.invitedTo, createdBy: 'owner' };
+    await tdb.db.insert(families).values(family);
+    await tdb.db.insert(familyInvites).values({ familyId: family.id, phone, invitedBy: 'owner' });
+  }
   const threadId = member ? appThreadId(member.id) : OWNER_THREAD;
   const sender = member
     ? { channel: 'app' as const, senderId: member.id, senderName: member.name ?? undefined }
     : {};
   const store = new ConversationStore(tdb.db, config.recentWindowSize);
   const gateway = new FakeGateway();
+  if (newcomer) {
+    // The app keeps what it sent, which is how a later turn knows that it already said hello.
+    const send = gateway.send.bind(gateway);
+    gateway.send = async (to, message, opts) => {
+      const id = opts?.id ?? randomUUID();
+      await tdb.db
+        .insert(appMessages)
+        .values({ id, threadId: to, role: 'assistant', text: message.text });
+      return send(to, message, opts);
+    };
+  }
   // Inject the runtime the workflow's `'use step'` units read via `getRuntime()` (same seam the
   // production memo + the workflow test harness use). Delegation stays inert (no `spawnChild`
   // on this runtime), so a graded delegate_task choice never actually spawns a child.
-  g[RUNTIME_KEY] = Promise.resolve({ config, gateway, store, db: tdb.db });
+  const fileSchedules = new FileScheduleRegistry(config);
+  g[RUNTIME_KEY] = Promise.resolve({ config, gateway, store, db: tdb.db, fileSchedules });
 
   try {
     for (const { id, ...task } of c.setup?.tasks ?? [])
@@ -172,6 +197,24 @@ export async function runEvalCase(
     }
 
     const inputs = Array.isArray(c.input) ? c.input : [c.input];
+    const conversation: NonNullable<Trajectory['conversation']> = [];
+    const answer = async () => {
+      const before = gateway.sendCount;
+      // One durable turn per input — the SAME run the gateway router starts in production.
+      const run = await start(runConversation, [{ threadId }]);
+      await run.returnValue;
+      const row = (await store.recentWindow(threadId)).findLast((m) => m.role === 'assistant');
+      const parts = (row?.payload as { parts?: { type: string; input?: unknown }[] } | null)?.parts;
+      conversation.push({
+        from: 'sunny',
+        text: gateway.texts().slice(before).join('\n\n'),
+        tools: (parts ?? [])
+          .filter((p) => p.type.startsWith('tool-'))
+          .map((p) => ({ name: p.type.slice('tool-'.length), input: p.input })),
+      });
+    };
+    if (newcomer) await claimWelcome(tdb.db, member!.id);
+    if (newcomer && !newcomer.typedFirst) await answer();
     for (let i = 0; i < inputs.length; i++) {
       const ev = makeChannelEvent({
         threadId,
@@ -182,12 +225,15 @@ export async function runEvalCase(
         isGroup: c.setup?.isGroup ?? false,
       });
       await store.appendInbound(ev);
-      // One durable turn per input — the SAME run the gateway router starts in production.
-      const run = await start(runConversation, [{ threadId }]);
-      await run.returnValue;
+      conversation.push({ from: 'them', text: inputs[i]!, tools: [] });
+      await answer();
     }
 
     const trajectory = await buildTrajectory(store, gateway, threadId);
+    if (newcomer) {
+      trajectory.conversation = conversation;
+      trajectory.savedName = accountsOf(config).byId(member!.id)?.name ?? null;
+    }
     // EVAL_DUMP_DIR: write a human-readable transcript per case run (hand sanity-checks).
     if (process.env.EVAL_DUMP_DIR) {
       await dumpTranscript(process.env.EVAL_DUMP_DIR, c.name, store, trajectory, threadId);
