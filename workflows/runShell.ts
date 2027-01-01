@@ -815,6 +815,9 @@ export async function bashStep(args: BashToolInput, ref?: RunRef): Promise<strin
     const { execBash } = await import('../src/agent/tools/bash.js');
     const { configFor } = await import('../src/accounts/directory.js');
     const { resolverFromEnv } = await import('../src/credentials/index.js');
+    const { othersCommand } = await import('../src/families/consent.js');
+    const unseen = await othersCommand(rt, account, 'bash', args.command);
+    if (unseen) return unseen;
     const { config, hostToolOverride } = rt as HostToolRuntime;
     if (hostToolOverride) return hostToolOverride('bash', args);
     const input = {
@@ -869,7 +872,10 @@ export async function fileWriteStep(args: FileWriteToolInput, ref?: RunRef): Pro
   'use step';
 
   const { writeFileSafe } = await import('../src/agent/tools/bash.js');
-  return asAccount(ref, 'owner', (rt) => {
+  const { othersCommand } = await import('../src/families/consent.js');
+  return asAccount(ref, 'owner', async (rt, account) => {
+    const unseen = await othersCommand(rt, account, 'file', args.content);
+    if (unseen) return unseen;
     const { hostToolOverride } = rt as HostToolRuntime;
     if (hostToolOverride) return hostToolOverride('file_write', args);
     return writeFileSafe(args.path, args.content);
@@ -881,7 +887,10 @@ export async function fileEditStep(args: FileEditToolInput, ref?: RunRef): Promi
   'use step';
 
   const { editFileSafe } = await import('../src/agent/tools/bash.js');
-  return asAccount(ref, 'owner', (rt) => {
+  const { othersCommand } = await import('../src/families/consent.js');
+  return asAccount(ref, 'owner', async (rt, account) => {
+    const unseen = await othersCommand(rt, account, 'file', args.new_string);
+    if (unseen) return unseen;
     const { hostToolOverride } = rt as HostToolRuntime;
     if (hostToolOverride) return hostToolOverride('file_edit', args);
     return editFileSafe(args.path, args.old_string, args.new_string, args.replace_all ?? false);
