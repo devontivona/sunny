@@ -78,7 +78,7 @@ name; answers go to memory and `accounts.name`. Skippable. Never for Devon or Ka
 `GET apps`: each app also has `familyIds: string[]` (families it is shared with that the viewer is in)
 and, when it is someone else's, `owner: {id, name}`. Sunny's notes on an app are never returned.
 
-`POST invites/:id/cancel {}`: the inviter, or an owner in that family, withdraws a pending invite.
+`POST invites/:id/cancel {}`: anyone in that family withdraws a pending invite.
 When someone's invites, families or shared apps change, push the existing `tasks` event to their open
 app, which then reloads. Leaving a family stops sharing the apps that person shared with it. Phones
 arrive as typed, e.g. `(555) 010-0002`; answer with `+1…`. `DELETE account` answers within 20s and
