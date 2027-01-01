@@ -1,7 +1,10 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import type { SunnyConfig } from '../config/index.js';
 
 /**
  * The `sunny` CLI (context-lifecycle): the generic, repo-owned self-interaction surface —
@@ -18,9 +21,14 @@ import { parseArgs } from 'node:util';
 
 const USAGE = `usage: sunny <command>
 
-commands (every one works for a single account: add --account <id>, e.g. --account owner):
+commands (dream and memory lint work for a single account: add --account <id>, e.g. owner):
   memory lint                          print the INDEX<->topics consistency report (detection
                                        only — fix findings via memory_write, re-run until clean)
+  memory sort --list <file> --base <commit> [--dry-run]
+                                       once, by hand, with Sunny stopped: move memory to one set
+                                       per account, from a list approved against that commit of
+                                       state/. Backs state/ up first
+  memory unsort                        undo that, with Sunny stopped
   dream digest                         print everything since the last dream watermark
   dream compact --thread <threadId> --boundary <messageId> (--summary <text> | --summary-file <path>)
                                        write one thread's compaction summary (validated)
@@ -32,6 +40,42 @@ commands (every one works for a single account: add --account <id>, e.g. --accou
 function fail(message: string): never {
   process.stderr.write(`${message}\n`);
   process.exit(1);
+}
+
+/** Needs no database: config.json says who the owners are, and it may run before the first start. */
+async function sortCommand(
+  config: SunnyConfig,
+  command: 'sort' | 'unsort',
+  args: string[],
+): Promise<void> {
+  const { values } = parseArgs({
+    args,
+    options: {
+      list: { type: 'string' },
+      base: { type: 'string' },
+      'dry-run': { type: 'boolean' },
+    },
+  });
+  const dryRun = values['dry-run'] ?? false;
+  if (!dryRun && config.runtimeDir === join(homedir(), '.sunny')) {
+    const { stdout } = spawnSync('systemctl', ['--user', 'is-active', 'sunny.service'], {
+      encoding: 'utf8',
+    });
+    if (!/^(inactive|failed)/.test(stdout ?? ''))
+      fail(`stop Sunny first: sunny.service is ${stdout?.trim() || 'in an unknown state'}.`);
+  }
+  const cutover = await import('../memory/cutover.js');
+  if (command === 'unsort') {
+    const { removed, backup } = await cutover.undoCutover(config);
+    process.stdout.write(`Undone: ${removed} files. What they held is in ${backup}\n`);
+    return;
+  }
+  if (!values.list || !values.base) fail(USAGE);
+  const list = JSON.parse(readFileSync(values.list, 'utf8')) as Parameters<
+    typeof cutover.runCutover
+  >[1];
+  const result = await cutover.runCutover(config, list, values.base, { dryRun });
+  process.stdout.write(`${cutover.cutoverSummary(result)}\n`);
 }
 
 async function main(): Promise<void> {
@@ -51,6 +95,11 @@ async function main(): Promise<void> {
 
   const { loadConfig } = await import('../config/index.js');
   const config = loadConfig();
+
+  if (group === 'memory' && (command === 'sort' || command === 'unsort')) {
+    await sortCommand(config, command, rest);
+    return;
+  }
 
   const spend = group === 'spend' && command === 'report';
   if (group !== 'dream' && group !== 'memory' && !spend) fail(USAGE);
