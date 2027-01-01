@@ -78,14 +78,12 @@ scripts/setup-transcription.sh
 npm run doctor
 #    (DB provisioning is automatic: app migrations AND WDK world tables apply on first boot.)
 
-# 4. Owner identity — add your iMessage phone/email to ~/.sunny/config.json → owner.identities
-#    Family (optional) — add trusted people who get the SAME elevated permissions as the owner:
+# 4. Owners: add your iMessage phone/email to ~/.sunny/config.json → owner.identities
+#    "family" (optional) lists further owners, equal to you in every way, including the shell:
 #      "family": [{ "name": "Kate", "identities": ["+17195551234"] }]
-#    Family DMs are fully empowered; group threads are answered only when EVERY participant is
-#    owner/family (one outsider silences the whole group). Trust here is the phone/email itself —
-#    the same trust class as the owner; tighter lockdown (approvals, pairing) lands with
-#    security-permissions. Each family member gets an auto-created profile doc under
-#    ~/.sunny/state/memory/people/<id>.md, the per-person analogue of the owner's USER.md.
+#    Each owner has their own chats, memory, tasks, schedules, credentials and MCP servers.
+#    Everyone else is a member: they use the app, and nothing they do reaches this host.
+#    See "Accounts" below. A group thread is answered only when EVERYONE in it is an owner.
 
 # 5. (Observability) Stand up self-hosted Langfuse — Sunny's trace backend (D-OB7)
 cp deploy/langfuse/.env.example deploy/langfuse/.env   # fill generated secrets + INIT keys (see that file)
@@ -185,6 +183,25 @@ The full architecture lives in [`openspec/`](openspec/) — canonical capability
 and the design history (proposals, design decisions, rejected alternatives) under
 [`openspec/changes/archive/`](openspec/changes/archive/).
 
+## Accounts
+
+Everyone who uses Sunny has an account (`src/accounts/`, tables `accounts`, `account_identities`,
+`thread_accounts`) and a role. **Owners** are the people in `config.json`; **members** sign up in the
+app. Chats, history search, compaction, memory, tasks, apps, schedules, runs, media, push devices,
+time zone, credentials and MCP servers are private to one account, and that holds between two owners
+too.
+
+- Every run names its account. `scopeOf` / `accountOf` turn that into the account or throw
+  `NoAccountError`; nothing falls back to the owner. Every tool step looks it up again.
+- Queries and paths take the account: `store.recall(scope, …)`, `memoryPaths(config, scope)`,
+  `listSchedules(db, accountId)`. Add a private thing the same way, and add it to
+  `tests/isolation.integration.test.ts`.
+- Memory is `state/memory/accounts/<slug>/`. Owners also share `state/memory/owners/` (how Sunny
+  operates, and notes about this host). Until `sortMemory` (`src/memory/migrate.ts`) has run with an
+  approved list, both owners still read the older shared INDEX and topics.
+- A schedule with no account is refused. The first start with accounts names one for each older
+  schedule, so none stops.
+
 ## Capability model — authority × audience
 
 Every agent run (a conversation turn, a delegated subagent, a fired schedule) is governed by two
@@ -198,30 +215,35 @@ attenuation: a spawned run never exceeds its creator, and never holds the spawn 
 
 ### Authority: what a run may do
 
-| Grant → tools | Group root | Trusted-DM root | Owner-DM root | `readonly` preset | `host` preset |
+| Grant → tools | Group root (owners) | Member root | Owner root | `readonly` preset | `host` preset |
 |---|---|---|---|---|---|
 | `memory_read` → read_topic, recall_history | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `memory_write` → memory_write ¹ | ✅ | ✅ | ✅ | ❌ | ✅ |
-| `file_read` → file_read | ❌ | ✅ | ✅ | ✅ | ✅ |
+| `file_read` → file_read, view_image | ❌ | ❌ | ✅ | ✅ | ✅ |
 | `runs_read` → list_runs | ❌ | ✅ | ✅ | ✅ | ✅ |
-| `bash` → bash (+ credential injection) | ❌ | ✅ | ✅ | ❌ | ✅ |
-| `file_write` → file_write, file_edit | ❌ | ✅ | ✅ | ❌ | ✅ |
+| `bash` → bash (+ credential injection) | ❌ | ❌ | ✅ | ❌ | ✅ |
+| `file_write` → file_write, file_edit | ❌ | ❌ | ✅ | ❌ | ✅ |
 | `credentials` → credential_manage | ❌ | ❌ | ✅ | ❌ | ✅ |
 | `mcp` → mcp_manage + live MCP tools | ❌ | ❌ | ✅ | ❌ | ✅ |
-| `web` → web_search, web_fetch ³ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| `web` → web_search, web_fetch ³ | ❌ | ✅ | ✅ | ❌ | ✅ |
 | `schedule` → schedule_create, cancel_run | ❌ | ✅ | ✅ | never ² | never ² |
-| `delegate` → delegate_task | ❌ | ✅ | ✅ | never ² | never ² |
+| `dream` → dream_digest, dream_compact, dream_advance ⁴ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| `delegate` → delegate_task | ❌ | ❌ | ✅ | never ² | never ² |
 
-¹ USER.md/SUNNY.md edits additionally require owner scope, inherited from the creator and never
-broadened.
+¹ Only to the run's own account, and for owners also what owners share. Tasks and the apps list ride
+the memory grants in private runs.
 ² Anti-recursion: no preset contains the spawn grants, so no spawned run can schedule or
 delegate.
-³ For people without a shell; held by no root until roles land (`friends-and-families`). Public
-internet only. Any server-side fetch of an address that a member, a model or a page chose should go
-through `fetchPublic` in `src/net/publicFetch.ts`, never plain `fetch`.
+³ Public internet only. Any server-side fetch of an address that a member, a model or a page chose goes
+through `fetchPublic` in `src/net/publicFetch.ts`, never plain `fetch`. `readonly` runs don't get it:
+they read untrusted text next to private data, and a fetched address can carry that data out.
+⁴ The builtin dreaming schedule only.
+
+What a stored schedule may do is checked again when it fires (`authorityNow`), against what its
+account's role allows then.
 
 Internal callers may endow bespoke grant lists (e.g. the builtin dreaming schedule holds
-`memory_read, memory_write, bash, file_read, file_write`); rows store the resolved grants, so they stay
+`memory_read, memory_write, dream`); rows store the resolved grants, so they stay
 self-describing if presets change.
 
 ### Daily spending report
@@ -239,18 +261,19 @@ web search billed elsewhere, local transcription, or other tools' own API keys.
 
 ### Dreaming, compaction & the `sunny` CLI (context lifecycle)
 
-Every ~4 hours the builtin **dreaming** schedule (`agent/builtin/schedules/dreaming.md`,
-`audience: nobody`) fires a plain scheduled run that follows `skill:dreaming`: it digests everything said since the last
-dream watermark (`sunny dream digest`), folds durable facts into memory (USER/SUNNY/people/
-topic docs, reconciling the topic↔INDEX linkage), and writes a **compaction summary** per busy
-thread (`sunny dream compact`, which owns the validations — freshness margin, the
+Every ~4 hours the builtin **dreaming** schedule (`agent/builtin/schedules/dreaming.md`, which holds
+the procedure; `each: account`, `audience: nobody`) fires one scheduled run per account with something
+new. It can reach only that account's chats and memory. It digests everything said since the account's
+last dream watermark (`dream_digest`), folds durable facts into memory (USER/SUNNY/topic docs,
+reconciling the topic↔INDEX linkage), and writes a **compaction summary** per busy
+thread (`dream_compact`, which owns the validations — freshness margin, the
 no-unanswered-message guard, monotonic boundaries). Window assembly then replays
 [latest summary] + [verbatim post-watermark tail (~100k-token target)] instead of raw evicted
 rows — raw history is never deleted or mutated, and stays one hop away via `recall_history`
 snippets + `recall_expand`. The **`sunny` CLI** (`src/cli/`, run via
 `npx tsx src/cli/index.ts …` over bash) is the generic repo-owned self-interaction surface:
 capabilities that don't warrant native tools ship as tested subcommands documented by skills;
-`dream digest|compact|advance` are its first. Tables: `thread_compactions`, `dream_state`
+`dream digest|compact|advance --account <id>` are its first, the same code as the dream tools. Tables: `thread_compactions`, `dream_state`
 (migration 0012).
 
 ### Audience: who reads a run's final text
@@ -261,16 +284,16 @@ delivery routing — derives from it. **Only a `chat`-audience run (a conversati
 solely by the router) ever speaks to a human through the gateway**; every autonomous run is a
 *reporter* whose terminal text is an attributed report (`<label> (subagent|scheduled): …`)
 mediated by the audience's conversation loop. A mailbox is named logically (`byPerson` — a
-roster member's DM, resolved at delivery) or physically (`byThread` — a group or specific
+person's own conversation, resolved at delivery) or physically (`byThread` — a group or specific
 conversation). All delivery rides ONE bus (`deliver` in `workflows/runShell.ts`).
 
-| Audience | Who reads it | Typical run | Silence | Mid-run channel | `message` (roster fan-out) | send_image |
+| Audience | Who reads it | Typical run | Silence | Mid-run channel | `message` | send_image |
 |---|---|---|---|---|---|---|
-| **chat(mailbox)** | the thread's people (gateway) | conversation turn | `<no-reply/>` | text sent as it is written (`speechMode: direct`) | ✅ (trusted DMs; never groups) | ✅ |
+| **chat(mailbox)** | the thread's people (gateway) | conversation turn | `<no-reply/>` | text sent as it is written (`speechMode: direct`) | ✅ (people in their families; never groups) | ✅ |
 | **agent(mailbox)** | the mailbox's conversation loop (report + wake) | subagent → parent thread; scheduled run → its person/thread | `<no-report/>` | `<report>…</report>` blocks | scheduled: ✅ (own subject refused); subagent: ❌ | ❌ — media by path in the report; the relay turn sends |
-| **nobody** | no one — recorded in run history only | maintenance/pipeline schedule (e.g. dreaming) | n/a (structural) | — | ✅ (its only voice; any roster member) | ❌ |
+| **nobody** | no one — recorded in run history only | maintenance/pipeline schedule (e.g. dreaming) | n/a (structural) | — | ✅ (its only voice; people in its account's families) | ❌ |
 
-All run profiles carry the full skills index and memory core in their prompt, and every prompt
+All run profiles carry their account's memory core in their prompt, and owners' the skills index, and every prompt
 is capability-gated so a run is never told to use a tool it doesn't hold. Normative statements
 live in `openspec/specs/tool-access/spec.md` (authority + messaging), `scheduling/spec.md`, and
 `durable-execution/spec.md` — keep this section in sync with those.

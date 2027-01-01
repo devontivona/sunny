@@ -16,7 +16,7 @@ export interface SpendSource {
   kind: 'chat' | 'subagent' | 'scheduled';
   /** The conversation: the one being answered, or the one that started the work. */
   threadId?: string;
-  /** A roster name, when a scheduled job is addressed to a person instead of a thread. */
+  /** The account a scheduled job ran for. */
   person?: string;
   /** The schedule, or the subagent's own inbox thread. */
   taskId?: string;

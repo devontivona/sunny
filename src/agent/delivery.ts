@@ -359,12 +359,11 @@ export function calledStaySilent(parts: UIMessage['parts']): boolean {
 }
 
 /**
- * Speaker prefix for a group user message (R1) — e.g. `Devon (owner): ` — so the
+ * Speaker prefix for a group user message (R1) — e.g. `Devon: ` — so the
  * model can follow who said what. Empty string when there's no sender name.
  */
-export function groupSpeakerPrefix(senderName: string | undefined, isOwner: boolean): string {
-  if (!senderName) return '';
-  return `${senderName}${isOwner ? ' (owner)' : ''}: `;
+export function groupSpeakerPrefix(senderName: string | undefined): string {
+  return senderName ? `${senderName}: ` : '';
 }
 
 /**

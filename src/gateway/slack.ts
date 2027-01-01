@@ -1,3 +1,4 @@
+import { OWNER_ACCOUNT_ID } from '../accounts/directory.js';
 import { randomUUID } from 'node:crypto';
 import { Chat, ConsoleLogger, type Adapter, type Message, type Thread } from 'chat';
 import { createSlackAdapter } from '@chat-adapter/slack';
@@ -346,6 +347,14 @@ export class SlackGateway implements Gateway {
 
     this.activeThreads.set(thread.id, thread);
 
+    if (!(await this.store.claim(thread.id, auth.accountIds))) {
+      log.error('conversation belongs to someone else; not triggering agent', {
+        senderId,
+        threadId: thread.id,
+      });
+      return;
+    }
+
     const event: ChannelEvent = {
       channel: this.channel,
       threadId: thread.id,
@@ -370,8 +379,7 @@ export class SlackGateway implements Gateway {
       }),
       timestamp: normalizeDateSent(message.metadata?.dateSent),
       isGroup: false,
-      isOwner: auth.isOwner,
-      isTrusted: auth.isTrusted,
+      isOwner: auth.accountIds[0] === OWNER_ACCOUNT_ID,
       senderRole: auth.role,
     };
 
@@ -396,7 +404,7 @@ export class SlackGateway implements Gateway {
       });
     }
     if (logContent()) {
-      log.info('inbound content', { from: senderId, isOwner: auth.isOwner, text: event.text });
+      log.info('inbound content', { from: senderId, text: event.text });
     }
 
     if (!this.inboundHandler) {

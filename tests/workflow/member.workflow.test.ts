@@ -1,0 +1,221 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { start } from 'workflow/api';
+import { buildTools, runConversation } from '../../workflows/conversation.js';
+import { runScheduledJob } from '../../workflows/scheduledJob.js';
+import {
+  bashStep,
+  fileReadStep,
+  grantTools,
+  memoryWriteStep,
+  recallStep,
+  taskListStep,
+} from '../../workflows/runShell.js';
+import { appThreadId, signUp, type Account } from '../../src/accounts/index.js';
+import { authorityNow, HOST_GRANTS, OWNER_AUTHORITY } from '../../src/agent/audience.js';
+import { scheduleRuns, schedules } from '../../src/db/schema.js';
+import { memoryPaths } from '../../src/memory/index.js';
+import { listSchedules } from '../../src/scheduler/index.js';
+import { makeChannelEvent } from '../factories.js';
+import {
+  capturedPrompts,
+  setTurnModel,
+  setupTestRuntime,
+  teardownTestRuntime,
+  type TestRuntimeCtx,
+} from './harness.js';
+
+/** What a member's run may do, through the real workflows. */
+
+const KATE = '+17193146820';
+const MEMBER_TOOLS = [
+  'app_list',
+  'cancel_run',
+  'list_runs',
+  'memory_write',
+  'message',
+  'read_topic',
+  'recall_expand',
+  'recall_history',
+  'schedule_create',
+  'send_image',
+  'send_video',
+  'task_list',
+  'task_write',
+  'wait',
+  'web_fetch',
+  'web_search',
+];
+const call = (toolName: string, input: object) => ({
+  type: 'tool-call' as const,
+  toolName,
+  input: JSON.stringify(input),
+});
+
+describe('a member’s run', () => {
+  let ctx: TestRuntimeCtx;
+  let ada: Account;
+  let threadId: string;
+  afterEach(() => teardownTestRuntime(ctx));
+
+  async function setup(): Promise<void> {
+    ctx = await setupTestRuntime({
+      owner: { name: 'Devon', identities: ['+15551230000'] },
+      family: [{ name: 'Kate', identities: [KATE] }],
+    });
+    const added = await signUp(ctx.db.db, ctx.config, { identity: '+15550000003', name: 'Ada' });
+    ada = added.account;
+    threadId = appThreadId(ada.id);
+  }
+  async function turn(...model: Parameters<typeof setTurnModel>[0]): Promise<string[]> {
+    await ctx.store.appendInbound(
+      makeChannelEvent({
+        channel: 'app',
+        threadId,
+        senderId: ada.id,
+        senderName: 'Ada',
+        isOwner: false,
+      }),
+    );
+    setTurnModel(model);
+    const run = await start(runConversation, [{ threadId }]);
+    await run.returnValue;
+    expect(await run.status).toBe('completed');
+    return capturedPrompts().map((p) => JSON.stringify(p));
+  }
+  const names = (tools: object) => Object.keys(tools).sort();
+
+  it('holds exactly the allowed tools, in a chat and on a schedule', async () => {
+    await setup();
+    const ref = { threadId };
+    const chat = { threadId, ref, isGroup: false, timezone: 'UTC' };
+    expect(names(buildTools({ ...chat, role: 'member' }))).toEqual(MEMBER_TOOLS);
+
+    // Whatever a stored schedule says it may do. `message` is added to every scheduled run.
+    const stored = [...OWNER_AUTHORITY, ...HOST_GRANTS, 'dream' as const];
+    const grants = authorityNow(stored, ada);
+    const fired = grantTools(grants, {
+      ref: { accountId: ada.id },
+      role: 'member',
+      runsThreadId: '',
+      tasks: { unattended: true },
+    });
+    const chatOnly = [
+      'cancel_run',
+      'message',
+      'schedule_create',
+      'send_image',
+      'send_video',
+      'wait',
+    ];
+    expect(names(fired)).toEqual(MEMBER_TOOLS.filter((t) => !chatOnly.includes(t)));
+
+    // And the two owners hold the same as each other, including the host.
+    const owner = names(buildTools({ ...chat, role: 'owner' }));
+    expect(owner).toEqual(
+      expect.arrayContaining(['bash', 'credential_manage', 'delegate_task', 'mcp_manage']),
+    );
+  });
+
+  it('cannot use what it was not given, even by asking', async () => {
+    await setup();
+    const proof = join(ctx.config.runtimeDir, 'proof');
+    const prompts = await turn(
+      call('bash', { command: `touch ${proof}` }),
+      call('file_read', { path: '/etc/hostname' }),
+      { type: 'text', text: 'I can’t do that.' },
+    );
+    expect(existsSync(proof)).toBe(false);
+    expect(prompts.at(-1)).not.toContain(readFileSync('/etc/hostname', 'utf8').trim());
+  });
+
+  it('cannot send a file from the host, or reach someone outside their families', async () => {
+    await setup();
+    const secret = join(ctx.config.runtimeDir, 'secret.png');
+    writeFileSync(secret, 'x');
+    const prompts = await turn(
+      call('send_image', { pathOrUrl: secret }),
+      call('send_image', { pathOrUrl: `file://${secret}` }),
+      call('message', { recipient: 'Kate', text: 'hi' }),
+      call('message', { recipient: KATE, text: 'hi' }),
+      call('message', { recipient: ada.name!, text: 'look', image: secret }),
+      { type: 'text', text: 'No.' },
+    );
+    expect(ctx.gateway.sent.map((s) => [s.threadId, s.text])).toEqual([[threadId, 'No.']]);
+    expect(prompts.at(-1)!.match(/not one of their photos/g)).toHaveLength(3);
+    expect(prompts.at(-1)).toContain('right now: nobody');
+  });
+
+  it('remembers and schedules only for itself', async () => {
+    await setup();
+    const once = { kind: 'once', spec: '2099-01-01T00:00:00.000Z', prompt: 'p' };
+    const prompts = await turn(
+      call('memory_write', { file: 'USER', action: 'add', content: '- Ada sails' }),
+      call('memory_write', { file: 'owners:x', action: 'add', content: '- Ada was here' }),
+      call('schedule_create', { ...once, toolset: 'host' }), // not one of its choices
+      call('schedule_create', once),
+      call('schedule_create', { ...once, deliver_to: 'Kate' }),
+      { type: 'text', text: 'Done.' },
+    );
+    const { db } = ctx.db;
+    const user = (account: Account) =>
+      readFileSync(memoryPaths(ctx.config, { kind: 'account', account }).USER!, 'utf8');
+    expect(user(ada)).toContain('Ada sails');
+    expect(prompts.at(-1)).toContain("there is no 'owners:x' here");
+    const mine = await listSchedules(db, ada.id);
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({ accountId: ada.id, timezone: ada.timezone });
+    expect([...mine[0]!.authority!].sort()).toEqual([
+      'memory_read',
+      'memory_write',
+      'runs_read',
+      'web',
+    ]);
+    for (const id of ['owner', KATE]) expect(await listSchedules(db, id)).toEqual([]);
+  });
+
+  it('does not run a schedule as anyone when its account is gone', async () => {
+    await setup();
+    const [row] = await ctx.db.db
+      .insert(schedules)
+      .values({ kind: 'once', spec: 'x', prompt: 'p', threadId, timezone: 'UTC' })
+      .returning();
+    const [fired] = await ctx.db.db
+      .insert(scheduleRuns)
+      .values({ scheduleId: row!.id, status: 'running' })
+      .returning();
+    for (const accountId of ['acc_gone', undefined]) {
+      setTurnModel([{ type: 'text', text: 'ran' }]);
+      const run = await start(runScheduledJob, [
+        {
+          scheduleId: row!.id,
+          runId: fired!.id,
+          accountId,
+          prompt: 'p',
+          ownerName: 'x',
+          audience: { kind: 'agent', mailbox: { by: 'thread', threadId: 'imessage:owner' } },
+        },
+      ]);
+      await expect(run.returnValue).rejects.toThrow();
+      expect(capturedPrompts()).toEqual([]);
+    }
+    expect(ctx.wakeCalls).toEqual([]);
+  });
+
+  it('refuses a step that does not say whose it is, or is for an owner', async () => {
+    await setup();
+    const proof = join(ctx.config.runtimeDir, 'proof');
+    const write = { file: 'USER', action: 'add' as const, content: '- leaked' };
+    for (const ref of [undefined, {}, { accountId: 'acc_gone' }]) {
+      expect(await bashStep({ command: `touch ${proof}` }, ref)).toMatch(/^ERROR/);
+      expect(await memoryWriteStep(write, ref)).toMatch(/^ERROR/);
+      expect(await recallStep('anything', 5, ref)).toMatch(/^ERROR/);
+      expect(await taskListStep({}, ref)).toMatch(/^ERROR/);
+    }
+    const member = { accountId: ada.id };
+    expect(await bashStep({ command: `touch ${proof}` }, member)).toMatch(/only an owner/);
+    expect(await fileReadStep({ path: '/etc/hostname' }, member)).toMatch(/only an owner/);
+    expect(existsSync(proof)).toBe(false);
+  });
+});

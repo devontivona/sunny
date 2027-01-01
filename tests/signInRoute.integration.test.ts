@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createTestDb, type TestDb } from './db.js';
 import { makeConfig } from './factories.js';
 import { FakeTwilio, TWILIO_ENV } from './fakes/twilio.js';
-import { initAccounts } from '../src/accounts/index.js';
+import { appThreadId, initAccounts } from '../src/accounts/index.js';
 import { AppAuth } from '../src/app-channel/auth.js';
 import { LIMITS } from '../src/app-channel/signInLimits.js';
 import type { SunnyConfig } from '../src/config/index.js';
@@ -208,6 +208,33 @@ describe('people Sunny already knows', () => {
       authorization: `Bearer ${String(kate.body.token)}`,
     });
     expect(messages).toMatchObject({ status: 200, body: { messages: [] } });
+  });
+
+  it('read their own messages with the token they get, and so does someone new', async () => {
+    const asked: string[] = [];
+    (globalThis as Record<symbol, unknown>)[RUNTIME_KEY] = Promise.resolve({
+      db: t.db,
+      config,
+      gateway: {
+        driverFor: () => ({
+          history: async (threadId: string) => {
+            asked.push(threadId);
+            return [];
+          },
+        }),
+      },
+    });
+    const ids: string[] = [];
+    for (const phone of [DEVON, KATE, FRIEND]) {
+      const { body } = await signIn(phone);
+      ids.push((await deviceOf(body.token)).identity!);
+      const reply = await call('GET', 'messages', undefined, {
+        authorization: `Bearer ${String(body.token)}`,
+      });
+      expect(reply).toMatchObject({ status: 200, body: { messages: [] } });
+    }
+    expect(ids).toEqual(['owner', KATE, expect.stringMatching(/^acc_[0-9a-f]{16}$/)]);
+    expect(asked).toEqual(ids.map(appThreadId));
   });
 
   it('keep the tokens they have, and the older way to pair', async () => {

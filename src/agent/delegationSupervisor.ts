@@ -28,6 +28,8 @@ export interface ChildRunHandle {
 }
 
 export interface SpawnInput {
+  /** Whose work this is; the child acts for them and nobody else. */
+  accountId: string;
   parentThreadId: string;
   task: string;
   toolset?: ChildToolset;
@@ -40,8 +42,6 @@ export interface SpawnInput {
    *  ATTENUATED against it here at spawn (intersection — no ambient authority): a preset asks
    *  for its full bundle and receives what the parent can actually endow. */
   parentAuthority: Authority;
-  /** Whether the spawning context may edit the owner-core files; inherited by the child. */
-  ownerScope?: boolean;
 }
 
 export type SpawnResult =
@@ -104,9 +104,8 @@ export class DelegationSupervisor {
       return { error: 'concurrency_cap' };
     }
     // Monotone attenuation (D-RA5): the child's grants are the preset's bundle INTERSECTED with
-    // the parent's authority — a preset is a convenience request, not a named demand, so a host
-    // child of a family DM simply comes up without the owner-facing registries instead of being
-    // refused. (Explicit grant requests — schedule_create's `authority` — use subset+refusal.)
+    // the parent's authority — a preset is a convenience request, not a named demand, so a
+    // child simply comes up without what its parent lacks instead of being refused.
     const childAuthority = attenuate(authorityForToolset(input.toolset), input.parentAuthority);
 
     const childThreadId = newChildThreadId();
@@ -116,7 +115,7 @@ export class DelegationSupervisor {
       task: input.task,
       toolset: input.toolset,
       authority: childAuthority,
-      ownerScope: input.ownerScope ?? false,
+      accountId: input.accountId,
       model: input.model,
       label: input.label,
     };

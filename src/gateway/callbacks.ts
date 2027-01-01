@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { and, eq, gt } from 'drizzle-orm';
+import { and, eq, gt, inArray } from 'drizzle-orm';
+import { threadsOf } from '../accounts/threads.js';
 import type { Db } from '../db/client.js';
 import { callbackEndpoints, type CallbackEndpointRow } from '../db/schema.js';
 import { logger } from '../logger.js';
@@ -38,7 +39,10 @@ export async function mintCallback(
       'callback hosting needs SHORT_LINK_BASE_URL (the public snny.ai origin) in the environment',
     );
   }
-  const ttlMs = Math.min(Math.max(input.ttlMs ?? CALLBACK_TTL_DEFAULT_MS, 60_000), CALLBACK_TTL_MAX_MS);
+  const ttlMs = Math.min(
+    Math.max(input.ttlMs ?? CALLBACK_TTL_DEFAULT_MS, 60_000),
+    CALLBACK_TTL_MAX_MS,
+  );
   const token = randomBytes(16).toString('base64url');
   const expiresAt = new Date(Date.now() + ttlMs);
   await db.insert(callbackEndpoints).values({
@@ -121,13 +125,21 @@ export interface CallbackCheck {
   params?: unknown;
 }
 
+/** Only the account whose conversation asked for a callback may look at it. */
+const mintedBy = (db: Db, accountId: string) =>
+  inArray(callbackEndpoints.threadId, threadsOf(db, accountId));
+
 /** Status for the tool's `check` action. Expiry is judged at read time. */
-export async function checkCallback(db: Db, token: string): Promise<CallbackCheck> {
+export async function checkCallback(
+  db: Db,
+  accountId: string,
+  token: string,
+): Promise<CallbackCheck> {
   if (!CALLBACK_TOKEN_PATTERN.test(token)) return { status: 'unknown' };
   const rows = await db
     .select()
     .from(callbackEndpoints)
-    .where(eq(callbackEndpoints.token, token))
+    .where(and(eq(callbackEndpoints.token, token), mintedBy(db, accountId)))
     .limit(1);
   const row = rows[0];
   if (!row) return { status: 'unknown' };
@@ -142,12 +154,18 @@ export async function checkCallback(db: Db, token: string): Promise<CallbackChec
 }
 
 /** Deactivate a pending callback (tool `cancel`). A cancelled endpoint captures nothing. */
-export async function cancelCallback(db: Db, token: string): Promise<boolean> {
+export async function cancelCallback(db: Db, accountId: string, token: string): Promise<boolean> {
   if (!CALLBACK_TOKEN_PATTERN.test(token)) return false;
   const rows = await db
     .update(callbackEndpoints)
     .set({ status: 'cancelled' })
-    .where(and(eq(callbackEndpoints.token, token), eq(callbackEndpoints.status, 'pending')))
+    .where(
+      and(
+        eq(callbackEndpoints.token, token),
+        eq(callbackEndpoints.status, 'pending'),
+        mintedBy(db, accountId),
+      ),
+    )
     .returning({ token: callbackEndpoints.token });
   return rows.length > 0;
 }

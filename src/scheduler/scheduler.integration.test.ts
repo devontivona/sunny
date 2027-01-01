@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  assignScheduleAccounts,
   composeScheduleFile,
   createSchedule,
   fileScheduleId,
@@ -11,13 +12,16 @@ import {
   migrateCronRowsToStanding,
   parseScheduleFile,
   removeLegacySeededSchedules,
+  scheduledJobInput,
   startScheduler,
   standingSchedulesDir,
 } from './index.js';
 import { schedules, scheduleRuns, type ScheduleRow } from '../db/schema.js';
 import { createTestDb, type TestDb } from '../../tests/db.js';
 import { advanceTimersByTimeAsync, freezeTime, unfreezeTime } from '../../tests/time.js';
-import { OWNER_THREAD } from '../../tests/factories.js';
+import { accountsOf, initAccounts } from '../accounts/index.js';
+import type { SunnyConfig } from '../config/index.js';
+import { makeConfig, OWNER_THREAD } from '../../tests/factories.js';
 
 /**
  * Scheduler ticker under fake timers + real DB (task 5.4). Fake timers drive the
@@ -26,11 +30,14 @@ import { OWNER_THREAD } from '../../tests/factories.js';
 describe('scheduler ticker (integration)', () => {
   let tdb: TestDb;
   let runtimeDir: string;
+  let config: SunnyConfig;
   const TZ = 'America/New_York';
 
   beforeEach(async () => {
     tdb = await createTestDb();
     runtimeDir = mkdtempSync(join(tmpdir(), 'sunny-sched-'));
+    config = makeConfig({ runtimeDir, timezone: TZ });
+    await initAccounts(tdb.db, config);
     freezeTime(new Date('2026-01-01T12:00:00.000Z'));
   });
   afterEach(async () => {
@@ -46,6 +53,7 @@ describe('scheduler ticker (integration)', () => {
       spec: new Date('2026-01-01T11:59:00.000Z').toISOString(),
       prompt: 'do the thing',
       threadId: OWNER_THREAD,
+      accountId: 'owner',
       timezone: TZ,
     });
 
@@ -71,6 +79,7 @@ describe('scheduler ticker (integration)', () => {
       spec: '30m',
       prompt: 'recurring',
       threadId: OWNER_THREAD,
+      accountId: 'owner',
       timezone: TZ,
     });
     // Force it due now.
@@ -92,6 +101,7 @@ describe('scheduler ticker (integration)', () => {
         spec: new Date('2026-01-01T11:00:00.000Z').toISOString(),
         prompt: `job ${i}`,
         threadId: OWNER_THREAD,
+        accountId: 'owner',
         timezone: TZ,
       });
     }
@@ -107,6 +117,7 @@ describe('scheduler ticker (integration)', () => {
       spec: new Date('2026-01-01T11:00:00.000Z').toISOString(),
       prompt: 'will fail',
       threadId: OWNER_THREAD,
+      accountId: 'owner',
       timezone: TZ,
     });
     startScheduler({
@@ -133,6 +144,7 @@ describe('scheduler ticker (integration)', () => {
         spec: new Date('2026-01-01T11:00:00.000Z').toISOString(),
         prompt: `job ${i}`,
         threadId: OWNER_THREAD,
+        accountId: 'owner',
         timezone: TZ,
       });
     }
@@ -155,6 +167,7 @@ describe('scheduler ticker (integration)', () => {
       spec: new Date('2026-01-01T11:00:00.000Z').toISOString(),
       prompt: 'do it once',
       threadId: OWNER_THREAD,
+      accountId: 'owner',
       timezone: TZ,
     });
 
@@ -207,30 +220,34 @@ describe('scheduler ticker (integration)', () => {
     expect(dream).toBeDefined();
     expect(dream!.cron).toBe('30 */4 * * *');
     expect(dream!.audience).toBe('nobody'); // record-only — the silent maintenance case
-    expect(dream!.authority).toEqual([
-      'memory_read',
-      'memory_write',
-      'bash',
-      'file_read',
-      'file_write',
-    ]);
-    expect(dream!.prompt).toContain('dreaming skill');
+    expect(dream!.each).toBe(true); // one run per account
+    // No shell or files: it can reach only this account's chats and memory.
+    expect(dream!.authority).toEqual(['memory_read', 'memory_write', 'dream']);
+    expect(dream!.prompt).toContain('dream_digest');
   });
 
   it('the repo spending builtin is a daily code job, which only a builtin can be', () => {
     const spending = loadBuiltinSchedules().find((d) => d.name === 'spending');
-    expect(spending).toMatchObject({ cron: '30 8 * * *', audience: undefined, run: 'spending' });
+    expect(spending).toMatchObject({
+      cron: '30 8 * * *',
+      account: 'owner',
+      audience: undefined,
+      run: 'spending',
+    });
     expect(spending!.authority).toBeUndefined();
 
     const dir = standingSchedulesDir(runtimeDir);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'mine.md'), '---\ncron: "0 9 * * *"\nrun: spending\n---\nMine.');
-    const registry = FileScheduleRegistry.load({ runtimeDir, threadId: OWNER_THREAD, timezone: TZ });
+    writeFileSync(
+      join(dir, 'mine.md'),
+      '---\naccount: owner\ncron: "0 9 * * *"\nrun: spending\n---\nMine.',
+    );
+    const registry = FileScheduleRegistry.load(config);
     expect(registry.list().map((s) => s.label)).toEqual(['dreaming', 'spending']);
   });
 
   it('hands a code job to its runner every tick, never to a model', async () => {
-    const registry = FileScheduleRegistry.load({ runtimeDir, threadId: OWNER_THREAD, timezone: TZ });
+    const registry = FileScheduleRegistry.load(config);
     const dispatched: ScheduleRow[] = [];
     const checked: string[] = [];
     startScheduler({
@@ -309,7 +326,7 @@ describe('scheduler ticker (integration)', () => {
     expect(composeScheduleFile(both)).not.toContain('outputTarget');
   });
 
-  it('load-time migration: legacy FRONTMATTER is rewritten once; a body mentioning outputTarget is not (code-review)', () => {
+  it('the cutover rewrites FRONTMATTER once; a body mentioning outputTarget is not (code-review)', async () => {
     const dir = standingSchedulesDir(runtimeDir);
     mkdirSync(dir, { recursive: true });
     // Legacy frontmatter → rewritten canonically on load, schedule still registered.
@@ -320,10 +337,11 @@ describe('scheduler ticker (integration)', () => {
     // Canonical frontmatter whose BODY documents the file format — the detection must be
     // frontmatter-scoped or this file is rewritten (and state-committed) on EVERY boot.
     const canonical =
-      '---\ncron: "0 9 * * *"\naudience: nobody\n---\nSchedule files once used outputTarget: user in frontmatter.\n';
+      '---\naccount: "owner"\ncron: "0 9 * * *"\naudience: nobody\n---\nSchedule files once used outputTarget: user in frontmatter.\n';
     writeFileSync(join(dir, 'canonical.md'), canonical);
 
-    const reg = FileScheduleRegistry.load({ runtimeDir, threadId: OWNER_THREAD, timezone: TZ });
+    await assignScheduleAccounts(tdb.db, config);
+    const reg = FileScheduleRegistry.load(config);
     const legacy = reg.list().find((s) => s.label === 'legacy');
     expect(legacy?.audience).toBe('nobody');
     const rewritten = readFileSync(join(dir, 'legacy.md'), 'utf8');
@@ -333,8 +351,53 @@ describe('scheduler ticker (integration)', () => {
     expect(readFileSync(join(dir, 'canonical.md'), 'utf8')).toBe(canonical);
   });
 
+  it('all seven standing schedules Sunny has today get an account, and still run', async () => {
+    const family = [{ name: 'Kate', identities: ['+15550000002'] }];
+    config = makeConfig({ runtimeDir, timezone: TZ, family });
+    await initAccounts(tdb.db, config);
+    const dir = standingSchedulesDir(runtimeDir);
+    mkdirSync(dir, { recursive: true });
+    const hers = 'leo-sleep-summary-8am';
+    const names = [
+      'artipoppe-reddit-dm-check',
+      'grill-cover-rain-check',
+      'heartbeat',
+      'leo-sleep-summary-8am-devon',
+      'news-newsletter-processing',
+      'task-assistant',
+      hers,
+    ];
+    for (const name of names) {
+      const audience = name === hers ? 'audience: person:Kate\n' : '';
+      const silent = name === 'task-assistant' ? 'audience: nobody\n' : '';
+      writeFileSync(
+        join(dir, `${name}.md`),
+        `---\ncron: "0 8 * * *"\n${audience}${silent}authority: memory_read, bash\n---\nDo ${name}.\n`,
+      );
+    }
+    const standing = () =>
+      FileScheduleRegistry.load(config)
+        .list()
+        .filter((s) => s.fileClass === 'standing');
+    await assignScheduleAccounts(tdb.db, config);
+
+    const kate = accountsOf(config).resolveFrom('owner', 'Kate')!.id;
+    expect(Object.fromEntries(standing().map((s) => [s.label, s.accountId]))).toEqual(
+      Object.fromEntries(names.map((n) => [n, n === hers ? kate : 'owner'])),
+    );
+    for (const s of standing()) {
+      // Same id, so the same history; and it can be dispatched.
+      expect(s.id).toBe(fileScheduleId('standing', s.label!));
+      expect(scheduledJobInput(config, s, 'run')).toMatchObject({
+        accountId: s.accountId,
+        prompt: `Do ${s.label}.`,
+        authority: ['memory_read', 'bash'],
+      });
+    }
+  });
+
   it('a standing schedule created live fires through dispatch under its stable id, and stops when deleted', async () => {
-    const registry = new FileScheduleRegistry({ runtimeDir, threadId: OWNER_THREAD, timezone: TZ });
+    const registry = new FileScheduleRegistry(config);
 
     const dispatched: string[] = [];
     startScheduler({
@@ -347,37 +410,38 @@ describe('scheduler ticker (integration)', () => {
 
     // Created mid-flight: live without a restart, file committed under state/schedules/.
     const standing = await registry.createStanding({
+      accountId: 'owner',
       name: 'morning-briefing',
       cron: '*/5 * * * *',
       prompt: 'Follow your morning-briefing skill.',
     });
     expect(standing.fileClass).toBe('standing');
-    expect(
-      existsSync(join(standingSchedulesDir(runtimeDir), 'morning-briefing.md')),
-    ).toBe(true);
+    expect(existsSync(join(standingSchedulesDir(runtimeDir), 'owner', 'morning-briefing.md'))).toBe(
+      true,
+    );
 
     // First sighting seeds next-fire from the cron — never fires immediately...
     await advanceTimersByTimeAsync(60_000);
     expect(dispatched).toEqual([]);
     // ...then fires at the next occurrence (*/5 from 12:01 → 12:05).
     await advanceTimersByTimeAsync(4 * 60_000);
-    expect(dispatched).toEqual([fileScheduleId('standing', 'morning-briefing')]);
+    expect(dispatched).toEqual([fileScheduleId('standing', 'owner/morning-briefing')]);
     const runs = await tdb.db.select().from(scheduleRuns);
-    expect(runs[0]?.scheduleId).toBe(fileScheduleId('standing', 'morning-briefing'));
+    expect(runs[0]?.scheduleId).toBe(fileScheduleId('standing', 'owner/morning-briefing'));
     // No row was ever inserted into `schedules` — file schedules execute from files.
     expect(await tdb.db.select().from(schedules)).toHaveLength(0);
 
     // Deleting removes the file and stops firing.
-    await registry.deleteStanding('morning-briefing');
-    expect(
-      existsSync(join(standingSchedulesDir(runtimeDir), 'morning-briefing.md')),
-    ).toBe(false);
+    await registry.deleteStanding('owner', 'morning-briefing');
+    expect(existsSync(join(standingSchedulesDir(runtimeDir), 'owner', 'morning-briefing.md'))).toBe(
+      false,
+    );
     await advanceTimersByTimeAsync(10 * 60_000);
     expect(dispatched).toHaveLength(1);
   });
 
   it('migrateCronRowsToStanding converts cron rows to standing files and deletes them', async () => {
-    const registry = new FileScheduleRegistry({ runtimeDir, threadId: OWNER_THREAD, timezone: TZ });
+    const registry = new FileScheduleRegistry(config);
     // A legacy silent cron row post-0013 carries audience 'nobody' (the migration backfilled
     // output_target before dropping it); the row-to-standing-file migration must preserve it.
     await tdb.db.insert(schedules).values({
@@ -385,6 +449,7 @@ describe('scheduler ticker (integration)', () => {
       spec: '0 5 * * *',
       prompt: 'Run the daily Craft resource-tagging job.',
       threadId: OWNER_THREAD,
+      accountId: 'owner',
       timezone: TZ,
       label: 'craft-daily-resource-tagging',
       audience: 'nobody',
@@ -397,6 +462,7 @@ describe('scheduler ticker (integration)', () => {
       spec: '2026-06-01T12:00:00.000Z',
       prompt: 'one-off reminder stays',
       threadId: OWNER_THREAD,
+      accountId: 'owner',
       timezone: TZ,
     });
 
@@ -412,7 +478,7 @@ describe('scheduler ticker (integration)', () => {
     expect(migrated?.authority).toEqual(['memory_read', 'bash']);
     // Round-trips through the file on disk — in the audience format, never the retired key.
     const raw = readFileSync(
-      join(standingSchedulesDir(runtimeDir), 'craft-daily-resource-tagging.md'),
+      join(standingSchedulesDir(runtimeDir), 'owner', 'craft-daily-resource-tagging.md'),
       'utf8',
     );
     expect(raw).not.toContain('outputTarget');
@@ -426,6 +492,7 @@ describe('scheduler ticker (integration)', () => {
         spec: '0 3 * * *',
         prompt: 'legacy seeded row',
         threadId: OWNER_THREAD,
+        accountId: 'owner',
         timezone: TZ,
         label,
       });
@@ -435,6 +502,7 @@ describe('scheduler ticker (integration)', () => {
       spec: '0 9 * * *',
       prompt: 'user-created reminder',
       threadId: OWNER_THREAD,
+      accountId: 'owner',
       timezone: TZ,
       label: 'standup',
     });

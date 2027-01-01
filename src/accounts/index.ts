@@ -15,6 +15,7 @@ import {
   accountsOf,
   configOwners,
   HOME_FAMILY,
+  NoAccountError,
   OWNER_ACCOUNT_ID,
   type Account,
   type AccountDirectory,
@@ -23,17 +24,10 @@ import {
 import { appThreadId } from './threads.js';
 
 export * from './directory.js';
+export * from './scope.js';
 export * from './threads.js';
 
 const log = logger('accounts');
-
-/** Thrown when something would run without knowing whose it is. Callers refuse; nobody guesses. */
-export class NoAccountError extends Error {
-  constructor(what: string) {
-    super(`no account for ${what}; refusing`);
-    this.name = 'NoAccountError';
-  }
-}
 
 /**
  * Bring the tables in line with config.json, then load them. Config decides who the owners are: a

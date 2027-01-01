@@ -78,7 +78,7 @@ describe('dispatch — inbound with an Invalid Date (InvalidDate)', () => {
   it('normalizes an Invalid dateSent to a valid timestamp (no throw, message not dropped)', async () => {
     const config = makeConfig({ owner: { name: 'Devon', identities: [OWNER_PHONE] } });
     const appendInbound = vi.fn(async () => true);
-    const store = { appendInbound } as unknown as ConversationStore;
+    const store = { appendInbound, claim: async () => true } as unknown as ConversationStore;
     const gw = new SendblueGateway({ config, store });
 
     let captured: ChannelEvent | undefined;

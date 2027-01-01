@@ -52,7 +52,7 @@ export function readSeedFile(...segments: string[]): string {
 
 /**
  * Substitute `{{name}}` placeholders in seed templates at materialization time
- * ({{ownerName}}, {{name}}, {{identity}}). Builtin content needs no placeholders:
+ * ({{name}}). Builtin content needs no placeholders:
  * machine-specific paths are addressed via the `$SUNNY_REPO` convention instead
  * (exported in the agent's bash env; expanded by the file tools), so builtin files
  * are read verbatim and stay byte-identical to what is in git.

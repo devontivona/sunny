@@ -1,5 +1,5 @@
 import { getRun, start as startWorkflow } from 'workflow/api';
-import { and, desc, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { runScheduledJob } from '../workflows/scheduledJob.js';
 import { DurableTurnRouter } from './agent/durableRouter.js';
 import { DelegationSupervisor, labelOf } from './agent/delegationSupervisor.js';
@@ -14,7 +14,7 @@ import { mkdirSync } from 'node:fs';
 import { loadConfig, scratchDir, type SunnyConfig } from './config/index.js';
 import { gcScratch } from './scratch/index.js';
 import { createDb, runMigrations, type Db } from './db/client.js';
-import { messages, scheduleRuns } from './db/schema.js';
+import { scheduleRuns, schedules } from './db/schema.js';
 import { ConversationStore } from './gateway/store.js';
 import { cleanupOutbox, ensureMediaDirs } from './gateway/media.js';
 import { pruneWorkflowHistory } from './workflow/retention.js';
@@ -25,8 +25,15 @@ import { LoopbackGateway } from './gateway/loopback.js';
 import { MultiChannelGateway, type MultiChannelExtras } from './gateway/multiChannel.js';
 import { SlackGateway } from './gateway/slack.js';
 import { AppGateway } from './app-channel/gateway.js';
-import { proactiveThread } from './app-channel/proactive.js';
+import { homeThread } from './app-channel/proactive.js';
 import type { ChannelEvent, Gateway } from './gateway/types.js';
+import {
+  accountsOf,
+  adoptThreads,
+  configFor,
+  initAccounts,
+  OWNER_ACCOUNT_ID,
+} from './accounts/index.js';
 import { assertAgentSurface } from './agentDir.js';
 import { resolverFromEnv } from './credentials/index.js';
 import { warmMcpTools } from './mcp/turnTools.js';
@@ -36,14 +43,13 @@ import { initDataRepo, pushData, pushState, sweepData, warnIfStateDirty } from '
 import { migrateAgentArtifactsToData } from './state/migrateData.js';
 import {
   FileScheduleRegistry,
-  loadBuiltinSchedules,
+  assignScheduleAccounts,
   migrateCronRowsToStanding,
   removeLegacySeededSchedules,
+  scheduledJobInput,
   startScheduler,
 } from './scheduler/index.js';
-import { sendblueDmThreadId } from './gateway/threadId.js';
-import { normalize } from './gateway/auth.js';
-import { scheduleAudience } from './agent/audience.js';
+import { isIdle } from './cli/dream.js';
 import { logger } from './logger.js';
 
 const log = logger('runtime');
@@ -55,8 +61,7 @@ export interface Runtime {
   db: Db;
   /** File-defined schedules (portability D5/D14): builtin (repo) + standing (state
    *  repo) classes, listed alongside DB reminder rows and mutated live by the
-   *  scheduling tools (standing only). Disabled — empty, creation refused — when the
-   *  owner-DM thread can't be resolved yet (warned loudly at boot). */
+   *  scheduling tools (standing only). */
   fileSchedules: FileScheduleRegistry;
   /**
    * Wake a thread's run-supply (durable-subagents D-DS13): ensure the supervisor/router is
@@ -156,6 +161,9 @@ async function start(): Promise<Runtime> {
 
   const { db } = createDb(process.env.DATABASE_URL);
   await runMigrations(db);
+  // Who everyone is, and whose each older conversation is, before anything can be read or answered.
+  await initAccounts(db, config);
+  await adoptThreads(db, config);
   startSpendTracking(db); // before anything below can resume a run that calls a model
   await initMemory(config);
   await initSkills(config);
@@ -329,37 +337,15 @@ async function start(): Promise<Runtime> {
   // File-defined schedules (portability D5/D14): builtin definitions come from
   // `agent/builtin/schedules/*.md` (repo) and standing ones from `state/schedules/`
   // (agent/owner identity, synced with the state clone); both are EXECUTED from the
-  // files. The owner-DM thread + timezone are the only machine-specific values,
-  // resolved here from config + transport env. Legacy seeded rows are retired, and
-  // pre-portability recurring cron ROWS migrate to standing files once.
-  const ownerId = config.owner.identities[0];
-  const from = process.env.SENDBLUE_FROM_NUMBER;
-  const scheduleThread = ownerId && from ? sendblueDmThreadId(from, normalize(ownerId)) : null;
-  let fileSchedules = new FileScheduleRegistry({
-    runtimeDir: config.runtimeDir,
-    threadId: null,
-    timezone: config.timezone,
-  });
+  // files. Each belongs to an account; the first start with accounts gives the older ones theirs.
+  // Legacy seeded rows are retired, and pre-portability recurring cron ROWS migrate to standing
+  // files once.
+  let fileSchedules = new FileScheduleRegistry(config);
   try {
     await removeLegacySeededSchedules(db);
-    fileSchedules = FileScheduleRegistry.load({
-      runtimeDir: config.runtimeDir,
-      threadId: scheduleThread,
-      timezone: config.timezone,
-    });
-    if (!scheduleThread) {
-      const names = loadBuiltinSchedules().map((d) => d.name);
-      if (names.length > 0) {
-        log.warn(
-          `=== FILE SCHEDULES NOT RUNNING === ${names.join(', ')} (and any standing schedules) ` +
-            'need an owner identity (~/.sunny/config.json → owner.identities) and ' +
-            'SENDBLUE_FROM_NUMBER to resolve their owner-DM thread. Memory maintenance ' +
-            '(dreaming) will NOT run until both are set and the service restarts.',
-        );
-      }
-    } else {
-      await migrateCronRowsToStanding(db, fileSchedules);
-    }
+    await assignScheduleAccounts(db, config);
+    fileSchedules = FileScheduleRegistry.load(config);
+    await migrateCronRowsToStanding(db, fileSchedules);
   } catch (err) {
     log.error('file schedule load failed — builtin/standing schedules will not fire', {
       err: String(err),
@@ -374,12 +360,12 @@ async function start(): Promise<Runtime> {
     readTrail: readRunTrail,
     report: async (audience, input, text) => {
       if (audience.kind === 'nobody') return;
-      const bound =
-        audience.mailbox.by === 'thread'
-          ? audience.mailbox.threadId
-          : await personThread(store, config, audience.mailbox.person);
-      if (!bound) return;
-      const threadId = await proactiveThread({ config, db, gateway }, bound);
+      // The run died, so its own account hears about it, in the conversation it would have used.
+      const account = accountsOf(config).byId(
+        input.accountId ?? (await scheduleAccount(db, fileSchedules, input.scheduleId)),
+      );
+      if (!account) return;
+      const threadId = await homeThread({ config, db, gateway, store }, account);
       const from = { threadId, fromId: input.scheduleId, fromName: input.label ?? 'schedule' };
       await reportToParent({ store, wakeThread }, from, text, 'scheduled');
     },
@@ -418,25 +404,25 @@ async function start(): Promise<Runtime> {
         db,
         config,
         send: async (schedule, text) => {
-          const threadId = await proactiveThread({ config, db, gateway }, schedule.threadId);
+          const account = accountsOf(config).byId(schedule.accountId);
+          if (!account) throw new Error(`no account for schedule ${schedule.label}`);
+          const threadId = await homeThread({ config, db, gateway, store }, account);
           await gateway.send(threadId, { text }, { persist: true });
         },
       }),
       dispatch: async (schedule, runId) => {
-        await scheduledRuns.dispatch({
-          scheduleId: schedule.id,
-          runId,
-          prompt: schedule.prompt,
-          ownerName: config.owner.name,
-          // Address the fired run by the schedule's audience (run-audiences D-RA11/#4): an
-          // explicit `person:` (scheduled FOR someone), else its creating thread, else
-          // `household` (record-only) for a silent maintenance schedule.
-          audience: scheduleAudience(schedule),
-          // Attribution for the run's reports (`<label> (scheduled): …`, voice-layer D-VL2).
-          label: schedule.label ?? undefined,
-          // The grants the run is endowed ({ audience, authority }); null → the memory default.
-          authority: schedule.authority ?? undefined,
-        });
+        const input = scheduledJobInput(config, schedule, runId);
+        // Nothing was said since this account last dreamed, so there is nothing to pay a model for.
+        const account =
+          input.authority?.includes('dream') && accountsOf(config).byId(input.accountId);
+        if (account && (await isIdle(db, config, account))) {
+          await db
+            .update(scheduleRuns)
+            .set({ status: 'completed', output: 'dream: idle' })
+            .where(eq(scheduleRuns.id, runId));
+          return;
+        }
+        await scheduledRuns.dispatch(input);
       },
     });
   }
@@ -449,9 +435,19 @@ async function start(): Promise<Runtime> {
   // (runtime-home, task 2.4): commits land per-write, network sync batches here.
   // And it sweep-commits + pushes the `data` repo (runtime-home-data-split): the agent
   // just writes files there; this cadence is what makes them durable.
+  const notifyHost = async (text: string) => {
+    const host = accountsOf(config).byId(OWNER_ACCOUNT_ID);
+    try {
+      if (!host) throw new Error('no owner is configured');
+      const threadId = await homeThread({ config, db, gateway, store }, host);
+      await gateway.send(threadId, { text }, { persist: false });
+    } catch (err) {
+      log.warn('could not send skill-sync notice to owner', { text, err: String(err) });
+    }
+  };
   startSkillSync({
     config,
-    onDiverged: (text) => void notifyOwner(config, db, gateway, text),
+    onDiverged: (text) => void notifyHost(text),
     onTick: async () => {
       await pushState(config);
       await sweepData(config);
@@ -459,9 +455,12 @@ async function start(): Promise<Runtime> {
     },
   });
 
-  void warmMcpTools(config, resolverFromEnv() ?? undefined).catch((err) =>
-    log.warn('could not preload mcp tools', { err: String(err) }),
-  );
+  for (const owner of accountsOf(config)
+    .all()
+    .filter((a) => a.role === 'owner'))
+    void warmMcpTools(configFor(config, owner), resolverFromEnv() ?? undefined).catch((err) =>
+      log.warn('could not preload mcp tools', { account: owner.id, err: String(err) }),
+    );
 
   log.info('runtime started');
   return { config, gateway, store, db, fileSchedules, wakeThread, spawnChild, steerChild };
@@ -472,15 +471,19 @@ async function start(): Promise<Runtime> {
  *  the pre-adoption behavior). A wedged one can't block startup past this. */
 const ORPHAN_AWAIT_MS = 30_000;
 
-/** A roster member's DM thread, if there is one. */
-async function personThread(
-  store: ConversationStore,
-  config: SunnyConfig,
-  person: string,
+/** Whose schedule this is, for a run started before runs carried their account. */
+async function scheduleAccount(
+  db: Db,
+  files: FileScheduleRegistry,
+  scheduleId: string,
 ): Promise<string | null> {
-  const { resolveRosterMember, resolveMemberThread } = await import('./agent/audience.js');
-  const member = resolveRosterMember(person, config);
-  return member ? resolveMemberThread(store, member.identity) : null;
+  const file = files.get(scheduleId);
+  if (file) return file.accountId;
+  const [row] = await db
+    .select({ accountId: schedules.accountId })
+    .from(schedules)
+    .where(eq(schedules.id, scheduleId));
+  return row?.accountId ?? null;
 }
 
 /**
@@ -577,32 +580,4 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
       t.unref();
     }),
   ]);
-}
-
-/** Send an owner-only maintenance notice to the owner's most recent DM thread (not a
- *  group). Best-effort: if no owner DM is known yet, just log. Mirrors the dashboard's
- *  in-process owner notify (a fixed template; not persisted to history). */
-async function notifyOwner(
-  config: SunnyConfig,
-  db: Db,
-  gateway: Gateway,
-  text: string,
-): Promise<void> {
-  try {
-    const recent = await db
-      .select()
-      .from(messages)
-      .where(and(eq(messages.isOwner, true), eq(messages.role, 'user')))
-      .orderBy(desc(messages.timestamp))
-      .limit(25);
-    const thread = recent.find((m) => m.threadId.split(':')[2] !== 'g')?.threadId;
-    if (!thread) {
-      log.warn('skill-sync notice skipped — no owner DM thread known yet', { text });
-      return;
-    }
-    const target = await proactiveThread({ config, db, gateway }, thread);
-    await gateway.send(target, { text }, { persist: false });
-  } catch (err) {
-    log.warn('could not send skill-sync notice to owner', { err: String(err) });
-  }
 }

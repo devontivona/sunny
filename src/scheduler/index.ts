@@ -1,11 +1,20 @@
 import { CronExpressionParser } from 'cron-parser';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { and, eq, inArray, lte } from 'drizzle-orm';
+import { basename, dirname, join } from 'node:path';
+import { and, eq, inArray, isNull, lte } from 'drizzle-orm';
+import type { ScheduledJobInput } from '../../workflows/scheduledJob.js';
+import {
+  accountName,
+  accountsOf,
+  accountSlug,
+  NoAccountError,
+  OWNER_ACCOUNT_ID,
+} from '../accounts/directory.js';
+import { accountOfThread, appThreadId } from '../accounts/threads.js';
 import { builtinSchedulesDir } from '../agentDir.js';
-import { canonicalAudienceRef } from '../agent/audience.js';
-import { stateDir } from '../config/index.js';
+import { canonicalAudienceRef, parseAudienceRef, scheduleAudience } from '../agent/audience.js';
+import { stateDir, type SunnyConfig } from '../config/index.js';
 import { AuthStore } from '../dashboard/auth/store.js';
 import type { Db } from '../db/client.js';
 import { schedules, scheduleRuns, type ScheduleRow } from '../db/schema.js';
@@ -30,6 +39,8 @@ export interface CreateScheduleInput {
   spec: string;
   prompt: string;
   threadId: string;
+  /** Whose schedule this is: the run acts for them, with their data, whoever hears about it. */
+  accountId: string;
   timezone: string;
   label?: string;
   /** Explicit audience (run-audiences #4; D-VL5/10), e.g. `person:Kate` or `nobody` — the run
@@ -78,6 +89,7 @@ export async function createSchedule(db: Db, input: CreateScheduleInput): Promis
       spec: input.spec,
       prompt: input.prompt,
       threadId: input.threadId,
+      accountId: input.accountId,
       timezone: input.timezone,
       label: input.label ?? null,
       audience: input.audience ?? null,
@@ -91,12 +103,24 @@ export async function createSchedule(db: Db, input: CreateScheduleInput): Promis
   return row;
 }
 
-export async function listSchedules(db: Db): Promise<ScheduleRow[]> {
+/** One account's active reminders. */
+export async function listSchedules(db: Db, accountId: string): Promise<ScheduleRow[]> {
+  return db
+    .select()
+    .from(schedules)
+    .where(and(eq(schedules.active, true), eq(schedules.accountId, accountId)));
+}
+
+/** Everyone's, for the host's dashboard. */
+export async function listAllSchedules(db: Db): Promise<ScheduleRow[]> {
   return db.select().from(schedules).where(eq(schedules.active, true));
 }
 
-export async function deleteSchedule(db: Db, id: string): Promise<boolean> {
-  const res = await db.delete(schedules).where(eq(schedules.id, id)).returning();
+export async function deleteSchedule(db: Db, accountId: string, id: string): Promise<boolean> {
+  const res = await db
+    .delete(schedules)
+    .where(and(eq(schedules.id, id), eq(schedules.accountId, accountId)))
+    .returning();
   return res.length > 0;
 }
 
@@ -104,17 +128,17 @@ export async function deleteSchedule(db: Db, id: string): Promise<boolean> {
 // Two classes of schedule live as markdown FILES, not rows:
 //   builtin  — `agent/builtin/schedules/<name>.md` (app repo; developer-owned; a code
 //              deploy is the update channel)
-//   standing — `~/.sunny/state/schedules/<name>.md` (state repo; agent/owner-owned; the
-//              durable recurring intents that are part of the agent's IDENTITY — synced
-//              and restored with the state clone, like memory and skills)
+//   standing — `~/.sunny/state/schedules/<account>/<name>.md`, or directly in `schedules/` for
+//              ones from before accounts (state repo; the durable recurring intents that are
+//              part of the agent's IDENTITY — synced and restored like memory and skills)
+// Every one names its account (`account:`), and one that doesn't is refused. A builtin may say
+// `each: account` instead, to run once for everyone.
 // Both are cron-only with a no-backfill policy, so due-ness is clock-derivable and no
 // execution state needs persisting (run history still lands in `schedule_runs` under a
 // deterministic id). The `schedules` TABLE holds only one-shot reminders — consumable
 // event state. Frontmatter carries the definition; the body is the run prompt.
-// Machine-specific values (owner-DM thread, timezone) resolve from config at load time;
-// `audience` is a roster REFERENCE (`person:<name>`) resolved downstream at fire time —
-// the roster itself stays in owner-only config (the trust anchor lives outside every
-// agent-writable store, by design).
+// Timezone is the account's; `audience` is a REFERENCE (`person:<name>`) resolved at fire time
+// among the people that account can reach.
 
 export type FileScheduleClass = 'builtin' | 'standing';
 
@@ -128,6 +152,10 @@ export interface FileScheduleDef {
   /** Filename stem — the schedule's stable name (also its run-history key via
    *  {@link fileScheduleId}). */
   name: string;
+  /** Whose it is. Missing only on a builtin with `each`, and on files from before accounts. */
+  account?: string;
+  /** Builtin only: one run per account. */
+  each?: boolean;
   cron: string;
   prompt: string;
   audience?: string;
@@ -173,7 +201,7 @@ function requireAudienceRef(name: string, audience: string): string {
   if (!canonical) {
     throw new Error(
       `schedule file ${name}: invalid audience '${audience}' — use person:<name>, nobody, ` +
-        `or omit for the owner`,
+        `or omit for its own account`,
     );
   }
   return canonical;
@@ -225,8 +253,12 @@ export function parseScheduleFile(name: string, raw: string): FileScheduleDef {
   if (frontmatter.run && (audience || authority?.length)) {
     throw new Error(`schedule file ${name}: a code job takes no audience or authority`);
   }
+  if (frontmatter.each && frontmatter.each !== 'account')
+    throw new Error(`schedule file ${name}: 'each' can only be 'account'`);
   return {
     name,
+    account: frontmatter.account || undefined,
+    each: frontmatter.each === 'account' || undefined,
     run: frontmatter.run || undefined,
     cron,
     prompt: body.trim(),
@@ -237,7 +269,11 @@ export function parseScheduleFile(name: string, raw: string): FileScheduleDef {
 
 /** Compose a standing-schedule file from a definition (parse round-trips). */
 export function composeScheduleFile(def: FileScheduleDef): string {
-  const lines = ['---', `cron: "${def.cron}"`];
+  const lines = [
+    '---',
+    ...(def.account ? [`account: "${def.account}"`] : []),
+    `cron: "${def.cron}"`,
+  ];
   if (def.audience) lines.push(`audience: ${def.audience}`);
   if (def.authority && def.authority.length > 0)
     lines.push(`authority: ${def.authority.join(', ')}`);
@@ -258,195 +294,254 @@ export function loadScheduleDir(dir: string): FileScheduleDef[] {
 
 /** Load the builtin (repo-shipped) schedule definitions. */
 export function loadBuiltinSchedules(): FileScheduleDef[] {
-  return loadScheduleDir(builtinSchedulesDir());
+  const defs = loadScheduleDir(builtinSchedulesDir());
+  for (const d of defs)
+    if (!d.account === !d.each)
+      throw new Error(
+        `builtin schedule ${d.name}: needs either 'account: <id>' or 'each: account'`,
+      );
+  return defs;
 }
 
-/** A file schedule resolved against this machine's config: a `ScheduleRow`-shaped
- *  object (deterministic id, owner-DM thread, timezone filled in) so the existing
- *  dispatch/audience path treats it exactly like a persisted schedule. */
-export type FileSchedule = ScheduleRow & { fileClass: FileScheduleClass; run?: string };
-
-function resolveFileSchedule(
-  def: FileScheduleDef,
-  cls: FileScheduleClass,
-  threadId: string,
-  timezone: string,
-): FileSchedule {
-  const now = new Date();
-  return {
-    fileClass: cls,
-    run: def.run,
-    id: fileScheduleId(cls, def.name),
-    kind: 'cron',
-    spec: def.cron,
-    prompt: def.prompt,
-    threadId,
-    accountId: null,
-    audience: def.audience ?? null,
-    authority: def.authority ?? null,
-    timezone,
-    label: def.name,
-    nextRunAt: computeNextRun('cron', def.cron, now, timezone),
-    active: true,
-    lastRunAt: null,
-    createdAt: now,
-  };
-}
+/** A file schedule resolved against this machine: a `ScheduleRow`-shaped object (deterministic id,
+ *  timezone filled in) so the existing dispatch/audience path treats it like a persisted one. */
+export type FileSchedule = ScheduleRow & {
+  fileClass: FileScheduleClass;
+  accountId: string;
+  run?: string;
+};
 
 /** Input for creating a standing schedule (the scheduling tools' file path). */
 export interface CreateStandingInput {
+  accountId: string;
   name: string;
   cron: string;
   prompt: string;
-  /** `person:<name>` | `nobody` | absent (owner) — see {@link FileScheduleDef}. */
+  /** `person:<name>` | `nobody` | absent (its own account) — see {@link FileScheduleDef}. */
   audience?: string;
   authority?: string[];
+}
+
+interface Loaded {
+  def: FileScheduleDef;
+  cls: FileScheduleClass;
+  /** Standing: the path inside `state/schedules/`, without `.md`. Also what its id is made from. */
+  file: string;
 }
 
 /**
  * The live registry of file-defined schedules (portability D5/D14). Builtins are
  * static for the process lifetime (a code deploy changes them); standing schedules
  * are MUTABLE at runtime — the scheduling tools create/delete their files (with
- * commit-on-write to the state repo) and the registry keeps the in-memory view in
- * sync, so a new standing schedule is live without a restart. When the owner-DM
- * thread can't be resolved (no transport/identity yet), the registry is DISABLED:
- * definitions are unreadable-as-runnable, `list()` is empty, and creation refuses —
- * the boot warning tells the owner what to fix.
+ * commit-on-write to the state repo), so a new one is live without a restart. Accounts are looked
+ * up on every `list()`: someone who just signed up is included, and someone who left is not.
  */
 export class FileScheduleRegistry {
-  private readonly items = new Map<string, FileSchedule>();
+  private loaded: Loaded[] = [];
 
-  constructor(
-    private readonly opts: {
-      runtimeDir: string;
-      /** Owner-DM thread for default delivery, or null when unresolvable (disabled). */
-      threadId: string | null;
-      timezone: string;
-    },
-  ) {}
+  constructor(private readonly config: SunnyConfig) {}
 
   /** Load builtins (throw on error — code bug) + standing files (warn-and-skip on a
    *  malformed file — agent-authored data must not take the boot down). */
-  static load(opts: {
-    runtimeDir: string;
-    threadId: string | null;
-    timezone: string;
-  }): FileScheduleRegistry {
-    const reg = new FileScheduleRegistry(opts);
-    if (!opts.threadId) return reg; // disabled: definitions exist but can't run
-    for (const def of loadBuiltinSchedules()) reg.register(def, 'builtin');
-    const dir = standingSchedulesDir(opts.runtimeDir);
-    if (existsSync(dir)) {
-      for (const entry of readdirSync(dir).sort()) {
-        if (!entry.endsWith('.md')) continue;
-        try {
-          const path = join(dir, entry);
-          const raw = readFileSync(path, 'utf8');
-          const def = parseScheduleFile(entry.slice(0, -3), raw);
-          if (def.run) throw new Error('only a builtin schedule can run code');
-          // One-shot legacy migration (D-VL5/D-VL10): a file still carrying `outputTarget:`
-          // or the pre-collapse `audience: household` spelling in its FRONTMATTER (e.g. one
-          // restored from an older state-repo clone) is rewritten canonically the moment it
-          // loads. Best-effort in its own try — a failed rewrite must not unregister an
-          // otherwise-valid schedule — and committed to the state repo so the migration
-          // survives a restore instead of sitting dirty until an unrelated commit sweeps it.
-          if (hasLegacyFrontmatter(raw)) {
-            try {
-              writeFileSync(path, composeScheduleFile(def), { mode: 0o644 });
-              log.info('migrated standing schedule frontmatter to audience vocabulary', {
-                entry,
-                audience: def.audience ?? '(owner)',
-              });
-              void commitState(opts.runtimeDir, `schedule: migrate ${entry} frontmatter`, [
-                'schedules/',
-              ]).catch((err) =>
-                log.warn('could not commit schedule migration', { entry, err: String(err) }),
-              );
-            } catch (err) {
-              log.warn('schedule frontmatter migration write failed (will retry next boot)', {
-                entry,
-                err: String(err),
-              });
-            }
-          }
-          reg.register(def, 'standing');
-        } catch (err) {
-          log.warn('skipping malformed standing schedule file', { entry, err: String(err) });
+  static load(config: SunnyConfig): FileScheduleRegistry {
+    const reg = new FileScheduleRegistry(config);
+    reg.loaded = loadBuiltinSchedules().map((def) => ({ def, cls: 'builtin', file: def.name }));
+    for (const { file, path } of standingFiles(config.runtimeDir)) {
+      try {
+        const def = parseScheduleFile(basename(file), readFileSync(path, 'utf8'));
+        if (def.each) throw new Error("only a builtin can use 'each'");
+        if (def.run) throw new Error('only a builtin schedule can run code');
+        const dir = dirname(file);
+        if (!def.account || (dir !== '.' && dir !== accountSlug(def.account))) {
+          log.error('=== SCHEDULE REFUSED === it does not say whose it is, so it will not run', {
+            file,
+            account: def.account,
+          });
+          continue;
         }
+        reg.loaded.push({ def, cls: 'standing', file });
+      } catch (err) {
+        log.warn('skipping malformed standing schedule file', { file, err: String(err) });
       }
     }
     return reg;
   }
 
-  get enabled(): boolean {
-    return this.opts.threadId !== null;
+  private resolve({ def, cls, file }: Loaded): FileSchedule[] {
+    const directory = accountsOf(this.config);
+    const accounts = def.each ? directory.all() : [directory.byId(def.account)];
+    return accounts.flatMap((account) => {
+      if (!account) return [];
+      const { id: accountId, timezone } = account;
+      const now = new Date();
+      // Devon's run of a per-account builtin keeps the id its history is under.
+      const key = def.each && accountId !== OWNER_ACCOUNT_ID ? `${file}:${accountId}` : file;
+      return {
+        fileClass: cls,
+        id: fileScheduleId(cls, key),
+        kind: 'cron',
+        spec: def.cron,
+        prompt: def.prompt,
+        threadId: appThreadId(accountId),
+        accountId,
+        audience: def.audience ?? `person:${accountId}`,
+        authority: def.authority ?? null,
+        run: def.run,
+        timezone,
+        label: def.name,
+        nextRunAt: computeNextRun('cron', def.cron, now, timezone),
+        active: true,
+        lastRunAt: null,
+        createdAt: now,
+      };
+    });
   }
 
-  private register(def: FileScheduleDef, cls: FileScheduleClass): FileSchedule {
-    const resolved = resolveFileSchedule(def, cls, this.opts.threadId!, this.opts.timezone);
-    this.items.set(resolved.id, resolved);
-    return resolved;
-  }
-
-  list(): FileSchedule[] {
-    return [...this.items.values()].sort((a, b) => (a.label ?? '').localeCompare(b.label ?? ''));
+  /** Everyone's, or one account's. */
+  list(accountId?: string): FileSchedule[] {
+    return this.loaded
+      .flatMap((l) => this.resolve(l))
+      .filter((s) => accountId === undefined || s.accountId === accountId)
+      .sort((a, b) => (a.label ?? '').localeCompare(b.label ?? ''));
   }
 
   get(id: string): FileSchedule | undefined {
-    return this.items.get(id);
+    return this.list().find((s) => s.id === id);
   }
 
   /** Create a standing schedule: write its file into the state repo (commit-on-write)
-   *  and register it live. Rejects when disabled or the name is taken (builtin or
-   *  standing — one namespace keeps listings unambiguous). */
+   *  and register it live. Names are per account, so nobody learns what another has. */
   async createStanding(input: CreateStandingInput): Promise<FileSchedule> {
-    if (!this.opts.threadId) {
-      throw new Error(
-        'standing schedules need the messaging transport configured (owner identity + ' +
-          'SENDBLUE_FROM_NUMBER) so their runs can deliver',
-      );
-    }
+    const account = accountsOf(this.config).byId(input.accountId);
+    if (!account) throw new NoAccountError(`schedule "${input.name}"`);
     const name = sanitizeSlug(input.name, 'schedule name');
-    for (const item of this.items.values()) {
-      if (item.label === name) {
-        throw new Error(
-          `a ${item.fileClass} schedule named "${name}" already exists — pick another label`,
-        );
-      }
-    }
+    const taken = this.list(account.id).find((s) => s.label === name);
+    if (taken)
+      throw new Error(
+        `a ${taken.fileClass} schedule named "${name}" already exists — pick another label`,
+      );
     CronExpressionParser.parse(input.cron); // validate before writing anything
     const def: FileScheduleDef = {
       name,
+      account: account.id,
       cron: input.cron,
       prompt: input.prompt,
       audience: input.audience ? requireAudienceRef(name, input.audience) : undefined,
       authority: input.authority,
     };
-    const dir = standingSchedulesDir(this.opts.runtimeDir);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, `${name}.md`), composeScheduleFile(def), { mode: 0o644 });
-    await commitState(this.opts.runtimeDir, `schedule: create standing ${name}`, ['schedules/']);
-    const resolved = this.register(def, 'standing');
-    log.info('standing schedule created', { name, cron: input.cron });
-    return resolved;
+    const file = join(accountSlug(account.id), name);
+    const path = join(standingSchedulesDir(this.config.runtimeDir), `${file}.md`);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, composeScheduleFile(def), { mode: 0o644 });
+    await commitState(this.config.runtimeDir, `schedule: create standing ${name}`, ['schedules/']);
+    const loaded: Loaded = { def, cls: 'standing', file };
+    this.loaded.push(loaded);
+    log.info('standing schedule created', { account: account.id, name, cron: input.cron });
+    return this.resolve(loaded)[0]!;
   }
 
-  /** Delete a standing schedule by id or name: remove the file (committed) and drop it
-   *  from the live view. Returns the removed schedule, or null if not found. Builtins
+  /** Delete one of this account's standing schedules by id or name: remove the file (committed)
+   *  and drop it from the live view. Returns the removed schedule, or null if not found. Builtins
    *  are not deletable here — they change by code deploy. */
-  async deleteStanding(idOrName: string): Promise<FileSchedule | null> {
-    const item = [...this.items.values()].find(
-      (s) => s.fileClass === 'standing' && (s.id === idOrName || s.label === idOrName),
-    );
-    if (!item) return null;
-    rmSync(join(standingSchedulesDir(this.opts.runtimeDir), `${item.label}.md`), { force: true });
-    await commitState(this.opts.runtimeDir, `schedule: delete standing ${item.label}`, [
-      'schedules/',
-    ]);
-    this.items.delete(item.id);
-    log.info('standing schedule deleted', { name: item.label });
-    return item;
+  async deleteStanding(accountId: string, idOrName: string): Promise<FileSchedule | null> {
+    for (const loaded of this.loaded) {
+      if (loaded.cls !== 'standing' || loaded.def.account !== accountId) continue;
+      const item = this.resolve(loaded)[0];
+      if (!item || (item.id !== idOrName && item.label !== idOrName)) continue;
+      const { runtimeDir } = this.config;
+      rmSync(join(standingSchedulesDir(runtimeDir), `${loaded.file}.md`), { force: true });
+      await commitState(runtimeDir, `schedule: delete standing ${item.label}`, ['schedules/']);
+      this.loaded = this.loaded.filter((l) => l !== loaded);
+      log.info('standing schedule deleted', { account: accountId, name: item.label });
+      return item;
+    }
+    return null;
   }
+}
+
+/** Every standing file: directly in `schedules/` (older ones) and in each account's directory. */
+function standingFiles(runtimeDir: string): { file: string; path: string }[] {
+  const root = standingSchedulesDir(runtimeDir);
+  if (!existsSync(root)) return [];
+  const entries = readdirSync(root, { withFileTypes: true });
+  const inDir = (dir: string) => readdirSync(join(root, dir)).map((f) => join(dir, f));
+  return entries
+    .flatMap((e) => (e.isDirectory() && !e.name.startsWith('.') ? inDir(e.name) : [e.name]))
+    .filter((f) => f.endsWith('.md'))
+    .sort()
+    .map((f) => ({ file: f.slice(0, -3), path: join(root, f) }));
+}
+
+/**
+ * Once, at the first start with accounts: give every schedule from before them an account, so each
+ * keeps running. That is the person it reports to, else whoever's conversation it was made in, else
+ * Devon, as whom it has run until now. Afterwards nothing is adopted: a schedule with no account is
+ * refused.
+ */
+export async function assignScheduleAccounts(db: Db, config: SunnyConfig): Promise<void> {
+  const dir = standingSchedulesDir(config.runtimeDir);
+  const done = join(dir, '.accounts-assigned');
+  if (existsSync(done)) return;
+  const directory = accountsOf(config);
+  if (!directory.byId(OWNER_ACCOUNT_ID)) return; // not set up yet; try again next start
+  const person = async (audience: string | null | undefined): Promise<string | undefined> => {
+    const ref = audience ? parseAudienceRef(audience) : null;
+    if (ref?.kind !== 'agent') return undefined;
+    return ref.mailbox.by === 'person'
+      ? directory.resolveFrom(OWNER_ACCOUNT_ID, ref.mailbox.person)?.id
+      : (await accountOfThread(db, config, ref.mailbox.threadId))?.id;
+  };
+  for (const { file, path } of standingFiles(config.runtimeDir)) {
+    try {
+      const raw = readFileSync(path, 'utf8');
+      const def = parseScheduleFile(basename(file), raw);
+      const account = def.account ?? (await person(def.audience)) ?? OWNER_ACCOUNT_ID;
+      const named = hasLegacyFrontmatter(raw)
+        ? composeScheduleFile({ ...def, account })
+        : def.account
+          ? raw
+          : raw.replace(/^---\r?\n/, (open) => `${open}account: "${account}"\n`);
+      if (named !== raw) writeFileSync(path, named, { mode: 0o644 });
+      log.info('schedule assigned', { file, account });
+    } catch (err) {
+      // It doesn't run today either.
+      log.warn('could not assign a malformed schedule file', { file, err: String(err) });
+    }
+  }
+  const rows = await db.select().from(schedules).where(isNull(schedules.accountId));
+  for (const row of rows) {
+    const accountId =
+      (await person(row.audience)) ??
+      (await accountOfThread(db, config, row.threadId))?.id ??
+      OWNER_ACCOUNT_ID;
+    await db.update(schedules).set({ accountId }).where(eq(schedules.id, row.id));
+    log.info('schedule assigned', { id: row.id, label: row.label, account: accountId });
+  }
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(done, `${new Date().toISOString()}\n`);
+  await commitState(config.runtimeDir, 'schedules: name the account of each', ['schedules/']);
+}
+
+/** What a firing schedule runs as. Throws for one whose account is missing or gone. */
+export function scheduledJobInput(
+  config: SunnyConfig,
+  schedule: ScheduleRow,
+  runId: string,
+): ScheduledJobInput {
+  const account = accountsOf(config).byId(schedule.accountId);
+  if (!account) throw new NoAccountError(`schedule "${schedule.label ?? schedule.id}"`);
+  return {
+    scheduleId: schedule.id,
+    runId,
+    accountId: account.id,
+    prompt: schedule.prompt,
+    ownerName: accountName(account),
+    audience: scheduleAudience(schedule),
+    // Attribution for the run's reports (`<label> (scheduled): …`, voice-layer D-VL2).
+    label: schedule.label ?? undefined,
+    // The grants the run is endowed ({ audience, authority }); null → the memory default.
+    authority: schedule.authority ?? undefined,
+  };
 }
 
 /** Retire rows the old insert-once seeders left in the `schedules` table (the
@@ -475,7 +570,6 @@ export async function migrateCronRowsToStanding(
   db: Db,
   registry: FileScheduleRegistry,
 ): Promise<void> {
-  if (!registry.enabled) return; // can't resolve delivery yet; migrate on a later boot
   const rows = await db.select().from(schedules).where(eq(schedules.active, true));
   for (const row of rows) {
     if (row.kind === 'interval') {
@@ -489,7 +583,9 @@ export async function migrateCronRowsToStanding(
     if (row.kind !== 'cron') continue;
     let name = row.label ? sanitizeSlug(row.label, 'schedule name') : `job-${row.id.slice(0, 8)}`;
     try {
+      if (!row.accountId) throw new NoAccountError(`schedule "${name}"`);
       await registry.createStanding({
+        accountId: row.accountId,
         name,
         cron: row.spec,
         prompt: row.prompt,

@@ -1,3 +1,4 @@
+import type { Account } from '../../accounts/directory.js';
 import {
   appUrl,
   createApp,
@@ -7,28 +8,20 @@ import {
   updateApp,
   type AppFields,
 } from '../../apps/index.js';
-import type { SunnyConfig } from '../../config/index.js';
 import type { Db } from '../../db/client.js';
 import type { AppRow } from '../../db/schema.js';
 import { taskPerson } from '../../tasks/index.js';
 import type { AppListInput, AppWriteInput } from './appSpecs.js';
 
-interface Deps {
-  config: SunnyConfig;
-  db: Db;
-}
-
-const NO_ONE = 'ERROR: no one on the roster by that name.';
 const line = (a: AppRow) =>
   `[${a.id}] ${a.emoji} ${a.name}: ${a.url}${a.description ? ` · ${a.description}` : ''}`;
 
 export async function execAppList(
-  { config, db }: Deps,
-  who: string,
+  { db }: { db: Db },
+  account: Account,
   input: AppListInput,
 ): Promise<string> {
-  const person = taskPerson(config, who);
-  if (!person) return NO_ONE;
+  const person = taskPerson(account);
   if (input.id) {
     const app = await getApp(db, person.key, input.id);
     return app
@@ -39,12 +32,11 @@ export async function execAppList(
 }
 
 export async function execAppWrite(
-  { config, db }: Deps,
-  who: string,
+  { db }: { db: Db },
+  account: Account,
   input: AppWriteInput,
 ): Promise<string> {
-  const person = taskPerson(config, who);
-  if (!person) return NO_ONE;
+  const person = taskPerson(account);
   const { id, remove, url: address, ...text } = input;
   const missing = `ERROR: no app ${id} on ${person.name}'s list.`;
   if (remove) {

@@ -1,3 +1,4 @@
+import { OWNER_ACCOUNT_ID } from '../accounts/directory.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Chat, ConsoleLogger, type Adapter, type Message, type Thread } from 'chat';
@@ -500,6 +501,14 @@ export class SendblueGateway implements Gateway {
     // Keep the live handle for outbound sends/typing during this turn.
     this.activeThreads.set(thread.id, thread);
 
+    if (!(await this.store.claim(thread.id, auth.accountIds))) {
+      log.error('conversation belongs to someone else; not triggering agent', {
+        senderId,
+        threadId: thread.id,
+      });
+      return;
+    }
+
     const event: ChannelEvent = {
       channel: this.channel,
       threadId: thread.id,
@@ -524,8 +533,7 @@ export class SendblueGateway implements Gateway {
       }),
       timestamp: normalizeDateSent(message.metadata?.dateSent),
       isGroup,
-      isOwner: auth.isOwner,
-      isTrusted: auth.isTrusted,
+      isOwner: auth.accountIds[0] === OWNER_ACCOUNT_ID,
       senderRole: auth.role,
     };
 
@@ -556,7 +564,6 @@ export class SendblueGateway implements Gateway {
     if (logContent()) {
       log.info('inbound content', {
         from: senderId,
-        isOwner: auth.isOwner,
         isGroup,
         text: event.text,
       });

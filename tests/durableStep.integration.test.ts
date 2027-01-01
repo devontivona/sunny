@@ -4,7 +4,7 @@ import { execMemoryWrite } from '../src/agent/tools/memory.js';
 import { memoryPaths } from '../src/memory/index.js';
 import type { SunnyConfig } from '../src/config/index.js';
 import { createTestDb, type TestDb } from './db.js';
-import { makeConfig } from './factories.js';
+import { makeConfig, scopeFor } from './factories.js';
 
 /**
  * Durable workflow step idempotency (task 5.8 / design risk note).
@@ -45,9 +45,17 @@ describe('durable step idempotency', () => {
   });
 
   it('memory_write `add` is NOT idempotent on its own (motivates the step boundary)', async () => {
-    await execMemoryWrite(config, { file: 'USER', action: 'add', content: '- durable fact' });
-    await execMemoryWrite(config, { file: 'USER', action: 'add', content: '- durable fact' });
-    const body = readFileSync(memoryPaths(config.runtimeDir).USER, 'utf8');
+    await execMemoryWrite(config, scopeFor(config), {
+      file: 'USER',
+      action: 'add',
+      content: '- durable fact',
+    });
+    await execMemoryWrite(config, scopeFor(config), {
+      file: 'USER',
+      action: 'add',
+      content: '- durable fact',
+    });
+    const body = readFileSync(memoryPaths(config, scopeFor(config)).USER!, 'utf8');
     expect(body).toBe('- durable fact\n- durable fact\n'); // applied twice
   });
 
@@ -55,14 +63,18 @@ describe('durable step idempotency', () => {
     const step = makeReplayableSteps();
     const write = () =>
       step('write_step:1', () =>
-        execMemoryWrite(config, { file: 'USER', action: 'add', content: '- durable fact' }),
+        execMemoryWrite(config, scopeFor(config), {
+          file: 'USER',
+          action: 'add',
+          content: '- durable fact',
+        }),
       );
 
     const first = await write();
     const replay = await write(); // same step id → memoized, execute does NOT re-run
 
     expect(replay).toBe(first); // same recorded result
-    const body = readFileSync(memoryPaths(config.runtimeDir).USER, 'utf8');
+    const body = readFileSync(memoryPaths(config, scopeFor(config)).USER!, 'utf8');
     expect(body).toBe('- durable fact\n'); // applied exactly once
   });
 });

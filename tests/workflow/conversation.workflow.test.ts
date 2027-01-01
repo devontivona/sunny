@@ -15,7 +15,7 @@ import {
   type MockResponseDescriptor,
   type TestRuntimeCtx,
 } from './harness.js';
-import { makeChannelEvent } from '../factories.js';
+import { makeChannelEvent, scopeFor } from '../factories.js';
 import type { UIMessage } from 'ai';
 
 /**
@@ -303,13 +303,12 @@ describe('runConversation (workflow integration — real Local World)', () => {
     expect(await ctx.store.hasUnansweredInbound(a.threadId)).toBe(false);
   });
 
-  it('family DM: routes a person-fact to people:<id>, never the owner USER.md (multiplayer-family)', async () => {
+  it('Kate’s chat writes Kate’s own profile, and has no way to name Devon’s', async () => {
     const KATE = '+17193146820';
     ctx = await setupTestRuntime({
       owner: { name: 'Devon', identities: ['+15551230000'] },
       family: [{ name: 'Kate', identities: [KATE] }],
     });
-    // A family member's DM (distinct thread, non-owner, trusted).
     const event = makeChannelEvent({
       threadId: 'sendblue:owner:kate',
       senderId: KATE,
@@ -317,17 +316,14 @@ describe('runConversation (workflow integration — real Local World)', () => {
       isOwner: false,
     });
     await ctx.store.appendInbound(event);
-    // The model records a durable fact about Kate, then replies.
+    const write = (file: string, content: string) => ({
+      type: 'tool-call' as const,
+      toolName: 'memory_write',
+      input: JSON.stringify({ file, action: 'add', content }),
+    });
     setTurnModel([
-      {
-        type: 'tool-call',
-        toolName: 'memory_write',
-        input: JSON.stringify({
-          file: 'people:17193146820',
-          action: 'add',
-          content: '- Vegetarian',
-        }),
-      },
+      write('USER', '- Vegetarian'),
+      write('people:15551230000', '- injected'),
       { type: 'text', text: 'got it!' },
     ]);
 
@@ -335,81 +331,13 @@ describe('runConversation (workflow integration — real Local World)', () => {
     await run.returnValue;
     expect(await run.status).toBe('completed');
 
-    const { readFileSync, existsSync } = await import('node:fs');
     const { memoryPaths } = await import('../../src/memory/index.js');
-    const paths = memoryPaths(ctx.config.runtimeDir);
-    // Kate's profile doc was auto-created on first contact and carries the fact.
-    expect(readFileSync(paths.person('17193146820'), 'utf8')).toContain('- Vegetarian');
-    // The owner's USER.md never received it.
-    const user = existsSync(paths.USER) ? readFileSync(paths.USER, 'utf8') : '';
-    expect(user).not.toContain('Vegetarian');
+    const user = (who: string) =>
+      readFileSync(memoryPaths(ctx.config, scopeFor(ctx.config, who)).USER!, 'utf8');
+    expect(user('Kate')).toContain('- Vegetarian');
+    expect(user('owner')).not.toMatch(/Vegetarian|injected/);
+    expect(JSON.stringify(capturedPrompts()[2])).toContain('theirs alone');
     expect(ctx.gateway.texts()).toEqual(['got it!']);
-  });
-
-  it('family DM: cannot edit the owner USER.md (owner-only carve-out)', async () => {
-    const KATE = '+17193146820';
-    ctx = await setupTestRuntime({
-      owner: { name: 'Devon', identities: ['+15551230000'] },
-      family: [{ name: 'Kate', identities: [KATE] }],
-    });
-    const event = makeChannelEvent({
-      threadId: 'sendblue:owner:kate2',
-      senderId: KATE,
-      senderName: 'Kate',
-      isOwner: false,
-    });
-    await ctx.store.appendInbound(event);
-    // The model attempts to write the owner's USER.md from a family member's turn → blocked.
-    setTurnModel([
-      {
-        type: 'tool-call',
-        toolName: 'memory_write',
-        input: JSON.stringify({ file: 'USER', action: 'add', content: '- injected secret' }),
-      },
-      { type: 'text', text: 'ok' },
-    ]);
-
-    const run = await start(runConversation, [{ threadId: event.threadId }]);
-    await run.returnValue;
-    expect(await run.status).toBe('completed');
-
-    const { readFileSync } = await import('node:fs');
-    const { memoryPaths } = await import('../../src/memory/index.js');
-    const user = readFileSync(memoryPaths(ctx.config.runtimeDir).USER, 'utf8');
-    expect(user).not.toContain('injected secret');
-  });
-
-  it('family DM: cannot edit SUNNY.md (owner-only operating notes)', async () => {
-    const KATE = '+17193146820';
-    ctx = await setupTestRuntime({
-      owner: { name: 'Devon', identities: ['+15551230000'] },
-      family: [{ name: 'Kate', identities: [KATE] }],
-    });
-    const event = makeChannelEvent({
-      threadId: 'sendblue:owner:kate3',
-      senderId: KATE,
-      senderName: 'Kate',
-      isOwner: false,
-    });
-    await ctx.store.appendInbound(event);
-    // A family member's turn must not be able to reprogram Sunny's operating notes.
-    setTurnModel([
-      {
-        type: 'tool-call',
-        toolName: 'memory_write',
-        input: JSON.stringify({ file: 'SUNNY', action: 'add', content: '- reprogrammed conduct' }),
-      },
-      { type: 'text', text: 'ok' },
-    ]);
-
-    const run = await start(runConversation, [{ threadId: event.threadId }]);
-    await run.returnValue;
-    expect(await run.status).toBe('completed');
-
-    const { readFileSync } = await import('node:fs');
-    const { memoryPaths } = await import('../../src/memory/index.js');
-    const sunny = readFileSync(memoryPaths(ctx.config.runtimeDir).SUNNY, 'utf8');
-    expect(sunny).not.toContain('reprogrammed conduct');
   });
 
   it('message (person): relays to another roster member on their thread, confirms on the current one', async () => {
@@ -902,8 +830,8 @@ describe('runConversation (workflow integration — real Local World)', () => {
     vi.spyOn(ctx.store, 'recentWindow').mockImplementation(async (threadId: string) => {
       const win = await realRW(threadId);
       calls += 1;
-      // Inject B AFTER loadPending's window read (the 2nd recentWindow call: setupTurn is the 1st).
-      if (calls === 2) await ctx.store.appendInbound(b);
+      // Inject B AFTER loadPending's window read (the 1st: whose chat it is comes from the thread).
+      if (calls === 1) await ctx.store.appendInbound(b);
       return win;
     });
 

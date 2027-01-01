@@ -1,7 +1,8 @@
+import { OWNER_ACCOUNT_ID } from '../accounts/directory.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { SunnyConfig } from '../config/index.js';
 import { logger } from '../logger.js';
-import { Authorizer } from './auth.js';
+import { Authorizer, type AuthResult } from './auth.js';
 import type { ConversationStore } from './store.js';
 import type { ShortLinker } from './shortlinks.js';
 import { runSerial } from './serial.js';
@@ -176,25 +177,13 @@ export class LoopbackGateway implements Gateway {
 
     // Two modes: (1) legacy default — no `senderId` ⇒ treat as the owner in a DM (the channel is
     // secret-gated at the HTTP layer); (2) tiered-auth — a `senderId` is run through the real
-    // Authorizer so tests can exercise family/owner/outsider and group membership end to end.
-    let isOwner: boolean;
-    let isTrusted: boolean;
-    let role: 'owner' | 'family' | null;
-    let authorized: boolean;
-    if (input.senderId === undefined) {
-      isOwner = !isGroup;
-      isTrusted = !isGroup;
-      role = isGroup ? null : 'owner';
-      authorized = !isGroup; // legacy: only the synthetic owner DM is auto-authorized
-    } else {
-      const auth = this.authorizer.authorize(input.senderId, isGroup, input.participants);
-      isOwner = auth.isOwner;
-      isTrusted = auth.isTrusted;
-      role = auth.role;
-      authorized = auth.authorized;
-    }
+    // Authorizer so tests can exercise owner/outsider and group membership end to end.
+    const auth: AuthResult =
+      input.senderId === undefined
+        ? { authorized: !isGroup, role: 'owner', accountIds: isGroup ? [] : [OWNER_ACCOUNT_ID] }
+        : this.authorizer.authorize(input.senderId, isGroup, input.participants);
 
-    if (!authorized) {
+    if (!auth.authorized || !(await this.store.claim(threadId, auth.accountIds))) {
       log.info('loopback inbound rejected (unauthorized sender)', {
         threadId,
         senderId: input.senderId,
@@ -213,9 +202,8 @@ export class LoopbackGateway implements Gateway {
       attachments: [],
       timestamp: new Date(),
       isGroup,
-      isOwner,
-      isTrusted,
-      senderRole: role,
+      isOwner: auth.accountIds[0] === OWNER_ACCOUNT_ID,
+      senderRole: auth.role,
     };
     const inserted = await this.store.appendInbound(event);
     const cursor = this.seq;

@@ -1,39 +1,95 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { readSeedFile, renderTemplate } from '../agentDir.js';
+import {
+  accountName,
+  accountSlug,
+  accountsOf,
+  OWNER_ACCOUNT_ID,
+  type Account,
+} from '../accounts/directory.js';
+import type { Scope } from '../accounts/scope.js';
 import { stateDir, type SunnyConfig } from '../config/index.js';
 import { normalize } from '../gateway/auth.js';
 import { sanitizeSlug } from '../slug.js';
 import { commitState, initStateRepo } from '../state/index.js';
 
-/** Core file ids the write tool may target by name (plus `topics/<name>`). */
-export type CoreFile = 'USER' | 'SUNNY' | 'INDEX';
-
+/**
+ * Where memory lives (`~/.sunny/state/memory/`, in the state repo):
+ *
+ *   accounts/<slug>/   one person's USER, INDEX and topics/. Members also have their own SUNNY.
+ *   owners/            what owners share: SUNNY, and topics/ on running this host, with an INDEX
+ *   families/<id>/     what a family shares
+ *
+ * Until Devon approves the sorted list (`./migrate.ts`), owners still use the files from before
+ * accounts: USER.md is Devon's, people/<id>.md is another owner's, and SUNNY, INDEX and topics/ are
+ * both of theirs. Members never see those.
+ */
 export interface MemoryPaths {
-  root: string;
-  topicsDir: string;
-  peopleDir: string;
-  USER: string;
+  /** Their profile. A group has none. */
+  USER: string | null;
   SUNNY: string;
   INDEX: string;
-  topic: (name: string) => string;
-  person: (id: string) => string;
+  topicsDir: string;
+  /** Owners only: how-to and operations notes. Null when INDEX and topics/ are already those. */
+  shared: { INDEX: string; topicsDir: string } | null;
 }
 
-export function memoryPaths(runtimeDir: string): MemoryPaths {
-  // Memory lives in the `state` repo (runtime-home): `~/.sunny/state/memory/`.
-  const root = join(stateDir(runtimeDir), 'memory');
-  return {
-    root,
-    topicsDir: join(root, 'topics'),
-    peopleDir: join(root, 'people'),
-    USER: join(root, 'USER.md'),
-    SUNNY: join(root, 'SUNNY.md'),
-    INDEX: join(root, 'INDEX.md'),
-    topic: (name: string) => join(root, 'topics', `${sanitizeTopic(name)}.md`),
-    person: (id: string) => join(root, 'people', `${sanitizePersonId(id)}.md`),
-  };
+export function memoryRoot(runtimeDir: string): string {
+  return join(stateDir(runtimeDir), 'memory');
 }
+
+/** Written last by the migration: once it exists, owners read the sorted files. */
+export function sortedMarker(runtimeDir: string): string {
+  return join(memoryRoot(runtimeDir), 'accounts', 'SORTED.json');
+}
+
+export function accountMemoryDir(runtimeDir: string, accountId: string): string {
+  return join(memoryRoot(runtimeDir), 'accounts', accountSlug(accountId));
+}
+
+export function familyMemoryDir(runtimeDir: string, familyId: string): string {
+  return join(memoryRoot(runtimeDir), 'families', accountSlug(familyId));
+}
+
+/** The only way to a memory file: every path comes from whose run it is. */
+export function memoryPaths(config: SunnyConfig, scope: Scope): MemoryPaths {
+  const root = memoryRoot(config.runtimeDir);
+  const sorted = existsSync(sortedMarker(config.runtimeDir));
+  const owners = join(root, 'owners');
+  const shared = { INDEX: join(owners, 'INDEX.md'), topicsDir: join(owners, 'topics') };
+  if (scope.kind === 'group')
+    return sorted
+      ? { USER: null, SUNNY: join(owners, 'SUNNY.md'), ...shared, shared: null }
+      : { USER: null, ...legacyPaths(root), shared };
+  const { account } = scope;
+  const own = accountMemoryDir(config.runtimeDir, account.id);
+  const sortedPaths = {
+    USER: join(own, 'USER.md'),
+    SUNNY: join(own, 'SUNNY.md'),
+    INDEX: join(own, 'INDEX.md'),
+    topicsDir: join(own, 'topics'),
+  };
+  if (account.role !== 'owner') return { ...sortedPaths, shared: null };
+  if (sorted) return { ...sortedPaths, SUNNY: join(owners, 'SUNNY.md'), shared };
+  return { USER: legacyProfile(root, account), ...legacyPaths(root), shared };
+}
+
+const legacyPaths = (root: string) => ({
+  SUNNY: join(root, 'SUNNY.md'),
+  INDEX: join(root, 'INDEX.md'),
+  topicsDir: join(root, 'topics'),
+});
+
+function legacyProfile(root: string, account: Account): string {
+  if (account.id === OWNER_ACCOUNT_ID) return join(root, 'USER.md');
+  const files = [account.id, ...account.identities].map((i) =>
+    join(root, 'people', `${personId(i)}.md`),
+  );
+  return files.find((f) => existsSync(f)) ?? files[0]!;
+}
+
+const topicFile = (dir: string, name: string) => join(dir, `${sanitizeTopic(name)}.md`);
 
 /** Restrict topic names to a safe slug — prevents path traversal (shares the one `sanitizeSlug`
  *  canonicalizer with the MCP/credential/skill normalizers). */
@@ -58,79 +114,55 @@ export function personId(identity: string): string {
   return slug;
 }
 
-/** Defensively re-slug a person id used as a write target (prevents path traversal). */
-export function sanitizePersonId(id: string): string {
-  return sanitizeSlug(id, 'person id');
-}
-
 /** The always-on core, loaded fresh each run (agent-memory D3). */
 export interface MemoryCore {
-  user: string;
+  /** Null in a group, where nobody's profile belongs. */
+  user: string | null;
   sunny: string;
   index: string;
+  /** Owners' shared INDEX, when it is a separate file. */
+  shared: string | null;
 }
 
 export function loadCore(paths: MemoryPaths): MemoryCore {
   return {
-    user: readIfExists(paths.USER),
+    user: paths.USER && readIfExists(paths.USER),
     sunny: readIfExists(paths.SUNNY),
     index: readIfExists(paths.INDEX),
+    shared: paths.shared && readIfExists(paths.shared.INDEX),
   };
 }
 
+/** What a topic owners share is called in the tools: `owners:<name>`. */
+const OWNERS = 'owners:';
+
+/** One of their own topics, else one owners share. */
 export function readTopic(paths: MemoryPaths, name: string): string | null {
-  const file = paths.topic(name);
-  return existsSync(file) ? readFileSync(file, 'utf8') : null;
+  const asked = name.trim().replace(/^topic:/i, '');
+  const isShared = asked.toLowerCase().startsWith(OWNERS);
+  const slug = isShared ? asked.slice(OWNERS.length) : asked;
+  const files = [
+    ...(isShared ? [] : [topicFile(paths.topicsDir, slug)]),
+    ...(paths.shared ? [topicFile(paths.shared.topicsDir, slug)] : []),
+  ];
+  const file = files.find((f) => existsSync(f));
+  return file ? readFileSync(file, 'utf8') : null;
 }
 
-/** Read a per-person profile doc by id (multiplayer-family D3), or null if none exists. */
-export function readPerson(paths: MemoryPaths, id: string): string | null {
-  const file = paths.person(id);
-  return existsSync(file) ? readFileSync(file, 'utf8') : null;
-}
-
-/** A person present in the current thread, for per-person doc loading (multiplayer-family D3). */
-export interface PersonRef {
-  id: string;
-  name: string;
-  identity: string;
-}
-
-/** A loaded per-person profile doc, ready to inject into the prompt. */
-export interface PersonDoc {
-  id: string;
-  name: string;
-  content: string;
-}
-
-/**
- * Ensure each family participant has a profile doc (auto-create on first contact, D3), then load
- * them for injection. Seeds + commits a starter doc when absent. Used by the durable turn's
- * setup step (real Node), so fs/git side effects are fine here.
- */
-export async function ensureAndLoadPeople(
-  config: SunnyConfig,
-  people: PersonRef[],
-): Promise<PersonDoc[]> {
-  if (people.length === 0) return [];
-  const paths = memoryPaths(config.runtimeDir);
-  mkdirSync(paths.peopleDir, { recursive: true });
-  let created = false;
-  const docs: PersonDoc[] = [];
-  for (const p of people) {
-    const file = paths.person(p.id);
-    if (!existsSync(file)) {
-      writeFileSync(
-        file,
-        renderTemplate(readSeedFile('memory', 'PERSON.md'), { name: p.name, identity: p.identity }),
-        { mode: 0o644 },
-      );
-      created = true;
-    }
-    docs.push({ id: p.id, name: p.name, content: readIfExists(file) });
-  }
-  if (created) await commitState(config.runtimeDir, 'memory: seed person doc(s)', ['memory/']);
-  return docs;
+/** Give an account its starting files. Owners' older ones were seeded by `initMemory`. */
+export async function ensureAccountMemory(config: SunnyConfig, account: Account): Promise<void> {
+  const paths = memoryPaths(config, { kind: 'account', account });
+  const missing = [paths.USER!, paths.SUNNY, paths.INDEX].filter((f) => !existsSync(f));
+  if (missing.length === 0) return;
+  mkdirSync(paths.topicsDir, { recursive: true });
+  for (const file of missing) mkdirSync(dirname(file), { recursive: true });
+  seedIfAbsent(
+    paths.USER!,
+    renderTemplate(readSeedFile('memory', 'USER.md'), { name: accountName(account) }),
+  );
+  seedIfAbsent(paths.SUNNY, readSeedFile('memory', 'SUNNY.md'));
+  seedIfAbsent(paths.INDEX, readSeedFile('memory', 'INDEX.md'));
+  await commitState(config.runtimeDir, 'memory: start an account', ['memory/']);
 }
 
 /**
@@ -143,17 +175,8 @@ export async function ensureAndLoadPeople(
 export async function initMemory(config: SunnyConfig): Promise<void> {
   await initStateRepo(config);
 
-  const paths = memoryPaths(config.runtimeDir);
-  mkdirSync(paths.topicsDir, { recursive: true });
-  mkdirSync(paths.peopleDir, { recursive: true });
-
-  seedIfAbsent(
-    paths.USER,
-    renderTemplate(readSeedFile('memory', 'USER.md'), { ownerName: config.owner.name }),
-  );
-  seedIfAbsent(paths.SUNNY, readSeedFile('memory', 'SUNNY.md'));
-  seedIfAbsent(paths.INDEX, readSeedFile('memory', 'INDEX.md'));
-
+  const owner = accountsOf(config).byId(OWNER_ACCOUNT_ID);
+  if (owner) await ensureAccountMemory(config, owner);
   await commitState(config.runtimeDir, 'memory: seed core', ['memory/']);
 }
 
@@ -175,7 +198,7 @@ function serialize<T>(fn: () => T | Promise<T>): Promise<T> {
 export type WriteAction = 'add' | 'replace' | 'remove';
 
 export interface MemoryWriteInput {
-  /** 'USER' | 'SUNNY' | 'INDEX', or 'topic:<name>' for a topic doc. */
+  /** 'USER' | 'SUNNY' | 'INDEX', 'topic:<name>', or for owners 'owners:<name>' / 'owners:INDEX'. */
   file: string;
   action: WriteAction;
   /** Text to add, the full replacement body, or (with target) the new text. */
@@ -203,10 +226,14 @@ export class MemoryOverflowError extends Error {
  * already in context (D2). Capped core files error on overflow to force
  * consolidation; topic docs are unbounded.
  */
-export function applyMemoryWrite(config: SunnyConfig, input: MemoryWriteInput): Promise<string> {
+export function applyMemoryWrite(
+  config: SunnyConfig,
+  scope: Scope,
+  input: MemoryWriteInput,
+): Promise<string> {
   return serialize(async () => {
-    const paths = memoryPaths(config.runtimeDir);
-    const { filePath, cap, label } = resolveTarget(paths, config, input.file);
+    const paths = memoryPaths(config, scope);
+    const { filePath, cap, label, topic } = resolveTarget(paths, config, input.file);
 
     const current = readIfExists(filePath);
     const next = computeNext(current, input);
@@ -222,9 +249,7 @@ export function applyMemoryWrite(config: SunnyConfig, input: MemoryWriteInput): 
     // doc is impossible. Best-effort on the stub itself — the topic write must never fail
     // for it. One commitState covers both files.
     let indexNote = '';
-    if (input.file.startsWith('topic:')) {
-      indexNote = ensureIndexLine(paths, config, sanitizeTopic(input.file.slice('topic:'.length)));
-    }
+    if (topic) indexNote = ensureIndexLine(topic.index, config, topic.slug);
     // Capture the edit in the `state` repo's history (runtime-home). Best-effort:
     // never fails the write, even with no repo (committed on the periodic push).
     await commitState(config.runtimeDir, `memory: ${input.action} ${label}`, ['memory/']);
@@ -245,8 +270,8 @@ export function indexHasTopicLine(index: string, slug: string): boolean {
  * Best-effort on the INDEX cap: an INDEX at capacity skips the stub (with a warning in the
  * returned note) rather than failing the topic write. Runs INSIDE the serialized writer.
  */
-function ensureIndexLine(paths: MemoryPaths, config: SunnyConfig, slug: string): string {
-  const index = readIfExists(paths.INDEX);
+function ensureIndexLine(indexFile: string, config: SunnyConfig, slug: string): string {
+  const index = readIfExists(indexFile);
   if (indexHasTopicLine(index, slug)) return '';
   const sep = index === '' || index.endsWith('\n') ? '' : '\n';
   const stub = `- ${slug}: (stub — auto-added; describe this topic)\n`;
@@ -254,7 +279,7 @@ function ensureIndexLine(paths: MemoryPaths, config: SunnyConfig, slug: string):
   if (next.length > config.memory.indexMaxChars) {
     return `; WARNING: INDEX.md is at its cap, so no INDEX line was added for "${slug}" — consolidate INDEX and add one`;
   }
-  writeFileSync(paths.INDEX, next, { mode: 0o644 });
+  writeFileSync(indexFile, next, { mode: 0o644 });
   return `; INDEX line added for "${slug}"`;
 }
 
@@ -290,32 +315,53 @@ function computeNext(current: string, input: MemoryWriteInput): string {
   }
 }
 
-function resolveTarget(
-  paths: MemoryPaths,
-  config: SunnyConfig,
-  file: string,
-): { filePath: string; cap: number | null; label: string } {
-  if (file.startsWith('topic:')) {
-    const name = file.slice('topic:'.length);
-    return { filePath: paths.topic(name), cap: null, label: `topics/${sanitizeTopic(name)}.md` };
-  }
-  if (file.startsWith('people:')) {
-    // Per-person profile doc (multiplayer-family D3). Capped like USER so a person's model stays
-    // a concise core (deeper detail goes to topic docs); unbounded would defeat the core/topic split.
-    const id = file.slice('people:'.length);
+interface Target {
+  filePath: string;
+  cap: number | null;
+  label: string;
+  /** For a topic doc: the INDEX that must list it. */
+  topic?: { index: string; slug: string };
+}
+
+function resolveTarget(paths: MemoryPaths, config: SunnyConfig, file: string): Target {
+  const { userMaxChars, sunnyMaxChars, indexMaxChars } = config.memory;
+  const named = /^(topic|owners|people):(.*)$/is.exec(file.trim());
+  const kind = named?.[1]?.toLowerCase();
+  const name = named?.[2]?.trim() ?? '';
+  if (kind === 'owners') {
+    if (!paths.shared) throw new Error(`there is no '${file}' here (use topic:<name>)`);
+    if (name.toUpperCase() === 'INDEX')
+      return { filePath: paths.shared.INDEX, cap: indexMaxChars, label: 'owners/INDEX.md' };
+    const slug = sanitizeTopic(name);
     return {
-      filePath: paths.person(id),
-      cap: config.memory.userMaxChars,
-      label: `people/${sanitizePersonId(id)}.md`,
+      filePath: topicFile(paths.shared.topicsDir, slug),
+      cap: null,
+      label: `owners/topics/${slug}.md`,
+      topic: { index: paths.shared.INDEX, slug },
     };
   }
-  switch (file.toUpperCase()) {
+  if (kind === 'topic') {
+    const slug = sanitizeTopic(name);
+    return {
+      filePath: topicFile(paths.topicsDir, slug),
+      cap: null,
+      label: `topics/${slug}.md`,
+      topic: { index: paths.INDEX, slug },
+    };
+  }
+  if (kind === 'people')
+    throw new Error(
+      `other people's profiles are theirs alone. Put what this person told you about someone in ` +
+        `USER or a topic`,
+    );
+  switch (file.trim().toUpperCase()) {
     case 'USER':
-      return { filePath: paths.USER, cap: config.memory.userMaxChars, label: 'USER.md' };
+      if (!paths.USER) throw new Error('a group chat has no USER file; tell them one to one');
+      return { filePath: paths.USER, cap: userMaxChars, label: 'USER.md' };
     case 'SUNNY':
-      return { filePath: paths.SUNNY, cap: config.memory.sunnyMaxChars, label: 'SUNNY.md' };
+      return { filePath: paths.SUNNY, cap: sunnyMaxChars, label: 'SUNNY.md' };
     case 'INDEX':
-      return { filePath: paths.INDEX, cap: config.memory.indexMaxChars, label: 'INDEX.md' };
+      return { filePath: paths.INDEX, cap: indexMaxChars, label: 'INDEX.md' };
     default:
       throw new Error(`unknown memory file '${file}' (use USER, SUNNY, INDEX, or topic:<name>)`);
   }

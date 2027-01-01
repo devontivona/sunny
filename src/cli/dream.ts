@@ -1,22 +1,27 @@
-import { and, asc, desc, eq, isNull, lte, notLike, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { accountsOf, OWNER_ACCOUNT_ID, type Account } from '../accounts/directory.js';
+import type { Scope } from '../accounts/scope.js';
+import { accountOfThread, threadsOf } from '../accounts/threads.js';
+import { pathNamer } from '../agent/tools/memory.js';
 import type { Db } from '../db/client.js';
 import { dreamState, messages, threadCompactions } from '../db/schema.js';
 import type { SunnyConfig } from '../config/index.js';
-import { personId } from '../memory/index.js';
+import { isGroupThreadId } from '../gateway/threadId.js';
 import { lintIndexFromDisk, renderLintReport, type IndexLint } from './memory.js';
 import { stripBinaryRuns } from '../agent/delivery.js';
 
 /**
- * The `sunny dream` subcommands (context-lifecycle): the dreaming job's DETERMINISTIC
- * operations, owned by the repo (typed, tested) — never skill prose. The skill decides
- * WHAT to memorize and WHERE to cut; these commands decide what is true and what is valid.
+ * The dreaming job's DETERMINISTIC operations (context-lifecycle), owned by the repo (typed,
+ * tested) — never prompt prose. The prompt decides WHAT to memorize and WHERE to cut; these decide
+ * what is true and what is valid. Each works for ONE account: it sees that account's conversations
+ * and no others. A run reaches them as the `dream_*` tools, a person as `sunny dream`.
  *
- * - `digest`  — everything said since the global dream watermark, grouped per thread with
+ * - `digest`  — everything said since this account's watermark, grouped per thread with
  *               attribution, attachment paths, bounded tool traces, lull markers, prior
  *               compaction summaries, and a suggested compaction boundary per thread.
  * - `compact` — write one thread's compaction summary, guarded by the full validation
  *               matrix (the correctness-critical half of the feature).
- * - `advance` — move the global watermark to a covered-through row.
+ * - `advance` — move this account's watermark to a covered-through row.
  *
  * Functions are importable and integration-tested without spawning a process; the CLI
  * entry (`src/cli/index.ts`) is a thin parser. Failures throw `CliError` with a message
@@ -31,7 +36,7 @@ export class CliError extends Error {
   }
 }
 
-/** The single global watermark row id (`dream_state` is a one-row table). */
+/** The one watermark from before accounts: where an owner without their own starts. */
 const GLOBAL = 'global';
 
 /** Inter-message gap above which the digest renders a lull marker (episode-boundary hint). */
@@ -55,8 +60,8 @@ export interface DigestRow {
   role: string;
   senderId: string;
   senderName: string | null;
-  /** From the stored row — drives the deterministic "(owner)" attribution tag. */
-  isOwner: boolean;
+  /** Said by the person this dream is for, which decides where its facts belong. */
+  isThem: boolean;
   text: string;
   payload: unknown;
   createdAt: Date;
@@ -68,6 +73,8 @@ export interface ThreadSection {
   /** The thread's current compaction summary (what the next summary must fold forward). */
   priorSummary: { summary: string; boundaryCreatedAt: Date } | null;
   suggestion: BoundarySuggestion | null;
+  /** A group: its summary is read by everyone in it, so a private dream doesn't write one. */
+  shared: boolean;
 }
 
 export interface BoundarySuggestion {
@@ -90,7 +97,6 @@ export interface DigestInput {
   /** The newest row INCLUDED — what `advance` should move the watermark to. */
   coveredThrough: { threadId: string; messageId: string; createdAt: Date } | null;
   tokenTarget: number;
-  repoRoot: string;
 }
 
 // --- token estimation + boundary suggestion (pure) ----------------------------------
@@ -177,7 +183,7 @@ export function toolTraceLines(payload: unknown): string[] {
 }
 
 /** Attachment lines for a digest row (name + saved path — the permanence contract). */
-function digestAttachmentLines(payload: unknown): string[] {
+function digestAttachmentLines(payload: unknown, at: (path: string) => string): string[] {
   const parts = (payload as { parts?: Array<Record<string, unknown>> } | null)?.parts;
   if (!Array.isArray(parts)) return [];
   const lines: string[] = [];
@@ -187,7 +193,7 @@ function digestAttachmentLines(payload: unknown): string[] {
     if (!ref) continue;
     lines.push(
       ref.path
-        ? `    attachment: ${ref.name} (${ref.mediaType}) — saved at ${ref.path}`
+        ? `    attachment: ${ref.name} (${ref.mediaType}) — saved at ${at(ref.path)}`
         : `    attachment: ${ref.name} (${ref.mediaType}) — not saved`,
     );
   }
@@ -201,26 +207,16 @@ export function spokenHead(text: string): string {
   return head.length > ROW_TEXT_MAX_CHARS ? `${head.slice(0, ROW_TEXT_MAX_CHARS)}…(clipped)` : head;
 }
 
-/**
- * Deterministic speaker attribution so the dream never GUESSES memory routing: the owner's
- * messages are tagged "(owner)" (their facts → USER.md); every other human participant is
- * rendered with their people-doc handle (their facts → memory_write file "people:<id>") —
- * the same `personId` derivation the runtime uses, so the handle always hits the right doc.
- */
+/** Deterministic speaker attribution, so the dream never GUESSES whose fact it is reading. */
 export function whoOf(row: {
   role: string;
   senderId: string;
   senderName: string | null;
-  isOwner: boolean;
+  isThem: boolean;
 }): string {
   if (row.role === 'assistant') return 'Sunny';
   const name = row.senderName ?? row.senderId;
-  if (row.isOwner) return `${name} (owner)`;
-  try {
-    return `${name} [people:${personId(row.senderId)}]`;
-  } catch {
-    return name; // an identity that slugs to nothing — attribute by name only
-  }
+  return row.isThem ? `${name} (them)` : name;
 }
 
 function fmtTs(d: Date): string {
@@ -233,7 +229,11 @@ function fmtLull(ms: number): string {
 }
 
 /** Render one thread's digest section (pure; unit-tested). */
-export function renderThreadSection(section: ThreadSection, tokenTarget: number): string {
+export function renderThreadSection(
+  section: ThreadSection,
+  tokenTarget: number,
+  at: (path: string) => string = (path) => path,
+): string {
   const lines: string[] = [];
   lines.push(`--- THREAD ${section.threadId} — ${section.rows.length} new message(s) ---`);
   if (section.priorSummary) {
@@ -252,11 +252,13 @@ export function renderThreadSection(section: ThreadSection, tokenTarget: number)
     lines.push(
       `[${fmtTs(row.createdAt)}] ${whoOf(row)} [id:${row.messageId}]: ${spokenHead(row.text)}`,
     );
-    lines.push(...digestAttachmentLines(row.payload));
+    lines.push(...digestAttachmentLines(row.payload, at));
     if (row.role === 'assistant') lines.push(...toolTraceLines(row.payload));
   }
   lines.push('');
-  if (section.suggestion) {
+  if (section.shared) {
+    lines.push('A group chat: read it, but do not compact it.');
+  } else if (section.suggestion) {
     const s = section.suggestion;
     lines.push(
       `Suggested compaction boundary: [id:${s.messageId}] ${fmtTs(s.createdAt)} (${s.role === 'assistant' ? 'an assistant turn' : 'a user message — cut EARLIER, after an assistant turn'}) — ` +
@@ -272,11 +274,11 @@ export function renderThreadSection(section: ThreadSection, tokenTarget: number)
   return lines.join('\n');
 }
 
-/** The idle marker `dream digest` prints when nothing is new (the skill short-circuits on it). */
+/** What the digest says when nothing is new (the dream ends there). */
 export const IDLE_MARKER = 'IDLE: nothing new since the last dream watermark.';
 
 /** Render the whole digest (pure; unit-tested). */
-export function renderDigest(input: DigestInput): string {
+export function renderDigest(input: DigestInput, at?: (path: string) => string): string {
   if (input.threads.length === 0) {
     return `${IDLE_MARKER}\n(watermark: ${input.watermark ? `${input.watermark.createdAt.toISOString()} [id:${input.watermark.messageId}]` : 'none — first dream'})`;
   }
@@ -293,7 +295,7 @@ export function renderDigest(input: DigestInput): string {
   }
   lines.push('');
   for (const section of input.threads) {
-    lines.push(renderThreadSection(section, input.tokenTarget));
+    lines.push(renderThreadSection(section, input.tokenTarget, at));
     lines.push('');
   }
   lines.push('=== INDEX LINT ===');
@@ -305,7 +307,7 @@ export function renderDigest(input: DigestInput): string {
       'After memorizing (and compacting where suggested), advance the watermark EXACTLY so:',
     );
     lines.push(
-      `  cd ${input.repoRoot} && npx tsx src/cli/index.ts dream advance --thread '${input.coveredThrough.threadId}' --message '${input.coveredThrough.messageId}'`,
+      `  dream_advance(thread: '${input.coveredThrough.threadId}', message: '${input.coveredThrough.messageId}')`,
     );
   }
   return lines.join('\n');
@@ -313,11 +315,22 @@ export function renderDigest(input: DigestInput): string {
 
 // --- data gathering + the three commands ---------------------------------------------
 
-async function readWatermark(db: Db): Promise<{ createdAt: Date; messageId: string } | null> {
-  const rows = await db.select().from(dreamState).where(eq(dreamState.id, GLOBAL)).limit(1);
-  const row = rows[0];
+/** The row this account's dreams continue from. */
+async function readWatermark(
+  db: Db,
+  account: Account,
+): Promise<{ id: string; createdAt: Date; messageId: string } | null> {
+  const rows = await db
+    .select()
+    .from(dreamState)
+    .where(inArray(dreamState.id, [account.id, ...(account.role === 'owner' ? [GLOBAL] : [])]));
+  const row = rows.find((r) => r.id === account.id) ?? rows[0];
   return row
-    ? { createdAt: row.coveredThroughCreatedAt, messageId: row.coveredThroughMessageId }
+    ? {
+        id: row.id,
+        createdAt: row.coveredThroughCreatedAt,
+        messageId: row.coveredThroughMessageId,
+      }
     : null;
 }
 
@@ -328,7 +341,8 @@ async function readWatermark(db: Db): Promise<{ createdAt: Date; messageId: stri
  * comparison against a stored watermark therefore happens IN SQL against the source row
  * (subquery), and every watermark write copies the tuple in SQL — never through a Date.
  */
-const dreamWatermarkTuple = sql`(SELECT ${dreamState.coveredThroughCreatedAt}, ${dreamState.coveredThroughMessageId} FROM ${dreamState} WHERE ${dreamState.id} = ${GLOBAL})`;
+const dreamWatermarkTuple = (id: string) =>
+  sql`(SELECT ${dreamState.coveredThroughCreatedAt}, ${dreamState.coveredThroughMessageId} FROM ${dreamState} WHERE ${dreamState.id} = ${id})`;
 
 const compactionTupleById = (id: string) =>
   sql`(SELECT ${threadCompactions.boundaryCreatedAt}, ${threadCompactions.boundaryMessageId} FROM ${threadCompactions} WHERE ${threadCompactions.id} = ${id})`;
@@ -346,21 +360,55 @@ async function latestCompactionRow(db: Db, threadId: string) {
   return rows[0] ?? null;
 }
 
-/** Gather + render the dream digest. `now` is injectable for tests. */
-export async function digest(db: Db, config: SunnyConfig, now: Date = new Date()): Promise<string> {
-  const watermark = await readWatermark(db);
-  const freshCutoff = new Date(now.getTime() - config.dream.marginMinutes * 60_000);
-
-  const conds = [notLike(messages.threadId, 'subagent:%'), lte(messages.createdAt, freshCutoff)];
-  if (watermark) {
+/** What this account's next dream would read: its own conversations, past the watermark. */
+function unread(
+  db: Db,
+  config: SunnyConfig,
+  account: Account,
+  watermark: { id: string } | null,
+  now: Date,
+) {
+  return and(
+    inArray(messages.threadId, threadsOf(db, account.id)),
+    lte(messages.createdAt, new Date(now.getTime() - config.dream.marginMinutes * 60_000)),
     // Compared against the STORED tuple in SQL (see the precision rule above) — a
     // JS-roundtripped Date would re-include the covered-through row forever.
-    conds.push(sql`(${messages.createdAt}, ${messages.messageId}) > ${dreamWatermarkTuple}`);
-  }
+    watermark
+      ? sql`(${messages.createdAt}, ${messages.messageId}) > ${dreamWatermarkTuple(watermark.id)}`
+      : undefined,
+  );
+}
+
+/** Whether there is nothing for this account to dream about, so its run can be skipped. */
+export async function isIdle(
+  db: Db,
+  config: SunnyConfig,
+  account: Account,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const watermark = await readWatermark(db, account);
+  const rows = await db
+    .select({ id: messages.messageId })
+    .from(messages)
+    .where(unread(db, config, account, watermark, now))
+    .limit(1);
+  return rows.length === 0;
+}
+
+/** Gather + render the dream digest. `now` is injectable for tests. */
+export async function digest(
+  db: Db,
+  config: SunnyConfig,
+  account: Account,
+  now: Date = new Date(),
+): Promise<string> {
+  const scope: Scope = { kind: 'account', account };
+  const watermark = await readWatermark(db, account);
+  const freshCutoff = new Date(now.getTime() - config.dream.marginMinutes * 60_000);
   const span = await db
     .select()
     .from(messages)
-    .where(and(...conds))
+    .where(unread(db, config, account, watermark, now))
     .orderBy(asc(messages.createdAt), asc(messages.messageId))
     .limit(SPAN_ROW_LIMIT);
 
@@ -384,6 +432,7 @@ export async function digest(db: Db, config: SunnyConfig, now: Date = new Date()
     byThread.set(row.threadId, list);
   }
 
+  const directory = accountsOf(config);
   const threads: ThreadSection[] = [];
   for (const [threadId, rows] of byThread) {
     const compaction = await latestCompactionRow(db, threadId);
@@ -425,7 +474,10 @@ export async function digest(db: Db, config: SunnyConfig, now: Date = new Date()
         role: r.role,
         senderId: r.senderId,
         senderName: r.senderName,
-        isOwner: r.isOwner,
+        isThem:
+          (r.isOwner && account.id === OWNER_ACCOUNT_ID) ||
+          r.senderId === account.id ||
+          directory.byIdentity(r.senderId)?.id === account.id,
         text: r.text,
         payload: r.payload,
         createdAt: r.createdAt,
@@ -434,22 +486,23 @@ export async function digest(db: Db, config: SunnyConfig, now: Date = new Date()
         ? { summary: compaction.summary, boundaryCreatedAt: compaction.boundaryCreatedAt }
         : null,
       suggestion,
+      shared: isGroupThreadId(threadId),
     });
   }
 
   const last = included[included.length - 1];
-  return renderDigest({
+  const input: DigestInput = {
     now,
     watermark,
     threads,
-    indexLint: lintIndexFromDisk(config),
+    indexLint: lintIndexFromDisk(config, scope),
     partial,
     coveredThrough: last
       ? { threadId: last.threadId, messageId: last.messageId, createdAt: last.createdAt }
       : null,
     tokenTarget: config.windowTailTokenTarget,
-    repoRoot: process.cwd(),
-  });
+  };
+  return renderDigest(input, pathNamer(config, scope));
 }
 
 export interface CompactArgs {
@@ -466,6 +519,7 @@ export interface CompactArgs {
 export async function compact(
   db: Db,
   config: SunnyConfig,
+  account: Account,
   args: CompactArgs,
   now: Date = new Date(),
 ): Promise<string> {
@@ -477,6 +531,9 @@ export async function compact(
       `refused: ${threadId} is an internal subagent inbox — only real conversation threads are compacted.`,
     );
   }
+  // Like a thread that doesn't exist: nothing here says whose it is.
+  if (isGroupThreadId(threadId) || (await accountOfThread(db, config, threadId))?.id !== account.id)
+    throw new CliError(`refused: there is no private conversation ${threadId} to compact.`);
   if (!summary) throw new CliError('refused: the summary is empty.');
   if (summary.length > config.dream.summaryMaxChars) {
     throw new CliError(
@@ -563,12 +620,18 @@ export interface AdvanceArgs {
   messageId: string;
 }
 
-/** Upsert the global dream watermark to a covered-through row (forward-only). */
-export async function advance(db: Db, args: AdvanceArgs): Promise<string> {
+/** Move this account's watermark to a covered-through row (forward-only). */
+export async function advance(db: Db, account: Account, args: AdvanceArgs): Promise<string> {
   const rows = await db
     .select()
     .from(messages)
-    .where(and(eq(messages.threadId, args.threadId), eq(messages.messageId, args.messageId)))
+    .where(
+      and(
+        eq(messages.threadId, args.threadId),
+        eq(messages.messageId, args.messageId),
+        inArray(messages.threadId, threadsOf(db, account.id)),
+      ),
+    )
     .limit(1);
   const row = rows[0];
   if (!row) {
@@ -576,13 +639,13 @@ export async function advance(db: Db, args: AdvanceArgs): Promise<string> {
       `refused: no message with id "${args.messageId}" in thread ${args.threadId} — use the exact advance command the digest printed.`,
     );
   }
-  const current = await readWatermark(db);
+  const current = await readWatermark(db, account);
   if (current) {
     // Full-precision tuple comparison in SQL (precision rule).
     const cmp = await db.execute<{ backward: boolean }>(sql`
       SELECT (m.created_at, m.message_id) < (d.covered_through_created_at, d.covered_through_message_id) AS backward
       FROM ${messages} m, ${dreamState} d
-      WHERE m.thread_id = ${args.threadId} AND m.message_id = ${args.messageId} AND d.id = ${GLOBAL}
+      WHERE m.thread_id = ${args.threadId} AND m.message_id = ${args.messageId} AND d.id = ${current.id}
     `);
     if (cmp.rows[0]?.backward) {
       throw new CliError(
@@ -595,7 +658,7 @@ export async function advance(db: Db, args: AdvanceArgs): Promise<string> {
   // permanently "newer than the watermark" and re-digested every dream.
   await db.execute(sql`
     INSERT INTO ${dreamState} (id, covered_through_created_at, covered_through_message_id, updated_at)
-    SELECT ${GLOBAL}, ${messages.createdAt}, ${messages.messageId}, now()
+    SELECT ${account.id}, ${messages.createdAt}, ${messages.messageId}, now()
     FROM ${messages}
     WHERE ${messages.threadId} = ${args.threadId} AND ${messages.messageId} = ${args.messageId}
     ON CONFLICT (id) DO UPDATE SET

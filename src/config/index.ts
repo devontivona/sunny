@@ -224,6 +224,17 @@ export function stateDir(runtimeDir: string): string {
   return join(runtimeDir, 'state');
 }
 
+/** A file in an account's registries (credentials, MCP servers), from its `configFor` runtimeDir: where
+ *  it is, and how to commit it. They all live in the one `state` repo. */
+export function registryFile(
+  home: string,
+  name: string,
+): { path: string; runtimeDir: string; inState: string } {
+  const [, root = home, slug] = /^(.*)\/accounts\/([a-z0-9-]+)$/.exec(home) ?? [];
+  const inState = slug ? `accounts/${slug}/${name}` : name;
+  return { path: join(stateDir(root), inState), runtimeDir: root, inState };
+}
+
 /** The `data` repository working tree (`~/.sunny/data`, runtime-home-data-split). A git
  *  repo holding durable artifacts the AGENT authors — sites, projects, structured working
  *  state — persisted by a periodic sweep commit (the agent just writes files, never git).

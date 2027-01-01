@@ -1,3 +1,10 @@
+import {
+  accountsOf,
+  appThreadId,
+  initAccounts,
+  OWNER_ACCOUNT_ID,
+  signUp,
+} from '../src/accounts/index.js';
 import { finalizeSpeech } from '../src/agent/voice.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { start } from 'workflow/api';
@@ -77,6 +84,7 @@ export async function runEvalCase(
 ): Promise<Trajectory> {
   const tdb = await createTestDb();
   const config = makeConfig({ ...c.setup?.config, modelId, ...runConfig });
+  await initAccounts(tdb.db, config);
   await initMemory(config); // create the memory tree so instruction assembly reads clean files
   await seedMemory(config, c.setup?.memory ?? []);
 
@@ -84,13 +92,21 @@ export async function runEvalCase(
   // (the core — esp. SUNNY.md conventions — shapes behavior; an empty core makes elicitation
   // rates unfaithful). Written straight to the runtime's core files (after initMemory's defaults).
   if (c.setup?.memoryCore) {
-    const paths = memoryPaths(config.runtimeDir);
-    mkdirSync(paths.root, { recursive: true });
-    if (c.setup.memoryCore.user != null) writeFileSync(paths.USER, c.setup.memoryCore.user);
+    const account = accountsOf(config).byId(OWNER_ACCOUNT_ID)!;
+    const paths = memoryPaths(config, { kind: 'account', account });
+    if (c.setup.memoryCore.user != null) writeFileSync(paths.USER!, c.setup.memoryCore.user);
     if (c.setup.memoryCore.sunny != null) writeFileSync(paths.SUNNY, c.setup.memoryCore.sunny);
     if (c.setup.memoryCore.index != null) writeFileSync(paths.INDEX, c.setup.memoryCore.index);
   }
 
+  // A friend instead of the owner: their own conversation, their own role.
+  const member = c.setup?.member
+    ? (await signUp(tdb.db, config, { identity: '+15550000003', name: 'Ada' })).account
+    : null;
+  const threadId = member ? appThreadId(member.id) : OWNER_THREAD;
+  const sender = member
+    ? { channel: 'app' as const, senderId: member.id, senderName: member.name ?? undefined }
+    : {};
   const store = new ConversationStore(tdb.db, config.recentWindowSize);
   const gateway = new FakeGateway();
   // Inject the runtime the workflow's `'use step'` units read via `getRuntime()` (same seam the
@@ -109,11 +125,12 @@ export async function runEvalCase(
       if (seed.role === 'user') {
         await store.appendInbound(
           makeChannelEvent({
-            threadId: OWNER_THREAD,
+            threadId,
             messageId: `seed-${n}`,
             text: seed.text,
             senderName: seed.senderName ?? 'Devon',
-            isOwner: c.setup?.isOwner ?? true,
+            isOwner: c.setup?.isOwner ?? !member,
+            ...sender,
             isGroup: c.setup?.isGroup ?? false,
           }),
         );
@@ -123,12 +140,12 @@ export async function runEvalCase(
         // incl. the deliberately poisoned scratch-only turns of miss-chain cases.
         const sends = seed.sends ?? (seed.text ? [seed.text] : []);
         await store.appendTurn(
-          OWNER_THREAD,
+          threadId,
           makeAssistantTurnPayload({ scratch: seed.scratch, sends, id: `seed-${n}` }),
           sends.join('\n') || seed.text,
         );
       } else {
-        await store.appendOutbound(OWNER_THREAD, `seed-${n}`, seed.text);
+        await store.appendOutbound(threadId, `seed-${n}`, seed.text);
       }
     }
 
@@ -141,37 +158,39 @@ export async function runEvalCase(
       if (turn.role === 'user') {
         await store.appendInbound(
           makeChannelEvent({
-            threadId: OWNER_THREAD,
+            threadId,
             messageId: `fixture-${f}`,
             text: turn.text,
-            isOwner: c.setup?.isOwner ?? true,
+            isOwner: c.setup?.isOwner ?? !member,
+            ...sender,
             isGroup: c.setup?.isGroup ?? false,
           }),
         );
       } else {
-        await store.appendTurn(OWNER_THREAD, turn.payload ?? null, turn.text);
+        await store.appendTurn(threadId, turn.payload ?? null, turn.text);
       }
     }
 
     const inputs = Array.isArray(c.input) ? c.input : [c.input];
     for (let i = 0; i < inputs.length; i++) {
       const ev = makeChannelEvent({
-        threadId: OWNER_THREAD,
+        threadId,
         messageId: `input-${i + 1}`,
         text: inputs[i]!,
-        isOwner: c.setup?.isOwner ?? true,
+        isOwner: c.setup?.isOwner ?? !member,
+        ...sender,
         isGroup: c.setup?.isGroup ?? false,
       });
       await store.appendInbound(ev);
       // One durable turn per input — the SAME run the gateway router starts in production.
-      const run = await start(runConversation, [{ threadId: OWNER_THREAD }]);
+      const run = await start(runConversation, [{ threadId }]);
       await run.returnValue;
     }
 
-    const trajectory = await buildTrajectory(store, gateway);
+    const trajectory = await buildTrajectory(store, gateway, threadId);
     // EVAL_DUMP_DIR: write a human-readable transcript per case run (hand sanity-checks).
     if (process.env.EVAL_DUMP_DIR) {
-      await dumpTranscript(process.env.EVAL_DUMP_DIR, c.name, store, trajectory);
+      await dumpTranscript(process.env.EVAL_DUMP_DIR, c.name, store, trajectory, threadId);
     }
     return trajectory;
   } finally {
@@ -205,9 +224,15 @@ async function dumpTranscript(
   caseName: string,
   store: ConversationStore,
   t: Trajectory,
+  threadId: string,
 ): Promise<void> {
-  const window = await store.recentWindow(OWNER_THREAD);
-  const lines: string[] = [`# ${caseName}`, ``, `delivered=${t.delivered} recovered=${t.recovered}`, ``];
+  const window = await store.recentWindow(threadId);
+  const lines: string[] = [
+    `# ${caseName}`,
+    ``,
+    `delivered=${t.delivered} recovered=${t.recovered}`,
+    ``,
+  ];
   for (const row of window) {
     if (row.role === 'user') {
       lines.push(`USER (${row.senderName ?? row.senderId}): ${row.text}`);
@@ -240,7 +265,9 @@ async function dumpTranscript(
       } else if (type === 'data-translator') {
         indent('translator', String((p.data as { text?: string })?.text ?? ''));
       } else if (type === 'tool-send_message') {
-        lines.push(`  → send_message(${JSON.stringify((p.input as { text?: string })?.text ?? '')})`);
+        lines.push(
+          `  → send_message(${JSON.stringify((p.input as { text?: string })?.text ?? '')})`,
+        );
       } else if (type === 'tool-stay_silent') {
         lines.push(`  → stay_silent()`);
       } else if (type.startsWith('tool-')) {
@@ -263,8 +290,9 @@ async function dumpTranscript(
 async function buildTrajectory(
   store: ConversationStore,
   gateway: FakeGateway,
+  threadId: string,
 ): Promise<Trajectory> {
-  const window = await store.recentWindow(OWNER_THREAD);
+  const window = await store.recentWindow(threadId);
   const lastTurn = [...window].reverse().find((m) => m.role === 'assistant');
   const payload = (lastTurn?.payload ?? { parts: [], metadata: {} }) as {
     parts: Array<{ type: string; input?: unknown; text?: string }>;
@@ -282,8 +310,7 @@ async function buildTrajectory(
     .map((p) => ({ name: p.type.slice('tool-'.length), input: p.input }));
 
   // Under `direct` there is no hidden text: everything written was sent, so nothing is scratch.
-  const interimText =
-    payload.metadata?.speech === 'direct' ? '' : extractInterimText(uiParts);
+  const interimText = payload.metadata?.speech === 'direct' ? '' : extractInterimText(uiParts);
   const scratch = interimText;
   const parsedFinal = finalizeSpeech(extractFinalText(uiParts), 'speaker');
   const finalText = parsedFinal.final;

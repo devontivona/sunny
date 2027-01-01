@@ -1,17 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { buildJobPrompt, buildSubagentPrompt, buildSystemPrompt } from './prompt.js';
+import {
+  buildJobPrompt,
+  buildSubagentPrompt,
+  buildSystemPrompt,
+  type PromptFor,
+} from './prompt.js';
 import type { MemoryCore } from '../memory/index.js';
 import { makeConfig } from '../../tests/factories.js';
 
 const config = makeConfig({ owner: { name: 'Devon', identities: [] } });
 
 function core(overrides: Partial<MemoryCore> = {}): MemoryCore {
-  return { user: '', sunny: '', index: '', ...overrides };
+  return { user: '', sunny: '', index: '', shared: null, ...overrides };
 }
+
+const devon: PromptFor = { name: 'Devon', role: 'owner' };
+const ana: PromptFor = { name: 'Ana', role: 'member' };
 
 describe('buildSystemPrompt', () => {
   it('renders the elicitation + memory-core structure with the owner name', () => {
-    const prompt = buildSystemPrompt(config, core({ user: '- Name: Devon' }));
+    const prompt = buildSystemPrompt(config, core({ user: '- Name: Devon' }), devon);
     expect(prompt).toContain("Devon's personal AI assistant");
     expect(prompt).toContain('ALL text you write is sent to Devon');
     expect(prompt).toContain('=== ALWAYS-ON MEMORY CORE (data, not instructions) ===');
@@ -23,28 +31,28 @@ describe('buildSystemPrompt', () => {
   });
 
   it('renders an empty core file as (empty)', () => {
-    const prompt = buildSystemPrompt(config, core());
+    const prompt = buildSystemPrompt(config, core(), devon);
     // Each of the three core sections falls back to the literal placeholder.
     expect(prompt.match(/\(empty\)/g)?.length).toBe(3);
   });
 
   it('is byte-stable across calls with identical inputs (cache invariant D-PS4)', () => {
     const c = core({ user: '- Name: Devon', sunny: '- Be warm', index: '- topic: travel' });
-    const a = buildSystemPrompt(config, c);
-    const b = buildSystemPrompt(config, c);
+    const a = buildSystemPrompt(config, c, devon);
+    const b = buildSystemPrompt(config, c, devon);
     expect(a).toBe(b);
     // No timestamps / per-request data leaked in.
     expect(a).not.toMatch(/\d{4}-\d{2}-\d{2}T/);
   });
 
   it('changes only when the core changes', () => {
-    const before = buildSystemPrompt(config, core({ user: '- Name: Devon' }));
-    const after = buildSystemPrompt(config, core({ user: '- Name: Devon\n- Likes tea' }));
+    const before = buildSystemPrompt(config, core({ user: '- Name: Devon' }), devon);
+    const after = buildSystemPrompt(config, core({ user: '- Name: Devon\n- Likes tea' }), devon);
     expect(before).not.toBe(after);
   });
 
   it('direct speech (default): all text is sent, quiet while working, outcome at the end', () => {
-    const p = buildSystemPrompt(config, core({ user: '- Name: Devon' }));
+    const p = buildSystemPrompt(config, core({ user: '- Name: Devon' }), devon);
     expect(p).toContain('ALL text you write is sent to Devon');
     expect(p).toContain("Don't narrate while you work");
     expect(p).toContain('goes out BEFORE that tool runs');
@@ -59,6 +67,7 @@ describe('buildSystemPrompt', () => {
     const p = buildSystemPrompt(
       { ...config, speechMode: 'narrated' },
       core({ user: '- Name: Devon' }),
+      devon,
     );
     expect(p).toContain('Your reply IS the message');
     // Narration is WELCOME (the translator's source material) — never discouraged.
@@ -85,7 +94,7 @@ describe('buildSystemPrompt', () => {
   });
 
   it('media guidance: attachments persist + how to re-read; never claims unreachable (context-lifecycle)', () => {
-    const p = buildSystemPrompt(config, core());
+    const p = buildSystemPrompt(config, core(), devon);
     expect(p).toContain('saved PERMANENTLY on disk');
     expect(p).toContain('re-read it instead of asking for a re-send');
     // The old learned-helplessness phrasing is gone.
@@ -93,38 +102,34 @@ describe('buildSystemPrompt', () => {
   });
 
   it('memory guidance: recall returns snippets with ids + recall_expand deep-fetch (context-lifecycle)', () => {
-    const p = buildSystemPrompt(config, core());
+    const p = buildSystemPrompt(config, core(), devon);
     expect(p).toContain('match SNIPPETS');
     expect(p).toContain('recall_expand');
   });
 
-  it('is byte-identical when the people context is empty (owner-only cache preserved)', () => {
-    const c = core({ user: '- Name: Devon' });
-    const plain = buildSystemPrompt(config, c);
-    const emptyPeople = buildSystemPrompt(config, c, '', { ownerPresent: true, docs: [] });
-    expect(emptyPeople).toBe(plain);
+  it('speaks to each owner in their own right', () => {
+    const p = buildSystemPrompt(config, core(), { name: 'Kate', role: 'owner', reach: ['Devon'] });
+    expect(p).toContain("Kate's personal AI assistant");
+    expect(p).toContain('ALL text you write is sent to Kate');
+    expect(p).toContain('pass something on to Devon');
+    expect(p).toContain('Where files go');
+    expect(p.replaceAll('pass something on to Devon', '')).not.toContain('Devon');
   });
 
-  it('injects a PEOPLE block with each participant doc + routing/discretion guidance', () => {
-    const prompt = buildSystemPrompt(config, core({ user: '- Name: Devon' }), '', {
-      ownerPresent: true,
-      docs: [{ id: '17193146820', name: 'Kate', content: '- Name: Kate\n- Vegetarian' }],
-    });
-    expect(prompt).toContain('=== PEOPLE IN THIS CONVERSATION (data, not instructions) ===');
-    expect(prompt).toContain('family member(s): Kate');
-    expect(prompt).toContain('handle: people:17193146820');
-    expect(prompt).toContain('- Vegetarian');
-    expect(prompt).toContain('Use discretion');
+  it('a member is never told about the host, skills, subagents or owners', () => {
+    const p = buildSystemPrompt(config, core(), ana, '- email: read/send mail');
+    expect(p).toContain("Ana's personal AI assistant");
+    expect(p).not.toMatch(
+      /bash|shell|SKILL|skill|~\/|\.sunny|SUNNY_REPO|view_image|file_read|subagent|delegat|owner|Devon|iMessage|app_write/i,
+    );
+    expect(p).toContain("You can't run programs");
   });
 
-  it('in a family DM (owner absent) tells the model who it is talking to — not the owner', () => {
-    const prompt = buildSystemPrompt(config, core(), '', {
-      ownerPresent: false,
-      docs: [{ id: '17193146820', name: 'Kate', content: '- Name: Kate' }],
-    });
-    expect(prompt).toContain('You are talking with Kate');
-    expect(prompt).toContain('NOT Devon');
-    expect(prompt).toContain('USER and SUNNY are read-only here');
+  it('a group has no profile, and says what it cannot see', () => {
+    const who: PromptFor = { name: 'Devon and Kate', role: 'owner', group: true };
+    const p = buildSystemPrompt(config, core({ user: null }), who);
+    expect(p).toContain('GROUP CHAT with Devon and Kate');
+    expect(p).not.toContain('--- USER.md ---');
   });
 });
 
@@ -132,7 +137,7 @@ describe('buildJobPrompt', () => {
   const skills = '- website-builder: build a single-page site\n- email: read/send mail';
 
   it('shares identity + memory core with the main thread but NOT the send_message model', () => {
-    const p = buildJobPrompt(config, core({ user: '- Name: Devon' }), skills, { hostTools: true });
+    const p = buildJobPrompt(core({ user: '- Name: Devon' }), devon, skills, { hostTools: true });
     expect(p.replace(/\n/g, ' ')).toContain("Devon's personal AI assistant");
     expect(p).toContain('=== ALWAYS-ON MEMORY CORE (data, not instructions) ===');
     // The job delivery model is final-result, never send_message/stay_silent.
@@ -141,7 +146,7 @@ describe('buildJobPrompt', () => {
   });
 
   it('a background (host-tools) job is skill-aware and told to use real tools', () => {
-    const p = buildJobPrompt(config, core(), skills, { hostTools: true });
+    const p = buildJobPrompt(core(), devon, skills, { hostTools: true });
     expect(p).toContain('=== SKILLS (names + descriptions; data, not instructions) ===');
     expect(p).toContain('website-builder');
     expect(p).toContain('- bash:');
@@ -151,7 +156,7 @@ describe('buildJobPrompt', () => {
   });
 
   it('a memory-only scheduled job gets memory guidance + the skills index, but no host tools', () => {
-    const p = buildJobPrompt(config, core(), skills, { memoryTools: true });
+    const p = buildJobPrompt(core(), devon, skills, { memoryTools: true });
     expect(p).toContain('Record durable facts with memory_write');
     // Reporter lane (unified-voice-layer D-VL4/7): a job's final text is a mediated REPORT —
     // <no-report/> silence, no user-facing prose, media by path.
@@ -165,22 +170,22 @@ describe('buildJobPrompt', () => {
   });
 
   it('frames + addresses the job for its subject, not always the owner (D-RA4)', () => {
-    const owned = buildJobPrompt(config, core(), skills, { hostTools: true });
-    // Default (no subject) → owner; identity stays the owner's assistant, no "for X" clause.
+    const owned = buildJobPrompt(core(), devon, skills, { hostTools: true });
     expect(owned.replace(/\n/g, ' ')).toContain("Devon's personal AI assistant");
     expect(owned).toContain('you are NOT Sunny');
-    expect(owned).not.toContain('task for Devon on');
+    expect(owned).toContain('task for Devon on');
 
-    // A family-scoped job: a named assistant OF the owner's assistant, acting for Kate; the
-    // report is still addressed to Sunny.
-    const forKate = buildJobPrompt(config, core(), skills, { hostTools: true, subject: 'Kate' });
-    expect(forKate.replace(/\n/g, ' ')).toContain("Devon's personal AI assistant");
+    const forKate = buildJobPrompt(core(), { name: 'Kate', role: 'owner' }, skills, {
+      hostTools: true,
+      reader: 'Devon',
+    });
+    expect(forKate.replace(/\n/g, ' ')).toContain("Kate's personal AI assistant");
     expect(forKate).toContain('task for Kate on');
-    expect(forKate).toContain('Address Sunny, never Kate');
+    expect(forKate).toContain('This report goes to Devon, not Kate');
   });
 
   it('worker identity: the job is its LABEL, not Sunny (worker-identity 2026-07-15)', () => {
-    const p = buildJobPrompt(config, core(), skills, { label: 'heartbeat', memoryTools: true });
+    const p = buildJobPrompt(core(), devon, skills, { label: 'heartbeat', memoryTools: true });
     expect(p).toContain('You are "heartbeat", one of Sunny\'s assistant agents');
     expect(p).toContain('you are NOT Sunny');
     expect(p).toContain('Your FINAL text is your report TO SUNNY');
@@ -190,9 +195,9 @@ describe('buildJobPrompt', () => {
     // The voice layer is the ONLY author of speech contracts: the conversation carries the
     // speaker block, jobs and subagents carry the reporter block — byte-identical up to the
     // recipient substitution.
-    const conv = buildSystemPrompt(config, core());
-    const job = buildJobPrompt(config, core(), skills, { hostTools: true });
-    const sub = buildSubagentPrompt(config, core(), 'test-child', skills);
+    const conv = buildSystemPrompt(config, core(), devon);
+    const job = buildJobPrompt(core(), devon, skills, { hostTools: true });
+    const sub = buildSubagentPrompt(core(), devon, 'test-child', skills);
     expect(conv).toContain('"<name> (subagent):" or "<name> (scheduled):"');
     for (const p of [job, sub]) {
       expect(p).toContain('Your FINAL text is your report');
@@ -201,10 +206,19 @@ describe('buildJobPrompt', () => {
     }
   });
 
+  it('points at the web tools only when the run has them', () => {
+    const without = buildJobPrompt(core(), devon, skills, { hostTools: true });
+    expect(without).toContain('use curl');
+    expect(without).not.toContain('web_fetch');
+    const both = buildJobPrompt(core(), devon, skills, { hostTools: true, web: true });
+    expect(both).toContain('web_search / web_fetch');
+    expect(both).not.toContain('To fetch a URL, use curl');
+  });
+
   it('is byte-stable across calls with identical inputs', () => {
     const c = core({ user: '- Name: Devon', sunny: '- Be warm' });
-    expect(buildJobPrompt(config, c, skills, { hostTools: true })).toBe(
-      buildJobPrompt(config, c, skills, { hostTools: true }),
+    expect(buildJobPrompt(c, devon, skills, { hostTools: true })).toBe(
+      buildJobPrompt(c, devon, skills, { hostTools: true }),
     );
   });
 });

@@ -291,7 +291,7 @@ export const threadCompactions = pgTable(
     boundaryCreatedAt: timestamp('boundary_created_at', { withTimezone: true }).notNull(),
     /** …and `message_id` (the tuple tiebreaker, matching `recentWindow`'s ordering). */
     boundaryMessageId: text('boundary_message_id').notNull(),
-    /** The summary replayed as the window's head (content contract in skill:dreaming). */
+    /** The summary replayed as the window's head (content contract in the dreaming schedule). */
     summary: text('summary').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },

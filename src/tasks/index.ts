@@ -1,8 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { and, asc, desc, eq, gt, inArray, or, sql } from 'drizzle-orm';
-import { resolveRosterMember } from '../agent/audience.js';
-import { appPerson } from '../app-channel/people.js';
-import type { SunnyConfig } from '../config/index.js';
+import { accountName, type Account } from '../accounts/directory.js';
+import { appThreadId } from '../accounts/threads.js';
 import type { Db } from '../db/client.js';
 import { tasks, type TaskRow } from '../db/schema.js';
 import { sanitizePgText } from '../gateway/sanitize.js';
@@ -65,18 +64,9 @@ const LIMITS = {
   ask: 1000,
 };
 
-/** Resolve a roster name or identity (null = the owner) to whose list it is. */
-export function taskPerson(config: SunnyConfig, who: string | null): TaskPerson | null {
-  const identity = who === null ? null : resolveRosterMember(who, config)?.identity;
-  if (identity === undefined) return null;
-  const person = appPerson(config, identity);
-  return (
-    person && {
-      key: person.isOwner ? 'owner' : person.identity,
-      name: person.name,
-      threadId: person.threadId,
-    }
-  );
+/** Whose list: rows are keyed by account id. */
+export function taskPerson(account: Account): TaskPerson {
+  return { key: account.id, name: accountName(account), threadId: appThreadId(account.id) };
 }
 
 const toTask = (r: TaskRow): Task => ({

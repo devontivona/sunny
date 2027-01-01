@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { AccountRole } from '../../accounts/directory.js';
 
 /**
  * Self-scheduling tool SPECS (scheduling D-SC3; run-audiences Phase 1a). Node-free
@@ -8,11 +9,11 @@ import { z } from 'zod';
  * `BASH_TOOL_SPECS`. The in-process `createScheduleTools` (dashboard catalog) reuses the
  * same specs. Timezone is interpolated into the `schedule_create` description as guidance.
  *
- * Registered on interactive turns of any trusted DM (owner or family); scheduled runs never
+ * Registered on interactive one-to-one turns; scheduled runs never
  * get them (anti-recursion, D-SC4). Delivery defaults to the thread where it was created.
  */
-export function scheduleToolSpecs(timezone: string) {
-  return {
+export function scheduleToolSpecs(timezone: string, role: AccountRole = 'owner') {
+  const specs = {
     schedule_create: {
       description:
         'Schedule yourself to do something later or on a recurring basis. Translate the ' +
@@ -21,11 +22,10 @@ export function scheduleToolSpecs(timezone: string) {
         "one-off reminder; or kind 'cron' with a 5-field cron expression (evaluated in the " +
         `user's timezone, ${timezone}) for anything recurring — translate periods to cron ` +
         '(e.g. "every 2 hours" → "0 */2 * * *"). A cron schedule becomes a STANDING schedule: ' +
-        'a portable file in state/schedules/ that is part of your identity and survives ' +
-        'machine moves — give it a meaningful label, and keep its prompt LIGHT (point at a ' +
-        'skill for any nontrivial procedure). prompt = what you should do when it fires. ' +
-        'AUDIENCE (deliver_to): the fired run REPORTS to that person\'s conversation loop — ' +
-        'you relay it to them in your own voice with the conversation\'s context — it never ' +
+        'permanent until cancelled. Give it a meaningful label and keep its prompt LIGHT ' +
+        '(name a skill, if you have skills, for any nontrivial procedure). prompt = what you should do when it fires. ' +
+        "AUDIENCE (deliver_to): the fired run REPORTS to that person's conversation loop — " +
+        "you relay it to them in your own voice with the conversation's context — it never " +
         'texts anyone directly. Pick by what the job PRODUCES: an artifact (files, a feed, ' +
         'tagged docs, DB state) → deliver_to "nobody" (outcomes stay inspectable in run ' +
         'history; no conversation is woken); a message for a person → their name, and write ' +
@@ -54,9 +54,10 @@ export function scheduleToolSpecs(timezone: string) {
           .string()
           .optional()
           .describe(
-            'The AUDIENCE — whose conversation loop receives the fired run\'s reports: a ' +
-              'roster name (e.g. "Kate"; their loop relays to them), or "nobody" for a silent ' +
-              'artifact/pipeline job (record-only). Omit for the current person.',
+            "The AUDIENCE — whose conversation loop receives the fired run's reports: someone " +
+              'in one of their families (e.g. "Kate"; you relay to them), or "nobody" for a ' +
+              'silent job (record-only). Omit for the current person. The run itself always ' +
+              'works for the person who asked, with their memory and tasks.',
           ),
         // Deprecated alias of deliver_to (pre-collapse name). Kept in the schema because a
         // non-strict zod object silently STRIPS unknown keys: a model imitating an old
@@ -71,9 +72,34 @@ export function scheduleToolSpecs(timezone: string) {
               '"host" (the default — full working set: bash, file tools, memory, registries, ' +
               'live MCP server tools; never broader than yours) or "readonly" (reads only — ' +
               'reserve for runs needing extra care, e.g. recurring digestion of untrusted ' +
-              'content). Every scheduled run can message the roster; none can schedule or ' +
+              'content). Every scheduled run can use message; none can schedule or ' +
               'delegate.',
           ),
+      }),
+    },
+  };
+  if (role === 'owner') return specs;
+  // A member's run always gets what a member has, and always reports to them.
+  const { kind, spec, prompt, label, deliver_to } = specs.schedule_create.inputSchema.shape;
+  return {
+    schedule_create: {
+      description:
+        "Schedule yourself to do something later or on a recurring basis, from the user's " +
+        "natural-language timing: kind 'once' with an ISO 8601 timestamp (compute the absolute " +
+        "time) for a one-off reminder; or kind 'cron' with a 5-field cron expression (evaluated " +
+        `in the user's timezone, ${timezone}) for anything recurring, which runs until ` +
+        'cancelled. prompt = what you should do when it fires: that run has their memory, tasks, ' +
+        'web search and the message tool, and reports back to this conversation, where you tell ' +
+        'them in your own voice. For something recurring, have it report only when there is ' +
+        'something to say ("otherwise reply exactly <no-report/>").',
+      inputSchema: z.object({
+        kind,
+        spec,
+        prompt,
+        label,
+        deliver_to: deliver_to.describe(
+          'Omit to report to this person, or "nobody" for a silent job.',
+        ),
       }),
     },
   };
@@ -83,20 +109,20 @@ export function scheduleToolSpecs(timezone: string) {
  * Run-lifecycle tool specs (run-audiences D-RA8, Phase 3.2). `list_runs` / `cancel_run` are the
  * unified inspection surface spanning **schedules + running subagents** — they replace the
  * schedule-specific list/delete. Node-free (zod only). Ownership is enforced in the step (the
- * caller sees/cancels their own runs; the owner sees/cancels all).
+ * caller sees and cancels their own account's, whatever their role).
  */
 export const RUNS_TOOL_SPECS = {
   list_runs: {
     description:
-      'List the durable runs you can see: your active schedules and any subagents currently ' +
-      "working for this conversation. The owner sees everyone's; a family member sees their own. " +
+      "List this person's active schedules and any subagents currently working for this " +
+      'conversation. ' +
       'Each row shows an id you can pass to cancel_run.',
     inputSchema: z.object({}),
   },
   cancel_run: {
     description:
       'Cancel a durable run by its id (from list_runs): deletes a schedule, or stops a running ' +
-      'subagent of this conversation. You can only cancel runs you own (the owner can cancel any).',
+      "subagent of this conversation. You can only cancel this person's own.",
     inputSchema: z.object({
       id: z
         .string()

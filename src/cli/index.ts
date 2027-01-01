@@ -18,14 +18,14 @@ import { parseArgs } from 'node:util';
 
 const USAGE = `usage: sunny <command>
 
-commands:
+commands (every one works for a single account: add --account <id>, e.g. --account owner):
   memory lint                          print the INDEX<->topics consistency report (detection
                                        only — fix findings via memory_write, re-run until clean)
   dream digest                         print everything since the last dream watermark
   dream compact --thread <threadId> --boundary <messageId> (--summary <text> | --summary-file <path>)
                                        write one thread's compaction summary (validated)
   dream advance --thread <threadId> --message <messageId>
-                                       advance the global dream watermark to that row
+                                       advance the account's dream watermark to that row
   spend report                         print the last 24 hours of model spending, ready to send
 `;
 
@@ -52,26 +52,22 @@ async function main(): Promise<void> {
   const { loadConfig } = await import('../config/index.js');
   const config = loadConfig();
 
-  // `memory` group — file-tree checks, no database.
-  if (group === 'memory') {
-    if (command !== 'lint') fail(USAGE);
-    const memory = await import('./memory.js');
-    process.stdout.write(`${memory.lint(config)}\n`);
-    return;
-  }
-
-  if (group !== 'dream' && !(group === 'spend' && command === 'report')) fail(USAGE);
-  if (!process.env.DATABASE_URL) {
-    fail(
-      `DATABASE_URL is not set (and no repo .env supplied it) — ${group} commands need Postgres.`,
-    );
-  }
+  const spend = group === 'spend' && command === 'report';
+  if (group !== 'dream' && group !== 'memory' && !spend) fail(USAGE);
+  if (!process.env.DATABASE_URL) fail('DATABASE_URL is not set (and no repo .env supplied it).');
+  const { values: options } = parseArgs({
+    args: rest,
+    strict: false,
+    options: { account: { type: 'string' } },
+  });
   const { createDb } = await import('../db/client.js');
+  const { refreshAccounts } = await import('../accounts/index.js');
 
-  if (group === 'spend') {
+  if (spend) {
     const { spendReport } = await import('../spend/report.js');
     const { db, pool } = createDb(process.env.DATABASE_URL);
     try {
+      await refreshAccounts(db, config); // so members have names
       process.stdout.write(`${await spendReport(db, config)}\n`);
     } finally {
       await pool.end().catch(() => {});
@@ -83,15 +79,31 @@ async function main(): Promise<void> {
   const { db, pool } = createDb(process.env.DATABASE_URL);
 
   try {
+    const people = await refreshAccounts(db, config);
+    const account = people.byId(options.account as string | undefined);
+    if (!account)
+      fail(
+        `say whose with --account: ${people
+          .all()
+          .map((a) => `${a.id} (${a.name})`)
+          .join(', ')}`,
+      );
+    if (group === 'memory') {
+      if (command !== 'lint') fail(USAGE);
+      const memory = await import('./memory.js');
+      process.stdout.write(`${memory.lint(config, { kind: 'account', account })}\n`);
+      return;
+    }
     switch (command) {
       case 'digest': {
-        process.stdout.write(`${await dream.digest(db, config)}\n`);
+        process.stdout.write(`${await dream.digest(db, config, account)}\n`);
         break;
       }
       case 'compact': {
         const { values } = parseArgs({
           args: rest,
           options: {
+            account: { type: 'string' },
             thread: { type: 'string' },
             boundary: { type: 'string' },
             summary: { type: 'string' },
@@ -114,7 +126,7 @@ async function main(): Promise<void> {
           fail('dream compact needs the summary text: --summary <text> or --summary-file <path>.');
         }
         process.stdout.write(
-          `${await dream.compact(db, config, {
+          `${await dream.compact(db, config, account, {
             threadId: values.thread,
             boundaryMessageId: values.boundary,
             summary,
@@ -125,7 +137,11 @@ async function main(): Promise<void> {
       case 'advance': {
         const { values } = parseArgs({
           args: rest,
-          options: { thread: { type: 'string' }, message: { type: 'string' } },
+          options: {
+            account: { type: 'string' },
+            thread: { type: 'string' },
+            message: { type: 'string' },
+          },
         });
         if (!values.thread || !values.message) {
           fail(
@@ -133,7 +149,7 @@ async function main(): Promise<void> {
           );
         }
         process.stdout.write(
-          `${await dream.advance(db, { threadId: values.thread, messageId: values.message })}\n`,
+          `${await dream.advance(db, account, { threadId: values.thread, messageId: values.message })}\n`,
         );
         break;
       }

@@ -1,5 +1,7 @@
 import { buildTurnModel, type MockResponseDescriptor } from '../src/agent/turnModel.js';
 import { triggerForThread } from '../src/gateway/threadId.js';
+import type { AccountRole } from '../src/accounts/directory.js';
+import type { RunRef } from '../src/accounts/scope.js';
 import { authorityForToolset, type RunIdentity } from '../src/agent/audience.js';
 import {
   SUBAGENT_BUDGET_USD,
@@ -47,9 +49,9 @@ export interface SubagentInput {
   /** The child's grants, already attenuated against the parent's authority by the supervisor
    *  (D-RA5). Omitted (direct/test callers) → the toolset preset's full bundle. */
   authority?: string[];
-  /** Whether the spawning context may edit the owner-core files (USER.md/SUNNY.md) — inherited,
-   *  never broader than the parent's. Defaults false (restrictive). */
-  ownerScope?: boolean;
+  /** Whose work this is: the account of the conversation that delegated it. Absent only on children
+   *  started before accounts existed, which are looked up by that conversation. */
+  accountId?: string;
   /** Model id (D-DS9); defaults to a cheaper child model. */
   model?: string;
   /** How the child identifies itself to the parent (the sender prefix on its reports). */
@@ -63,14 +65,18 @@ const DEFAULT_CHILD_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
 export async function runSubagent(input: SubagentInput): Promise<void> {
   'use workflow';
 
-  const grants = input.authority ?? authorityForToolset(input.toolset);
+  const requested = input.authority ?? authorityForToolset(input.toolset);
+  const ref: RunRef = {
+    threadId: input.parentThreadId,
+    ...(input.accountId ? { accountId: input.accountId } : {}),
+  };
   const setup = await buildSetup(
     input.model ?? DEFAULT_CHILD_MODEL,
     input.label ?? 'subagent',
-    grants,
-    input.parentThreadId,
-    input.ownerScope ?? false,
+    requested,
+    ref,
   );
+  const grants = setup.grants ?? requested;
 
   // Steerable run (D-DS4): fold parent→child steers (`message`) that arrive on the child's own
   // inbox thread, exactly like owner double-text steering on the conversation. The child's inbox
@@ -82,7 +88,11 @@ export async function runSubagent(input: SubagentInput): Promise<void> {
     kind: 'agent',
     mailbox: { by: 'thread', threadId: input.parentThreadId },
   } as const;
-  const identity: RunIdentity = { name: input.label ?? 'subagent', kind: 'subagent' };
+  const identity: RunIdentity = {
+    accountId: input.accountId ?? setup.accountId,
+    name: input.label ?? 'subagent',
+    kind: 'subagent',
+  };
   const { text, cutOff, notes, foldedIds, reportsSent } = await streamReporter({
     // `observe` gives the child exactly-once generation spans in Langfuse, sessioned under the
     // PARENT thread so the whole delegation tree groups with the conversation that spawned it.
@@ -107,10 +117,11 @@ export async function runSubagent(input: SubagentInput): Promise<void> {
     // `delegate_task` (no sub-delegation, D-DS8), no scheduling (D-SC4). `runs` scopes
     // `list_runs` to the parent's conversation (its siblings).
     tools: grantTools(grants, {
-      ownerScope: input.ownerScope ?? false,
-      runs: { threadId: input.parentThreadId, subject: input.label ?? 'subagent' },
+      ref,
+      role: setup.role ?? 'owner',
+      runsThreadId: input.parentThreadId,
       mcpTools: setup.mcpTools,
-      ...(setup.subject ? { tasks: { who: setup.subject, unattended: true } } : {}),
+      tasks: { unattended: true },
     }),
     providerOptions: {
       anthropic: { thinking: { type: 'adaptive', display: 'omitted' }, effort: 'high' },
@@ -190,10 +201,12 @@ async function linkRunningStep(childThreadId: string): Promise<boolean> {
 interface ChildSetup {
   instructions: string;
   modelId: string;
-  /** Whose conversation spawned the child, when that is one person. */
-  subject?: string;
+  accountId?: string;
+  role?: AccountRole;
+  /** What the child may do now: its grants, less what its account's role doesn't allow. */
+  grants?: string[];
   /** Live MCP server tool defs — discovered here only when the child holds the `mcp` grant
-   *  (i.e. a host child of an owner-scoped parent); plain data, journals across the boundary. */
+   *  (a host child); plain data, journals across the boundary. */
   mcpTools?: McpToolDef[];
   testModelResponses?: MockResponseDescriptor[];
 }
@@ -206,39 +219,42 @@ interface ChildSetup {
 async function buildSetup(
   modelId: string,
   label: string,
-  grants: string[],
-  parentThreadId: string,
-  ownerScope: boolean,
+  requested: string[],
+  ref?: RunRef,
 ): Promise<ChildSetup> {
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
-  const { loadCore, memoryPaths } = await import('../src/memory/index.js');
-  const { loadAllSkills, renderSkillIndex } = await import('../src/skills/index.js');
+  const { promptInputs } = await import('../src/agent/instructions.js');
+  const { authorityNow } = await import('../src/agent/audience.js');
+  const { accountOf } = await import('../src/accounts/scope.js');
+  const { configFor } = await import('../src/accounts/directory.js');
   const { buildSubagentPrompt } = await import('../src/agent/prompt.js');
   const { testModelResponses } = await import('../src/agent/turnModel.js');
-  const { rosterMemberOfThread } = await import('../src/agent/audience.js');
-  const { config } = await getRuntime();
-  const subject =
-    rosterMemberOfThread(parentThreadId, config)?.name ??
-    (ownerScope ? config.owner.name : undefined);
-  const core = loadCore(memoryPaths(config.runtimeDir));
-  const skillsIndex = renderSkillIndex(loadAllSkills(config), config.skills);
+  const rt = await getRuntime();
+  const { config, db } = rt;
+  // Throws when the conversation is nobody's: the child fails without doing anything.
+  const account = await accountOf(rt, ref);
+  const grants = authorityNow(requested, account);
+  const { who, core, skillsIndex } = await promptInputs(db, config, { kind: 'account', account });
 
   let mcpTools: McpToolDef[] | undefined;
   if (grants.includes('mcp')) {
     const { discoverMcpToolDefs } = await import('../src/mcp/turnTools.js');
     const { resolverFromEnv } = await import('../src/credentials/index.js');
     const { logger } = await import('../src/logger.js');
-    mcpTools = await discoverMcpToolDefs(config, resolverFromEnv() ?? undefined, (text) => {
+    const own = configFor(config, account);
+    mcpTools = await discoverMcpToolDefs(own, resolverFromEnv() ?? undefined, (text) => {
       logger('subagent').warn('mcp notice (child run)', { text });
     });
   }
 
   return {
-    instructions: buildSubagentPrompt(config, core, label, skillsIndex),
+    instructions: buildSubagentPrompt(core, who, label, skillsIndex),
     modelId,
-    subject,
+    accountId: account.id,
+    role: account.role,
+    grants,
     mcpTools,
     testModelResponses: testModelResponses(),
   };

@@ -4,7 +4,8 @@ import { advance, CliError, compact, digest, IDLE_MARKER } from './dream.js';
 import { dreamState, messages, threadCompactions } from '../db/schema.js';
 import { ConversationStore } from '../gateway/store.js';
 import { createTestDb, type TestDb } from '../../tests/db.js';
-import { makeConfig } from '../../tests/factories.js';
+import { claimThread, initAccounts, type Account } from '../accounts/index.js';
+import { accountFor, makeConfig } from '../../tests/factories.js';
 
 /**
  * `sunny dream` against real Postgres semantics (PGlite): the digest span, the compact
@@ -16,10 +17,14 @@ describe('sunny dream (integration, PGlite)', () => {
   const THREAD = 'sendblue:owner:dm';
   let tdb: TestDb;
   let config: ReturnType<typeof makeConfig>;
+  let devon: Account;
 
   beforeEach(async () => {
     tdb = await createTestDb();
     config = makeConfig();
+    await initAccounts(tdb.db, config);
+    devon = accountFor(config);
+    await claimThread(tdb.db, THREAD, devon.id);
   });
   afterEach(async () => {
     await tdb.teardown();
@@ -56,8 +61,8 @@ describe('sunny dream (integration, PGlite)', () => {
   describe('dream digest', () => {
     it('is IDLE with nothing new since the watermark', async () => {
       await insert({ messageId: 'old', createdAt: at(600) });
-      await advance(tdb.db, { threadId: THREAD, messageId: 'old' });
-      expect(await digest(tdb.db, config, NOW)).toContain(IDLE_MARKER);
+      await advance(tdb.db, devon, { threadId: THREAD, messageId: 'old' });
+      expect(await digest(tdb.db, config, devon, NOW)).toContain(IDLE_MARKER);
     });
 
     it('covers exactly the unprocessed span: after the watermark, older than the margin, no subagent inboxes', async () => {
@@ -70,16 +75,16 @@ describe('sunny dream (integration, PGlite)', () => {
         threadId: 'subagent:xyz',
         text: 'child chatter',
       });
-      await advance(tdb.db, { threadId: THREAD, messageId: 'covered' });
+      await advance(tdb.db, devon, { threadId: THREAD, messageId: 'covered' });
 
-      const out = await digest(tdb.db, config, NOW);
+      const out = await digest(tdb.db, config, devon, NOW);
       expect(out).toContain('[id:new-1]');
       expect(out).toContain('plan the trip');
       expect(out).not.toContain('text of covered'); // the already-covered row's content is absent
       expect(out).not.toContain('too fresh');
       expect(out).not.toContain('subagent:xyz');
       // The printed advance command targets the newest included row.
-      expect(out).toContain(`dream advance --thread '${THREAD}' --message 'new-1'`);
+      expect(out).toContain(`dream_advance(thread: '${THREAD}', message: 'new-1')`);
     });
 
     it('caps oldest-first with a PARTIAL covered-through before the newest message', async () => {
@@ -89,10 +94,10 @@ describe('sunny dream (integration, PGlite)', () => {
       for (let i = 0; i < 10; i++) {
         await insert({ messageId: `m${i}`, createdAt: at(500 - i), text: 'x'.repeat(300) });
       }
-      const out = await digest(tdb.db, small, NOW);
+      const out = await digest(tdb.db, small, devon, NOW);
       expect(out).toContain('PARTIAL');
       expect(out).toContain('[id:m0]'); // oldest covered first
-      expect(out).not.toContain(`--message 'm9'`); // covered-through is NOT the newest row
+      expect(out).not.toContain(`message: 'm9'`); // covered-through is NOT the newest row
     });
 
     it("shows a thread's prior compaction summary as fold-forward context", async () => {
@@ -101,6 +106,7 @@ describe('sunny dream (integration, PGlite)', () => {
       await compact(
         tdb.db,
         config,
+        devon,
         {
           threadId: THREAD,
           boundaryMessageId: 'a',
@@ -108,7 +114,7 @@ describe('sunny dream (integration, PGlite)', () => {
         },
         NOW,
       );
-      const out = await digest(tdb.db, config, NOW);
+      const out = await digest(tdb.db, config, devon, NOW);
       expect(out).toContain('earlier: taxes filed');
     });
   });
@@ -121,10 +127,11 @@ describe('sunny dream (integration, PGlite)', () => {
       await insert({ messageId: 'a2', createdAt: at(390), role: 'assistant' });
     });
 
-    const doCompact = (over: Partial<Parameters<typeof compact>[2]> = {}) =>
+    const doCompact = (over: Partial<Parameters<typeof compact>[3]> = {}) =>
       compact(
         tdb.db,
         config,
+        devon,
         { threadId: THREAD, boundaryMessageId: 'a1', summary: 'covered so far', ...over },
         NOW,
       );
@@ -209,15 +216,15 @@ describe('sunny dream (integration, PGlite)', () => {
     it('digest is IDLE after advancing to a row with sub-millisecond precision', async () => {
       await insertReal('u1', 'user', 5);
       await insertReal('a1', 'assistant', 4);
-      await advance(tdb.db, { threadId: THREAD, messageId: 'a1' });
-      expect(await digest(tdb.db, config)).toContain(IDLE_MARKER);
+      await advance(tdb.db, devon, { threadId: THREAD, messageId: 'a1' });
+      expect(await digest(tdb.db, config, devon)).toContain(IDLE_MARKER);
     });
 
     it('the window tail excludes a sub-millisecond boundary row exactly', async () => {
       await insertReal('u1', 'user', 5);
       await insertReal('a1', 'assistant', 4);
       await insertReal('u2', 'user', 3);
-      await compact(tdb.db, config, {
+      await compact(tdb.db, config, devon, {
         threadId: THREAD,
         boundaryMessageId: 'a1',
         summary: 'covered u1+a1',
@@ -229,11 +236,11 @@ describe('sunny dream (integration, PGlite)', () => {
   });
 
   describe('dream advance', () => {
-    it('upserts the global watermark and moves it forward', async () => {
+    it("upserts the account's watermark and moves it forward", async () => {
       await insert({ messageId: 'w1', createdAt: at(500) });
       await insert({ messageId: 'w2', createdAt: at(400) });
-      await advance(tdb.db, { threadId: THREAD, messageId: 'w1' });
-      await advance(tdb.db, { threadId: THREAD, messageId: 'w2' });
+      await advance(tdb.db, devon, { threadId: THREAD, messageId: 'w1' });
+      await advance(tdb.db, devon, { threadId: THREAD, messageId: 'w2' });
       const [state] = await tdb.db.select().from(dreamState);
       expect(state?.coveredThroughMessageId).toBe('w2');
     });
@@ -241,11 +248,11 @@ describe('sunny dream (integration, PGlite)', () => {
     it('refuses moving backward and an unknown row', async () => {
       await insert({ messageId: 'w1', createdAt: at(500) });
       await insert({ messageId: 'w2', createdAt: at(400) });
-      await advance(tdb.db, { threadId: THREAD, messageId: 'w2' });
-      await expect(advance(tdb.db, { threadId: THREAD, messageId: 'w1' })).rejects.toThrow(
+      await advance(tdb.db, devon, { threadId: THREAD, messageId: 'w2' });
+      await expect(advance(tdb.db, devon, { threadId: THREAD, messageId: 'w1' })).rejects.toThrow(
         /only moves forward/,
       );
-      await expect(advance(tdb.db, { threadId: THREAD, messageId: 'zzz' })).rejects.toThrow(
+      await expect(advance(tdb.db, devon, { threadId: THREAD, messageId: 'zzz' })).rejects.toThrow(
         /no message with id/,
       );
     });

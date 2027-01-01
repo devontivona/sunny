@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import type { Client, ItemCategory, ItemFieldType } from '@1password/sdk';
-import { stateDir } from '../config/index.js';
+import { registryFile } from '../config/index.js';
 import { commitState } from '../state/index.js';
 import { logger } from '../logger.js';
 import { sanitizeSlug } from '../slug.js';
@@ -256,7 +256,7 @@ export interface CredentialEntry {
 export type CredentialRegistry = Record<string, CredentialEntry>;
 
 export function credentialsPath(runtimeDir: string): string {
-  return join(stateDir(runtimeDir), 'credentials.json');
+  return registryFile(runtimeDir, 'credentials.json').path;
 }
 
 /** Normalize a symbolic credential name to a stable registry key (shares the one `sanitizeSlug`
@@ -343,7 +343,8 @@ async function writeRegistry(
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
   writeFileSync(tmp, `${JSON.stringify(registry, null, 2)}\n`, { mode: 0o644 });
   renameSync(tmp, file);
-  await commitState(runtimeDir, commitMessage, ['credentials.json']);
+  const { runtimeDir: root, inState } = registryFile(runtimeDir, 'credentials.json');
+  await commitState(root, commitMessage, [inState]);
 }
 
 /** Remove a name → reference mapping. Errors on an unknown name — a delete must

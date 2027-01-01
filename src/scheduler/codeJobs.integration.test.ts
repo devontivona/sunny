@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDb, type TestDb } from '../../tests/db.js';
-import { makeConfig, OWNER_THREAD, tempRuntimeDir } from '../../tests/factories.js';
+import { makeConfig } from '../../tests/factories.js';
 import { scheduleRuns } from '../db/schema.js';
 import { ConversationStore } from '../gateway/store.js';
 import { CODE_JOBS, CodeJobRunner, type CodeJobDeps } from './codeJobs.js';
@@ -14,11 +14,7 @@ describe('code jobs', () => {
   let tdb: TestDb;
   let store: ConversationStore;
   let sent: string[];
-  const spending = FileScheduleRegistry.load({
-    runtimeDir: tempRuntimeDir(),
-    threadId: OWNER_THREAD,
-    timezone: TZ,
-  })
+  const spending = FileScheduleRegistry.load(makeConfig({ timezone: TZ }))
     .list()
     .find((s) => s.label === 'spending')!;
 
@@ -60,7 +56,7 @@ describe('code jobs', () => {
     expect(sent).toHaveLength(2);
     expect(await runs()).toMatchObject([{ status: 'completed' }, { status: 'completed' }]);
     // In the chat history, so the owner can ask about it.
-    const history = await store.recentWindow(OWNER_THREAD);
+    const history = await store.recentWindow(spending.threadId);
     expect(history[0]).toMatchObject({ role: 'assistant', text: 'the report' });
   });
 

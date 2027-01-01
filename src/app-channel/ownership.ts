@@ -1,0 +1,81 @@
+import { and, eq, sql } from 'drizzle-orm';
+import type { Account } from '../accounts/directory.js';
+import { scopeOf, type RunRef } from '../accounts/scope.js';
+import { appThreadId } from '../accounts/threads.js';
+import { pathNamer } from '../agent/tools/memory.js';
+import type { SunnyConfig } from '../config/index.js';
+import type { Db } from '../db/client.js';
+import { appMedia, appMessages } from '../db/schema.js';
+import { isHttpUrl } from '../gateway/media.js';
+import { appMediaPath } from './media.js';
+
+/** Whose upload this is. What Sunny sends is theirs by being in their conversation. */
+export async function recordMedia(db: Db, accountId: string, id: string): Promise<void> {
+  await db.insert(appMedia).values({ id, accountId }).onConflictDoNothing();
+}
+
+/**
+ * The file's path, if it is this account's: they uploaded it, or it is in their conversation (which
+ * covers files from before uploads were recorded). Null for anyone else's, like one that is gone.
+ */
+export async function ownMediaPath(
+  db: Db,
+  config: SunnyConfig,
+  accountId: string,
+  id: string,
+): Promise<string | null> {
+  const path = appMediaPath(config.runtimeDir, id);
+  if (!path) return null;
+  const [recorded] = await db
+    .select({ id: appMedia.id })
+    .from(appMedia)
+    .where(and(eq(appMedia.id, id), eq(appMedia.accountId, accountId)));
+  if (recorded) return path;
+  const [shown] = await db
+    .select({ id: appMessages.id })
+    .from(appMessages)
+    .where(
+      and(
+        eq(appMessages.threadId, appThreadId(accountId)),
+        sql`${appMessages.media} @> ${JSON.stringify([{ id }])}::jsonb`,
+      ),
+    )
+    .limit(1);
+  return shown ? path : null;
+}
+
+const MEDIA_REF = /^(?:media:)?([a-f0-9]{32}\.[a-z0-9]{1,8})$/;
+
+/** What a file is called where host paths aren't shown. `send_image` takes it back. */
+export function mediaName(path: string): string {
+  return `media:${path.split('/').pop()}`;
+}
+
+/** How files are named to a conversation: with host paths only for owners. */
+export async function fileNamer(
+  deps: { db: Db; config: SunnyConfig },
+  ref: RunRef,
+): Promise<(path: string) => string> {
+  const scope = await scopeOf(deps, ref).catch(() => null);
+  return scope ? pathNamer(deps.config, scope) : mediaName;
+}
+
+/**
+ * What a run asked to send, as something safe to open. An owner's run can already read this host, so
+ * it may name any path. Anyone else's gets its own media or a URL. Every URL is fetched through
+ * `fetchPublic` (see `importOutbound`), whoever chose it.
+ */
+export async function sendableMedia(
+  db: Db,
+  config: SunnyConfig,
+  account: Account | 'owners',
+  pathOrUrl: string,
+): Promise<string> {
+  const id = MEDIA_REF.exec(pathOrUrl.trim())?.[1];
+  if (id && account !== 'owners') {
+    const own = await ownMediaPath(db, config, account.id, id);
+    if (own) return own;
+  }
+  if (account === 'owners' || account.role === 'owner' || isHttpUrl(pathOrUrl)) return pathOrUrl;
+  throw new Error('that is not one of their photos or videos, or a public link');
+}

@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { UIMessage } from 'ai';
 import { ConfigSchema, type SunnyConfig } from '../src/config/index.js';
+import { accountsOf, type Account } from '../src/accounts/directory.js';
+import type { Scope } from '../src/accounts/scope.js';
 import type { ChannelEvent } from '../src/gateway/types.js';
 import type { ConversationStore, StoredMessage } from '../src/gateway/store.js';
 import { applyMemoryWrite, type MemoryWriteInput } from '../src/memory/index.js';
@@ -103,11 +105,29 @@ export function makeAssistantTurnPayload(opts: {
 }
 
 /** Seed the memory core through the REAL write API (D15 — catches format drift). */
-export async function seedMemory(config: SunnyConfig, writes: MemoryWriteInput[]): Promise<void> {
-  for (const w of writes) await applyMemoryWrite(config, w);
+export async function seedMemory(
+  config: SunnyConfig,
+  writes: MemoryWriteInput[],
+  id = 'owner',
+): Promise<void> {
+  for (const w of writes) await applyMemoryWrite(config, scopeFor(config, id), w);
 }
 
 /** Seed inbound messages through the REAL store API, in order. */
 export async function seedInbound(store: ConversationStore, events: ChannelEvent[]): Promise<void> {
   for (const e of events) await store.appendInbound(e);
 }
+
+/** An account from the config's directory, by id, address or name. */
+export function accountFor(config: SunnyConfig, who = 'owner'): Account {
+  const people = accountsOf(config);
+  const found =
+    people.byId(who) ?? people.byIdentity(who) ?? people.all().find((a) => a.name === who);
+  if (!found) throw new Error(`no test account ${who}`);
+  return found;
+}
+
+export const scopeFor = (config: SunnyConfig, who = 'owner'): Scope => ({
+  kind: 'account',
+  account: accountFor(config, who),
+});

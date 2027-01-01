@@ -1,77 +1,44 @@
+import { accountsOf, type AccountRole } from '../accounts/directory.js';
 import type { SunnyConfig } from '../config/index.js';
 
-/** Trust tier of a resolved sender (multiplayer-family D1). `null` = not trusted. */
-export type Role = 'owner' | 'family' | null;
+/** What a sender is to Sunny. `null` = a stranger. */
+export type Role = AccountRole | null;
 
 export interface AuthResult {
   /** Whether the agent may act on this message at all. */
   authorized: boolean;
-  /** Whether the sender's tier is trusted (owner OR family) — drives elevated capabilities. */
-  isTrusted: boolean;
-  /** Whether the sender is specifically the owner (Devon) — drives owner-only carve-outs. */
-  isOwner: boolean;
-  /** The resolved tier of the sender ('owner' | 'family' | null). */
+  /** The sender's role (`null` = no account). */
   role: Role;
+  /** Everyone whose conversation this is: the sender, or every participant of a group. */
+  accountIds: string[];
 }
 
 /**
- * Sender authorization at the gateway (messaging-gateway D-MG6; multiplayer-family D1/D5).
- *
- * Two trust tiers: the owner (Devon) and `family` — family has the SAME elevated permissions
- * as the owner, but `isOwner` stays distinct so owner-only carve-outs (e.g. editing the owner's
- * USER.md) remain expressible. Identity is the channel-stable address (phone/email); the fuller
- * cryptographic DM-pairing model (security-permissions) wraps this later.
- *
- * - Owner DM / authorized group     → authorized, owner, trusted.
- * - Family DM                       → authorized, family, trusted.
- * - Authorized group (ALL trusted)  → authorized; one outsider silences the whole group, and an
- *                                     undeterminable roster fails CLOSED (not authorized).
- * - Anyone else                     → not authorized (agent is not triggered).
+ * Who may speak to Sunny over iMessage and Slack (messaging-gateway D-MG6). Owners only: everyone
+ * else uses the app, which signs people in itself. A group is answered only when every participant
+ * is an owner, and a roster that can't be determined fails CLOSED.
  */
 export class Authorizer {
-  private readonly ownerIdentities: Set<string>;
-  private readonly familyIdentities: Set<string>;
-  private readonly allowGroups: boolean;
+  constructor(private readonly config: SunnyConfig) {}
 
-  constructor(config: SunnyConfig) {
-    this.ownerIdentities = new Set(config.owner.identities.map(normalize));
-    this.familyIdentities = new Set(config.family.flatMap((p) => p.identities.map(normalize)));
-    this.allowGroups = config.allowGroups;
-  }
-
-  /** Resolve a sender's trust tier from the rosters (owner wins over family). */
   resolveRole(senderId: string): Role {
-    const id = normalize(senderId);
-    if (this.ownerIdentities.has(id)) return 'owner';
-    if (this.familyIdentities.has(id)) return 'family';
-    return null;
+    return accountsOf(this.config).byIdentity(senderId)?.role ?? null;
   }
 
-  /**
-   * Authorize an inbound message. For groups, `participantIds` is the full roster used for the
-   * all-trusted membership check (multiplayer-family D5): if it is undefined (roster couldn't be
-   * determined) the group fails CLOSED.
-   */
   authorize(senderId: string, isGroup: boolean, participantIds?: string[]): AuthResult {
-    const role = this.resolveRole(senderId);
-    const isTrusted = role !== null;
-    const isOwner = role === 'owner';
-
-    if (!isGroup) {
-      // DM: only trusted identities may reach the agent.
-      return { authorized: isTrusted, isTrusted, isOwner, role };
-    }
-
-    // Group: requires groups enabled, a trusted sender, AND every participant trusted.
-    if (!this.allowGroups || !isTrusted) {
-      return { authorized: false, isTrusted, isOwner, role };
-    }
-    if (participantIds === undefined) {
-      // Roster unavailable → fail closed; we cannot prove the group is all-trusted.
-      return { authorized: false, isTrusted, isOwner, role };
-    }
-    const allTrusted = participantIds.every((id) => this.resolveRole(id) !== null);
-    return { authorized: allTrusted, isTrusted, isOwner, role };
+    const directory = accountsOf(this.config);
+    const sender = directory.byIdentity(senderId);
+    const refused: AuthResult = { authorized: false, role: sender?.role ?? null, accountIds: [] };
+    if (sender?.role !== 'owner') return refused;
+    if (!isGroup) return { authorized: true, role: 'owner', accountIds: [sender.id] };
+    if (!this.config.allowGroups || participantIds === undefined) return refused;
+    const people = [senderId, ...participantIds].map((id) => directory.byIdentity(id));
+    if (!people.every((p) => p?.role === 'owner')) return refused;
+    return {
+      authorized: true,
+      role: 'owner',
+      accountIds: [...new Set(people.map((p) => p!.id))],
+    };
   }
 }
 
