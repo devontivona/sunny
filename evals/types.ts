@@ -1,5 +1,7 @@
 import type { Delivery } from '../src/agent/turn.js';
 import type { SunnyConfig } from '../src/config/index.js';
+import type { TaskFields } from '../src/tasks/index.js';
+import type { TaskStatus } from '../src/tasks/status.js';
 import type { MemoryWriteInput } from '../src/memory/index.js';
 
 /** The behavioral dimensions the dataset covers (agent-evals spec). */
@@ -102,6 +104,8 @@ export interface EvalCaseSetup {
    *  prompt production used. WITHOUT this the eval is ~half the prompt short (incl. SUNNY.md's
    *  behavior conventions) and elicitation rates are not production-representative. */
   memoryCore?: { user?: string; sunny?: string; index?: string };
+  /** Tasks already on the owner's list. */
+  tasks?: (TaskFields & { id: string; title: string; status: TaskStatus })[];
   /** Config overrides (e.g. a small `recentWindowSize` to push an archive out of window). */
   config?: Partial<SunnyConfig>;
   isOwner?: boolean;
