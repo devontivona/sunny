@@ -15,6 +15,7 @@ import { createMcpTools } from './mcpManage.js';
 import { createBashTools } from './bash.js';
 import { createMemoryTools } from './memory.js';
 import { TASK_TOOL_SPECS } from './taskSpecs.js';
+import { APP_TOOL_SPECS } from './appSpecs.js';
 
 /**
  * Read-only tool catalog for the dashboard (web-dashboard; the introspection
@@ -103,6 +104,7 @@ export function toolCatalog(config: SunnyConfig): ToolCatalogEntry[] {
   };
   const ownerOnly: Record<string, ToolLike> = {
     ...TASK_TOOL_SPECS,
+    ...APP_TOOL_SPECS,
     delegate_task: DELEGATE_TASK_SPEC,
     message: MESSAGE_SPEC,
     oauth_callback: OAUTH_CALLBACK_SPEC,

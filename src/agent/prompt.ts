@@ -152,6 +152,18 @@ function tasksSection(): string[] {
   ];
 }
 
+/** The Apps tab. Conversation only, like tasks. */
+function appsSection(): string[] {
+  return [
+    `Apps (when you have the app tools): the websites you two have built, opened from the Apps tab.`,
+    `- Before you work on one, read its notes with app_list(id): where the code is and how a change`,
+    `  goes live. Anything you learn that the next change needs goes back into the notes.`,
+    `- They ask for a new one (a message starting "New app:" comes from that tab) → build it, get it`,
+    `  live, open it to check, then add it with app_write and tell them it's there. Ask first only`,
+    `  if you can't make a good first version without the answer.`,
+  ];
+}
+
 /** The SKILLS index block (or '' when there are no skills). Shared verbatim by the
  *  interactive turn and any run that can read a skill's SKILL.md (i.e. has file_read). */
 function skillsBlock(skillsIndex: string): string {
@@ -264,6 +276,8 @@ export function buildSystemPrompt(
     ...memorySection(owner),
     ``,
     ...tasksSection(),
+    ``,
+    ...appsSection(),
   ].join('\n');
 
   // The per-person block is additive and empty for owner-only threads, so that common

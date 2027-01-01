@@ -32,6 +32,11 @@ import {
   type TaskScope,
   type TaskWriteInput,
 } from '../src/agent/tools/taskSpecs.js';
+import {
+  APP_TOOL_SPECS,
+  type AppListInput,
+  type AppWriteInput,
+} from '../src/agent/tools/appSpecs.js';
 import { RUNS_TOOL_SPECS } from '../src/agent/tools/scheduleSpecs.js';
 import {
   CREDENTIAL_MANAGE_SPEC,
@@ -834,6 +839,24 @@ export async function taskWriteStep(scope: TaskScope, input: TaskWriteInput): Pr
   return execTaskWrite(await getRuntime(), scope, input);
 }
 
+/** Read the list of apps built together as a durable step. */
+export async function appListStep(who: string, input: AppListInput): Promise<string> {
+  'use step';
+
+  const { getRuntime } = await import('../src/runtime.js');
+  const { execAppList } = await import('../src/agent/tools/apps.js');
+  return execAppList(await getRuntime(), who, input);
+}
+
+/** Add, change or remove an app as a durable step. */
+export async function appWriteStep(who: string, input: AppWriteInput): Promise<string> {
+  'use step';
+
+  const { getRuntime } = await import('../src/runtime.js');
+  const { execAppWrite } = await import('../src/agent/tools/apps.js');
+  return execAppWrite(await getRuntime(), who, input);
+}
+
 /** Read a memory topic doc as a durable step (shared memory execute). */
 export async function readTopicStep(name: string): Promise<string> {
   'use step';
@@ -986,6 +1009,7 @@ export interface GrantToolsCtx {
 export function grantTools(grants: Authority, ctx: GrantToolsCtx) {
   const has = (g: string) => grants.includes(g);
   const { tasks } = ctx;
+  const who = tasks?.who;
   const taskSpecs = tasks?.who ? TASK_TOOL_SPECS : ANYONE_TASK_TOOL_SPECS;
   return {
     // Tasks are what Sunny remembers about open work, so they ride the memory grants.
@@ -1002,6 +1026,23 @@ export function grantTools(grants: Authority, ctx: GrantToolsCtx) {
           task_write: tool({
             ...taskSpecs.task_write,
             execute: (input: TaskWriteInput) => taskWriteStep(tasks, input),
+          }),
+        }
+      : {}),
+    // What they've built together, for the same people as tasks.
+    ...(has('memory_read') && who
+      ? {
+          app_list: tool({
+            ...APP_TOOL_SPECS.app_list,
+            execute: (input: AppListInput) => appListStep(who, input),
+          }),
+        }
+      : {}),
+    ...(has('memory_write') && who
+      ? {
+          app_write: tool({
+            ...APP_TOOL_SPECS.app_write,
+            execute: (input: AppWriteInput) => appWriteStep(who, input),
           }),
         }
       : {}),

@@ -30,6 +30,7 @@ import {
   type TaskFields,
 } from '../../../../src/tasks/index.js';
 import { isDay, isTaskAction, type TaskAction } from '../../../../src/tasks/status.js';
+import { listApps } from '../../../../src/apps/index.js';
 import { contentTypeForName } from '../../../../src/gateway/media.js';
 import { sendblueDmThreadId } from '../../../../src/gateway/threadId.js';
 import { logger } from '../../../../src/logger.js';
@@ -172,6 +173,18 @@ export default defineEventHandler(async (event) => {
         });
       return stream.send();
     }
+
+    // Their notes are Sunny's own, so they stay here.
+    if (route === 'GET apps')
+      return {
+        apps: (await listApps(db, list.key)).map(({ id, name, description, url, emoji }) => ({
+          id,
+          name,
+          description,
+          url,
+          emoji,
+        })),
+      };
 
     if (route === 'GET tasks')
       return {

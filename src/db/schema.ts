@@ -430,3 +430,25 @@ export const tasks = pgTable(
 );
 
 export type TaskRow = typeof tasks.$inferSelect;
+
+/** The websites a person and Sunny have built (`src/apps`). `person` as in `tasks`. */
+export const apps = pgTable(
+  'apps',
+  {
+    /** Eight hex characters, like a task's. */
+    id: text('id').primaryKey(),
+    person: text('person').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    url: text('url').notNull(),
+    /** One emoji, drawn as the app's icon. */
+    emoji: text('emoji').notNull().default(''),
+    /** For Sunny only: what it's for and how to work on it. Never sent to the phone. */
+    notes: text('notes').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('apps_person_url_idx').on(t.person, t.url)],
+);
+
+export type AppRow = typeof apps.$inferSelect;
