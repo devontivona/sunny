@@ -225,6 +225,15 @@ describe('scheduler ticker (integration)', () => {
     expect(dream!.prompt).toContain('dream_digest');
   });
 
+  it('the repo spending builtin reports to the owner and holds only bash', () => {
+    const spending = loadBuiltinSchedules().find((d) => d.name === 'spending');
+    expect(spending!.cron).toBe('30 8 * * *');
+    expect(spending!.account).toBe('owner');
+    expect(spending!.audience).toBeUndefined(); // absent = the account's own conversation
+    expect(spending!.authority).toEqual(['bash']);
+    expect(spending!.prompt).toContain('src/cli/index.ts spend report');
+  });
+
   it('file schedule ids are deterministic per (class, name); resolution fills machine fields', () => {
     const id = fileScheduleId('builtin', 'dreaming');
     expect(id).toBe(fileScheduleId('builtin', 'dreaming'));

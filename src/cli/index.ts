@@ -26,6 +26,7 @@ commands (every one works for a single account: add --account <id>, e.g. --accou
                                        write one thread's compaction summary (validated)
   dream advance --thread <threadId> --message <messageId>
                                        advance the account's dream watermark to that row
+  spend report                         print the last 24 hours of model spending, ready to send
 `;
 
 function fail(message: string): never {
@@ -51,7 +52,8 @@ async function main(): Promise<void> {
   const { loadConfig } = await import('../config/index.js');
   const config = loadConfig();
 
-  if (group !== 'dream' && group !== 'memory') fail(USAGE);
+  const spend = group === 'spend' && command === 'report';
+  if (group !== 'dream' && group !== 'memory' && !spend) fail(USAGE);
   if (!process.env.DATABASE_URL) fail('DATABASE_URL is not set (and no repo .env supplied it).');
   const { values: options } = parseArgs({
     args: rest,
@@ -60,6 +62,19 @@ async function main(): Promise<void> {
   });
   const { createDb } = await import('../db/client.js');
   const { refreshAccounts } = await import('../accounts/index.js');
+
+  if (spend) {
+    const { spendReport } = await import('../spend/report.js');
+    const { db, pool } = createDb(process.env.DATABASE_URL);
+    try {
+      await refreshAccounts(db, config); // so members have names
+      process.stdout.write(`${await spendReport(db, config)}\n`);
+    } finally {
+      await pool.end().catch(() => {});
+    }
+    return;
+  }
+
   const dream = await import('./dream.js');
   const { db, pool } = createDb(process.env.DATABASE_URL);
 

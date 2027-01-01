@@ -228,6 +228,17 @@ Internal callers may endow bespoke grant lists (e.g. the builtin dreaming schedu
 `memory_read, memory_write, dream`); rows store the resolved grants, so they stay
 self-describing if presets change.
 
+### Daily spending report
+
+Every model call's billed cost is saved to `model_calls` as its response ends, with whose work it was
+(`src/spend/record.ts`, under `OpenRouterLanguageModel`). Calls cut off before OpenRouter states a
+cost are looked up later by generation id. OpenRouter's running total for the key is read hourly
+(`spend_readings`); what it billed beyond what we recorded is shown as "Unattributed".
+
+The builtin **spending** schedule (8:30am, owner's time zone, to the owner only) sends the output of
+`sunny spend report`, where all the numbers are worked out. It covers model calls only: not SMS,
+web search billed elsewhere, local transcription, or other tools' own API keys.
+
 ### Dreaming, compaction & the `sunny` CLI (context lifecycle)
 
 Every ~4 hours the builtin **dreaming** schedule (`agent/builtin/schedules/dreaming.md`, which holds
