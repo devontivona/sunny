@@ -55,7 +55,7 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
     expect(await run.status).toBe('completed');
 
     // Recurring = STANDING (portability D14): a state-repo file, not a DB row.
-    expect(await listSchedules(ctx.db.db)).toHaveLength(0);
+    expect(await listSchedules(ctx.db.db, 'owner')).toHaveLength(0);
     const standing = ctx.fileSchedules.list();
     expect(standing).toHaveLength(1);
     expect(standing[0]).toMatchObject({
@@ -66,12 +66,12 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
       active: true,
     });
     expect(
-      existsSync(join(standingSchedulesDir(ctx.config.runtimeDir), 'leo-check.md')),
+      existsSync(join(standingSchedulesDir(ctx.config.runtimeDir), 'owner', 'leo-check.md')),
     ).toBe(true);
     expect(ctx.gateway.texts()).toContain("Done — I'll check every morning at 8.");
   });
 
-  it('a non-owner family member can also schedule (gate is trusted-DM, not owner-only)', async () => {
+  it('the other owner can schedule too, and it is hers', async () => {
     const KATE = '+17195550000';
     ctx = await setupTestRuntime({ family: [{ name: 'Kate', identities: [KATE] }] });
     const event = makeChannelEvent({
@@ -99,7 +99,7 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
     await run.returnValue;
     expect(await run.status).toBe('completed');
 
-    const rows = await listSchedules(ctx.db.db);
+    const rows = await listSchedules(ctx.db.db, KATE);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.threadId).toBe('sendblue:owner:kate'); // fires back to Kate's thread, not the owner's
     expect(ctx.gateway.texts()).toContain('Got it — reminder set.');
@@ -113,6 +113,7 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
       kind: 'interval',
       spec: '2h',
       prompt: 'ping',
+      accountId: 'owner',
       threadId: makeChannelEvent().threadId,
       timezone: 'America/New_York',
     });
@@ -130,7 +131,7 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
     const run = await start(runConversation, [{ threadId: event.threadId }]);
     await run.returnValue;
 
-    expect(await listSchedules(ctx.db.db)).toHaveLength(0);
+    expect(await listSchedules(ctx.db.db, 'owner')).toHaveLength(0);
   });
 
   it('cross-person (#4): the owner can schedule FOR a family member via deliver_to', async () => {
@@ -158,7 +159,7 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
     await run.returnValue;
     expect(await run.status).toBe('completed');
 
-    const rows = await listSchedules(ctx.db.db);
+    const rows = await listSchedules(ctx.db.db, 'owner');
     expect(rows).toHaveLength(1);
     // The schedule is stored as a person: audience for Kate — the fired run reports to Kate's
     // conversation loop, NOT Devon's thread.
@@ -207,7 +208,7 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
 
     const run = await start(runConversation, [{ threadId: devon.threadId }]);
     await run.returnValue;
-    expect(await listSchedules(ctx.db.db)).toHaveLength(0); // refused → nothing created
+    expect(await listSchedules(ctx.db.db, 'owner')).toHaveLength(0); // refused → nothing created
   });
 
   it('authority: an owner-DM schedule defaults to the host preset, stored as grants on the row', async () => {
@@ -245,10 +246,11 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
       'memory_write',
       'credentials',
       'mcp',
+      'web',
     ]);
   });
 
-  it('authority: a family DM host schedule is attenuated — no owner-facing registries', async () => {
+  it('authority: Kate is an owner, so her host schedule gets what Devon’s would', async () => {
     const KATE = '+17195550000';
     ctx = await setupTestRuntime({ family: [{ name: 'Kate', identities: [KATE] }] });
     const event = makeChannelEvent({
@@ -279,11 +281,9 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
 
     const standing = ctx.fileSchedules.list();
     expect(standing).toHaveLength(1);
-    // Host preset ∩ family-DM authority: everything except credentials/mcp (owner-DM only).
-    expect(standing[0]?.authority).toContain('bash');
-    expect(standing[0]?.authority).not.toContain('credentials');
-    expect(standing[0]?.authority).not.toContain('mcp');
-    // A family member's standing schedule captures its subject as an explicit audience —
+    expect(standing[0]?.authority).toEqual(expect.arrayContaining(['bash', 'credentials', 'mcp']));
+    expect(standing[0]?.accountId).toBe(KATE);
+    // Her standing schedule captures its subject as an explicit audience —
     // the file carries no machine thread id, so this keeps it delivering to Kate.
     expect(standing[0]?.audience).toBe('person:Kate');
   });
@@ -314,13 +314,14 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
     expect(standing[0]?.authority).toEqual(['file_read', 'memory_read', 'runs_read']);
   });
 
-  it('list_runs shows the owner all schedules', async () => {
+  it('list_runs works in an owner’s chat', async () => {
     ctx = await setupTestRuntime();
     const { createSchedule } = await import('../../src/scheduler/index.js');
     await createSchedule(ctx.db.db, {
       kind: 'cron',
       spec: '0 9 * * *',
       prompt: 'morning briefing',
+      accountId: 'owner',
       threadId: makeChannelEvent().threadId,
       timezone: 'America/New_York',
       label: 'briefing',
@@ -336,6 +337,6 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
     await run.returnValue;
     expect(await run.status).toBe('completed');
     // The turn completed with the list_runs tool available + invoked (no error → schedule still there).
-    expect(await listSchedules(ctx.db.db)).toHaveLength(1);
+    expect(await listSchedules(ctx.db.db, 'owner')).toHaveLength(1);
   });
 });

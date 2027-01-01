@@ -90,7 +90,7 @@ describe('SlackGateway constructor — required secrets', () => {
 describe('dispatch — v1 DM-only authorization (fail-closed)', () => {
   it('dispatches a rostered owner DM: normalized event persisted + handed to the handler', async () => {
     const appendInbound = vi.fn(async () => true);
-    const store = { appendInbound } as unknown as ConversationStore;
+    const store = { appendInbound, claim: async () => true } as unknown as ConversationStore;
     const gw = new SlackGateway({ config: slackConfig(), store });
 
     let captured: ChannelEvent | undefined;
@@ -113,7 +113,7 @@ describe('dispatch — v1 DM-only authorization (fail-closed)', () => {
 
   it('drops a non-roster DM: nothing persisted, no handler, no reply', async () => {
     const appendInbound = vi.fn(async () => true);
-    const store = { appendInbound } as unknown as ConversationStore;
+    const store = { appendInbound, claim: async () => true } as unknown as ConversationStore;
     const gw = new SlackGateway({ config: slackConfig(), store });
     const handler = vi.fn();
     gw.onInbound(handler);
@@ -129,7 +129,7 @@ describe('dispatch — v1 DM-only authorization (fail-closed)', () => {
 
   it('drops channel traffic even from the rostered owner (v1 DM-only scope)', async () => {
     const appendInbound = vi.fn(async () => true);
-    const store = { appendInbound } as unknown as ConversationStore;
+    const store = { appendInbound, claim: async () => true } as unknown as ConversationStore;
     const gw = new SlackGateway({ config: slackConfig(), store });
     const handler = vi.fn();
     gw.onInbound(handler);
@@ -142,7 +142,7 @@ describe('dispatch — v1 DM-only authorization (fail-closed)', () => {
 
   it('never acts on its own messages', async () => {
     const appendInbound = vi.fn(async () => true);
-    const store = { appendInbound } as unknown as ConversationStore;
+    const store = { appendInbound, claim: async () => true } as unknown as ConversationStore;
     const gw = new SlackGateway({ config: slackConfig(), store });
     const handler = vi.fn();
     gw.onInbound(handler);
@@ -159,7 +159,7 @@ describe('dispatch — Slack retry dedupe (slack-channel spec)', () => {
   it('a redelivered event (store dedupe returns false) never drives a second turn', async () => {
     // First insert wins; the redelivery is a conflict no-op.
     const appendInbound = vi.fn(async () => false);
-    const store = { appendInbound } as unknown as ConversationStore;
+    const store = { appendInbound, claim: async () => true } as unknown as ConversationStore;
     const gw = new SlackGateway({ config: slackConfig(), store });
     const handler = vi.fn();
     gw.onInbound(handler);

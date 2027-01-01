@@ -1,24 +1,16 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   attenuate,
   authorityForToolset,
   HOST_GRANTS,
   isAuthoritySubset,
-  OWNER_DM_AUTHORITY,
+  authorityNow,
+  GROUP_AUTHORITY,
+  MEMBER_AUTHORITY,
+  OWNER_AUTHORITY,
   READONLY_GRANTS,
-  resolveMemberThread,
-  resolveRosterMember,
   scheduleAudience,
-  subjectName,
-  TRUSTED_DM_AUTHORITY,
 } from './audience.js';
-import { normalize } from '../gateway/auth.js';
-import { makeConfig } from '../../tests/factories.js';
-
-const config = makeConfig({
-  owner: { name: 'Devon', identities: ['+15551230000'] },
-  family: [{ name: 'Kate', identities: ['+17193146820'] }],
-});
 
 describe('scheduleAudience', () => {
   it('an explicit person: audience wins over the creating thread (cross-person, #4)', () => {
@@ -46,81 +38,9 @@ describe('scheduleAudience', () => {
   });
 });
 
-describe('subjectName', () => {
-  it('a byPerson mailbox resolves to the roster name', () => {
-    expect(subjectName({ kind: 'agent', mailbox: { by: 'person', person: 'Kate' } }, config)).toBe(
-      'Kate',
-    );
-    expect(
-      subjectName({ kind: 'agent', mailbox: { by: 'person', person: '+17193146820' } }, config),
-    ).toBe('Kate');
-  });
-
-  it('nobody and unresolved threads default to the owner', () => {
-    expect(subjectName({ kind: 'nobody' }, config)).toBe('Devon');
-    expect(
-      subjectName({ kind: 'agent', mailbox: { by: 'thread', threadId: 'internal:xyz' } }, config),
-    ).toBe('Devon');
-  });
-});
-
-describe('resolveRosterMember (shared matcher)', () => {
-  // Identity consolidation (fix/code-review-sweep): the matcher now normalizes through the SAME
-  // shared `normalize` the authorizer uses (was a hand-mirrored `normalizeLoose`). Matching across
-  // phone formatting variants — the behavior that must be preserved — is pinned here.
-  it('matches a roster identity across phone formatting variants', () => {
-    for (const variant of ['+17193146820', '+1 (719) 314-6820', '1 719 314 6820']) {
-      expect(resolveRosterMember(variant, config)?.name).toBe('Kate');
-      // The matcher's canonicalization agrees with the shared normalizer.
-      expect(normalize(variant)).toBe(normalize('+17193146820'));
-    }
-  });
-
-  it('resolves by name and returns the first identity; unknown → null', () => {
-    expect(resolveRosterMember('Kate', config)).toEqual({ name: 'Kate', identity: '+17193146820' });
-    expect(resolveRosterMember('Nobody', config)).toBeNull();
-    expect(resolveRosterMember('+19999999999', config)).toBeNull();
-  });
-});
-
-describe('resolveMemberThread (shared resolve tail)', () => {
-  const savedFrom = process.env.SENDBLUE_FROM_NUMBER;
-  afterEach(() => {
-    if (savedFrom === undefined) delete process.env.SENDBLUE_FROM_NUMBER;
-    else process.env.SENDBLUE_FROM_NUMBER = savedFrom;
-  });
-
-  it('returns an existing bound DM as-is (normalizing the lookup identity)', async () => {
-    let asked: string | undefined;
-    const store = {
-      findDmThreadForSender: async (id: string) => {
-        asked = id;
-        return 'sendblue:existing';
-      },
-    };
-    const thread = await resolveMemberThread(store, '+1 (719) 314-6820');
-    expect(thread).toBe('sendblue:existing');
-    expect(asked).toBe('+17193146820'); // looked up under the canonical identity
-  });
-
-  it('constructs a Sendblue DM id when no thread exists and a from-number is set', async () => {
-    process.env.SENDBLUE_FROM_NUMBER = '+15550000000';
-    const store = { findDmThreadForSender: async () => null };
-    const thread = await resolveMemberThread(store, '+17193146820');
-    expect(thread).toBeTypeOf('string');
-    expect(thread).not.toBeNull();
-  });
-
-  it('returns null when no thread exists AND no from-number is configured', async () => {
-    delete process.env.SENDBLUE_FROM_NUMBER;
-    const store = { findDmThreadForSender: async () => null };
-    expect(await resolveMemberThread(store, '+17193146820')).toBeNull();
-  });
-});
-
 describe('authority attenuation', () => {
   it('isAuthoritySubset is set inclusion', () => {
-    expect(isAuthoritySubset(['file_read'], TRUSTED_DM_AUTHORITY)).toBe(true);
+    expect(isAuthoritySubset(['file_read'], OWNER_AUTHORITY)).toBe(true);
     expect(isAuthoritySubset(['bash', 'file_read'], ['file_read'])).toBe(false);
   });
 
@@ -132,27 +52,45 @@ describe('authority attenuation', () => {
 
   it('readonly holds only read-side grants; host adds mutation + the registries', () => {
     expect(READONLY_GRANTS).toEqual(['file_read', 'memory_read', 'runs_read']);
-    for (const g of ['bash', 'file_write', 'memory_write', 'credentials', 'mcp']) {
+    for (const g of ['bash', 'file_write', 'memory_write', 'credentials', 'mcp', 'web']) {
       expect(READONLY_GRANTS).not.toContain(g);
       expect(HOST_GRANTS).toContain(g);
     }
   });
 
-  it('attenuate intersects preset grants with the parent authority', () => {
-    // A host child of a FAMILY DM comes up without the owner-facing registries.
-    const familyChild = attenuate(HOST_GRANTS, TRUSTED_DM_AUTHORITY);
-    expect(familyChild).not.toContain('credentials');
-    expect(familyChild).not.toContain('mcp');
-    expect(familyChild).toContain('bash');
-    // A host child of an OWNER DM keeps the full bundle.
-    expect(attenuate(HOST_GRANTS, OWNER_DM_AUTHORITY)).toEqual(HOST_GRANTS);
+  it('a preset asked for by a member keeps only what a member has', () => {
+    expect(attenuate(HOST_GRANTS, MEMBER_AUTHORITY)).toEqual([
+      'memory_read',
+      'runs_read',
+      'memory_write',
+      'web',
+    ]);
+    expect(attenuate(HOST_GRANTS, OWNER_AUTHORITY)).toEqual(HOST_GRANTS);
   });
 
-  it('conversation roots: owner DM ⊇ trusted DM; only owner DMs hold the registries', () => {
-    expect(isAuthoritySubset(TRUSTED_DM_AUTHORITY, OWNER_DM_AUTHORITY)).toBe(true);
-    expect(TRUSTED_DM_AUTHORITY).not.toContain('credentials');
-    expect(TRUSTED_DM_AUTHORITY).not.toContain('mcp');
-    expect(OWNER_DM_AUTHORITY).toContain('credentials');
-    expect(OWNER_DM_AUTHORITY).toContain('mcp');
+  it('a member holds nothing that reaches the host', () => {
+    expect([...MEMBER_AUTHORITY].sort()).toEqual([
+      'memory_read',
+      'memory_write',
+      'runs_read',
+      'schedule',
+      'web',
+    ]);
+    expect(GROUP_AUTHORITY).toEqual(['memory_read', 'memory_write']);
+  });
+
+  it('stored grants are cut to the role the account has now', () => {
+    const as = (role: 'owner' | 'member') => ({
+      id: 'x',
+      name: null,
+      role,
+      timezone: 'UTC',
+      identities: [],
+    });
+    const stored = [...HOST_GRANTS, 'schedule', 'delegate', 'dream'];
+    expect(authorityNow(stored, as('owner'))).toEqual(HOST_GRANTS);
+    expect(authorityNow(stored, as('member'))).toEqual(attenuate(HOST_GRANTS, MEMBER_AUTHORITY));
+    // Only what ships with the code may dream.
+    expect(authorityNow(['dream'], as('member'), true)).toEqual(['dream']);
   });
 });

@@ -2,16 +2,17 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   applyMemoryWrite,
-  ensureAndLoadPeople,
+  ensureAccountMemory,
   indexHasTopicLine,
   MemoryOverflowError,
   memoryPaths,
   personId,
-  sanitizePersonId,
+  readTopic,
   sanitizeTopic,
 } from './index.js';
+import { execReadTopic } from '../agent/tools/memory.js';
 import { normalize } from '../gateway/auth.js';
-import { makeConfig } from '../../tests/factories.js';
+import { accountFor, makeConfig, scopeFor } from '../../tests/factories.js';
 
 describe('sanitizeTopic', () => {
   it('slugs a normal name', () => {
@@ -37,8 +38,10 @@ describe('sanitizeTopic', () => {
   });
 
   it('keeps the resolved topic path inside the topics dir', () => {
-    const paths = memoryPaths('/tmp/sunny-x');
-    expect(paths.topic('../../escape')).toBe(`${paths.topicsDir}/escape.md`);
+    expect(sanitizeTopic('../../escape')).toBe('escape');
+    const config = makeConfig();
+    const paths = memoryPaths(config, scopeFor(config));
+    expect(readTopic(paths, '../USER')).toBeNull();
   });
 });
 
@@ -49,86 +52,127 @@ describe('applyMemoryWrite — computeNext semantics', () => {
 
   it('add: appends content with a trailing newline', async () => {
     const config = freshConfig();
-    await applyMemoryWrite(config, { file: 'USER', action: 'add', content: '- Likes tea' });
-    await applyMemoryWrite(config, { file: 'USER', action: 'add', content: '- Lives in NYC' });
-    const body = readFileSync(memoryPaths(config.runtimeDir).USER, 'utf8');
+    await applyMemoryWrite(config, scopeFor(config), {
+      file: 'USER',
+      action: 'add',
+      content: '- Likes tea',
+    });
+    await applyMemoryWrite(config, scopeFor(config), {
+      file: 'USER',
+      action: 'add',
+      content: '- Lives in NYC',
+    });
+    const body = readFileSync(memoryPaths(config, scopeFor(config)).USER!, 'utf8');
     expect(body).toBe('- Likes tea\n- Lives in NYC\n');
   });
 
   it('add: rejects empty content', async () => {
     const config = freshConfig();
     await expect(
-      applyMemoryWrite(config, { file: 'USER', action: 'add', content: '   ' }),
+      applyMemoryWrite(config, scopeFor(config), { file: 'USER', action: 'add', content: '   ' }),
     ).rejects.toThrow(/add requires content/);
   });
 
   it('replace with target: substitutes the matched substring', async () => {
     const config = freshConfig();
-    await applyMemoryWrite(config, { file: 'SUNNY', action: 'add', content: 'tone: formal' });
-    await applyMemoryWrite(config, {
+    await applyMemoryWrite(config, scopeFor(config), {
+      file: 'SUNNY',
+      action: 'add',
+      content: 'tone: formal',
+    });
+    await applyMemoryWrite(config, scopeFor(config), {
       file: 'SUNNY',
       action: 'replace',
       target: 'formal',
       content: 'warm',
     });
-    expect(readFileSync(memoryPaths(config.runtimeDir).SUNNY, 'utf8')).toBe('tone: warm\n');
+    expect(readFileSync(memoryPaths(config, scopeFor(config)).SUNNY, 'utf8')).toBe('tone: warm\n');
   });
 
   it('replace with target: inserts $-sequences in content verbatim (no pattern expansion)', async () => {
     const config = freshConfig();
-    await applyMemoryWrite(config, { file: 'USER', action: 'add', content: 'PLACEHOLDER end' });
+    await applyMemoryWrite(config, scopeFor(config), {
+      file: 'USER',
+      action: 'add',
+      content: 'PLACEHOLDER end',
+    });
     // These are String.prototype.replace special patterns: $& (whole match), $` /
     // $' (text before/after), $$ (literal $), $1 (group). Model-supplied content
     // containing them must be inserted literally, not expanded into file content.
     const content = "literal $& $` $$ $' $1 done";
-    await applyMemoryWrite(config, {
+    await applyMemoryWrite(config, scopeFor(config), {
       file: 'USER',
       action: 'replace',
       target: 'PLACEHOLDER',
       content,
     });
-    expect(readFileSync(memoryPaths(config.runtimeDir).USER, 'utf8')).toBe(`${content} end\n`);
+    expect(readFileSync(memoryPaths(config, scopeFor(config)).USER!, 'utf8')).toBe(
+      `${content} end\n`,
+    );
   });
 
   it('replace without target: full-file replace (consolidation primitive)', async () => {
     const config = freshConfig();
-    await applyMemoryWrite(config, { file: 'INDEX', action: 'add', content: 'old line' });
-    await applyMemoryWrite(config, { file: 'INDEX', action: 'replace', content: 'fresh body' });
-    expect(readFileSync(memoryPaths(config.runtimeDir).INDEX, 'utf8')).toBe('fresh body\n');
+    await applyMemoryWrite(config, scopeFor(config), {
+      file: 'INDEX',
+      action: 'add',
+      content: 'old line',
+    });
+    await applyMemoryWrite(config, scopeFor(config), {
+      file: 'INDEX',
+      action: 'replace',
+      content: 'fresh body',
+    });
+    expect(readFileSync(memoryPaths(config, scopeFor(config)).INDEX, 'utf8')).toBe('fresh body\n');
   });
 
   it('replace: throws when the target is absent', async () => {
     const config = freshConfig();
-    await applyMemoryWrite(config, { file: 'USER', action: 'add', content: 'hello' });
+    await applyMemoryWrite(config, scopeFor(config), {
+      file: 'USER',
+      action: 'add',
+      content: 'hello',
+    });
     await expect(
-      applyMemoryWrite(config, { file: 'USER', action: 'replace', target: 'absent', content: 'x' }),
+      applyMemoryWrite(config, scopeFor(config), {
+        file: 'USER',
+        action: 'replace',
+        target: 'absent',
+        content: 'x',
+      }),
     ).rejects.toThrow(/replace target not found/);
   });
 
   it('remove: deletes the matched substring', async () => {
     const config = freshConfig();
-    await applyMemoryWrite(config, { file: 'USER', action: 'add', content: 'keep DROP keep' });
-    await applyMemoryWrite(config, { file: 'USER', action: 'remove', target: ' DROP' });
-    expect(readFileSync(memoryPaths(config.runtimeDir).USER, 'utf8')).toBe('keep keep\n');
+    await applyMemoryWrite(config, scopeFor(config), {
+      file: 'USER',
+      action: 'add',
+      content: 'keep DROP keep',
+    });
+    await applyMemoryWrite(config, scopeFor(config), {
+      file: 'USER',
+      action: 'remove',
+      target: ' DROP',
+    });
+    expect(readFileSync(memoryPaths(config, scopeFor(config)).USER!, 'utf8')).toBe('keep keep\n');
   });
 
   it('routes a topic doc to topics/ (unbounded) via topic:<name>', async () => {
     const config = freshConfig();
-    const res = await applyMemoryWrite(config, {
+    const res = await applyMemoryWrite(config, scopeFor(config), {
       file: 'topic:Travel Plans',
       action: 'add',
       content: 'flight booked',
     });
     expect(res).toMatch(/topics\/travel-plans\.md/);
-    expect(readFileSync(memoryPaths(config.runtimeDir).topic('Travel Plans'), 'utf8')).toBe(
-      'flight booked\n',
-    );
+    expect(execReadTopic(config, scopeFor(config), 'Travel Plans')).toBe('flight booked\n');
   });
 
   it('rejects an unknown core file', async () => {
     const config = freshConfig();
     await expect(
-      applyMemoryWrite(config, { file: 'NOPE', action: 'add', content: 'x' }),
+      applyMemoryWrite(config, scopeFor(config), { file: 'NOPE', action: 'add', content: 'x' }),
     ).rejects.toThrow(/unknown memory file/);
   });
 });
@@ -136,29 +180,29 @@ describe('applyMemoryWrite — computeNext semantics', () => {
 describe('topic-INDEX invariant (context-lifecycle)', () => {
   it('a fresh topic write appends a stub INDEX line in the same write', async () => {
     const config = makeConfig();
-    const res = await applyMemoryWrite(config, {
+    const res = await applyMemoryWrite(config, scopeFor(config), {
       file: 'topic:comet-financial',
       action: 'add',
       content: 'advisor notes',
     });
     expect(res).toMatch(/INDEX line added for "comet-financial"/);
-    const index = readFileSync(memoryPaths(config.runtimeDir).INDEX, 'utf8');
+    const index = readFileSync(memoryPaths(config, scopeFor(config)).INDEX, 'utf8');
     expect(index).toContain('- comet-financial: (stub');
   });
 
   it('an existing INDEX line is left untouched (no duplicate stub)', async () => {
     const config = makeConfig();
-    await applyMemoryWrite(config, {
+    await applyMemoryWrite(config, scopeFor(config), {
       file: 'INDEX',
       action: 'add',
       content: '- travel-plans: upcoming trips, bookings',
     });
-    await applyMemoryWrite(config, {
+    await applyMemoryWrite(config, scopeFor(config), {
       file: 'topic:Travel Plans',
       action: 'add',
       content: 'flight booked',
     });
-    const index = readFileSync(memoryPaths(config.runtimeDir).INDEX, 'utf8');
+    const index = readFileSync(memoryPaths(config, scopeFor(config)).INDEX, 'utf8');
     expect(index).toBe('- travel-plans: upcoming trips, bookings\n');
   });
 
@@ -172,15 +216,19 @@ describe('topic-INDEX invariant (context-lifecycle)', () => {
     const config = makeConfig({
       memory: { userMaxChars: 8000, sunnyMaxChars: 6000, indexMaxChars: 30 },
     });
-    await applyMemoryWrite(config, { file: 'INDEX', action: 'add', content: 'x'.repeat(25) });
-    const res = await applyMemoryWrite(config, {
+    await applyMemoryWrite(config, scopeFor(config), {
+      file: 'INDEX',
+      action: 'add',
+      content: 'x'.repeat(25),
+    });
+    const res = await applyMemoryWrite(config, scopeFor(config), {
       file: 'topic:big-topic',
       action: 'add',
       content: 'body',
     });
     expect(res).toMatch(/ok: add on topics\/big-topic\.md/);
     expect(res).toMatch(/WARNING: INDEX\.md is at its cap/);
-    const index = readFileSync(memoryPaths(config.runtimeDir).INDEX, 'utf8');
+    const index = readFileSync(memoryPaths(config, scopeFor(config)).INDEX, 'utf8');
     expect(index).not.toContain('big-topic');
   });
 });
@@ -191,7 +239,7 @@ describe('core-file overflow', () => {
       memory: { userMaxChars: 20, sunnyMaxChars: 6000, indexMaxChars: 2000 },
     });
     await expect(
-      applyMemoryWrite(config, {
+      applyMemoryWrite(config, scopeFor(config), {
         file: 'USER',
         action: 'add',
         content: 'x'.repeat(50),
@@ -204,7 +252,11 @@ describe('core-file overflow', () => {
       memory: { userMaxChars: 20, sunnyMaxChars: 20, indexMaxChars: 20 },
     });
     await expect(
-      applyMemoryWrite(config, { file: 'topic:big', action: 'add', content: 'y'.repeat(500) }),
+      applyMemoryWrite(config, scopeFor(config), {
+        file: 'topic:big',
+        action: 'add',
+        content: 'y'.repeat(500),
+      }),
     ).resolves.toMatch(/ok:/);
   });
 });
@@ -232,58 +284,34 @@ describe('per-person profile docs (multiplayer-family D3)', () => {
     ];
     for (const [input, expected] of cases) {
       expect(personId(input)).toBe(expected);
-      // The write-target guard and the derived id agree, so a fresh id round-trips unchanged.
-      expect(sanitizePersonId(personId(input))).toBe(expected);
       // personId is exactly the slug of the shared normalized identity.
       expect(personId(input)).toBe(slug(normalize(input)));
     }
   });
 
-  it('sanitizePersonId strips path traversal in a write target', () => {
-    expect(sanitizePersonId('../../etc/passwd')).toBe('etc-passwd');
-  });
-
-  it('keeps the resolved person path inside the people dir', () => {
-    const paths = memoryPaths('/tmp/sunny-x');
-    expect(paths.person('../../escape')).toBe(`${paths.peopleDir}/escape.md`);
-  });
-
-  it('ensureAndLoadPeople auto-creates a seeded doc on first contact and loads it', async () => {
-    const config = makeConfig();
-    const id = personId('+17193146820');
-    const docs = await ensureAndLoadPeople(config, [
-      { id, name: 'Kate', identity: '+17193146820' },
-    ]);
-    expect(existsSync(memoryPaths(config.runtimeDir).person(id))).toBe(true);
-    expect(docs).toHaveLength(1);
-    expect(docs[0]!.content).toContain('Kate');
-    expect(docs[0]!.content).toContain('+17193146820');
-  });
-
-  it('writes a fact about a person to people:<id>, not USER', async () => {
-    const config = makeConfig();
-    const id = personId('+17193146820');
-    await ensureAndLoadPeople(config, [{ id, name: 'Kate', identity: '+17193146820' }]);
-    const res = await applyMemoryWrite(config, {
-      file: `people:${id}`,
+  it("another owner keeps her own profile, and a write to USER goes there, not to Devon's", async () => {
+    const config = makeConfig({ family: [{ name: 'Kate', identities: ['+17193146820'] }] });
+    await ensureAccountMemory(config, accountFor(config, 'Kate'));
+    await applyMemoryWrite(config, scopeFor(config, 'Kate'), {
+      file: 'USER',
       action: 'add',
       content: '- Vegetarian',
     });
-    expect(res).toMatch(/ok:/);
-    const paths = memoryPaths(config.runtimeDir);
-    expect(readFileSync(paths.person(id), 'utf8')).toContain('- Vegetarian');
-    // USER.md is untouched by a person-fact write.
-    const user = existsSync(paths.USER) ? readFileSync(paths.USER, 'utf8') : '';
-    expect(user).not.toContain('Vegetarian');
+    const hers = memoryPaths(config, scopeFor(config, 'Kate')).USER!;
+    expect(hers).toMatch(/people\/17193146820\.md$/);
+    expect(readFileSync(hers, 'utf8')).toContain('- Vegetarian');
+    expect(existsSync(memoryPaths(config, scopeFor(config)).USER!)).toBe(false);
   });
 
-  it('person docs are capped like USER (overflow forces consolidation)', async () => {
-    const config = makeConfig({
-      memory: { userMaxChars: 20, sunnyMaxChars: 6000, indexMaxChars: 2000 },
-    });
+  it('nobody can name someone else: people:<id> is refused', async () => {
+    const config = makeConfig();
     await expect(
-      applyMemoryWrite(config, { file: 'people:kate', action: 'add', content: 'z'.repeat(50) }),
-    ).rejects.toBeInstanceOf(MemoryOverflowError);
+      applyMemoryWrite(config, scopeFor(config), {
+        file: 'people:17193146820',
+        action: 'add',
+        content: 'x',
+      }),
+    ).rejects.toThrow();
   });
 });
 
@@ -313,7 +341,7 @@ describe('execRecall — cross-thread attribution (multiplayer-family)', () => {
     } as unknown as import('../gateway/store.js').ConversationStore;
   }
 
-  it('labels DM hits by the roster name and a group hit generically', async () => {
+  it('says who spoke and in which of their conversations', async () => {
     const config = makeConfig({
       owner: { name: 'Devon', identities: [OWNER] },
       family: [{ name: 'Kate', identities: [KATE] }],
@@ -326,10 +354,11 @@ describe('execRecall — cross-thread attribution (multiplayer-family)', () => {
         { threadId: group, senderName: 'Kate', text: 'in the group' },
       ]),
       config,
+      scopeFor(config),
       'kate',
     );
-    expect(out).toContain('Kate (in the chat with Kate) [id:x]: met you today');
-    expect(out).toContain('Devon (in the chat with Devon) [id:x]: you met Kate!');
+    expect(out).toContain('Kate (in iMessage) [id:x]: met you today');
+    expect(out).toContain('Devon (in iMessage) [id:x]: you met Kate!');
     expect(out).toContain('(in a group chat) [id:x]: in the group');
   });
 
@@ -362,6 +391,7 @@ describe('execRecall — cross-thread attribution (multiplayer-family)', () => {
         },
       ]),
       config,
+      scopeFor(config),
       'statement',
     );
     expect(out).toContain('attachment: statement.pdf (application/pdf)');
@@ -371,7 +401,9 @@ describe('execRecall — cross-thread attribution (multiplayer-family)', () => {
   it('returns a no-match message when nothing is found', async () => {
     const config = makeConfig();
     const { execRecall } = await import('../agent/tools/memory.js');
-    expect(await execRecall(fakeStore([]), config, 'zzz')).toMatch(/no past messages match/);
+    expect(await execRecall(fakeStore([]), config, scopeFor(config), 'zzz')).toMatch(
+      /no past messages match/,
+    );
   });
 });
 
@@ -421,6 +453,7 @@ describe('execRecallExpand — deep-fetch one row (context-lifecycle)', () => {
         },
       }),
       config,
+      scopeFor(config),
       'x',
     );
     expect(out).toContain('[id:x]');
@@ -443,6 +476,7 @@ describe('execRecallExpand — deep-fetch one row (context-lifecycle)', () => {
         },
       }),
       config,
+      scopeFor(config),
       'x',
     );
     expect(out.length).toBeLessThan(21_000);
@@ -452,7 +486,7 @@ describe('execRecallExpand — deep-fetch one row (context-lifecycle)', () => {
   it('reports an unknown id actionably', async () => {
     const config = makeConfig();
     const { execRecallExpand } = await import('../agent/tools/memory.js');
-    expect(await execRecallExpand(storeWith(null), config, 'nope')).toMatch(
+    expect(await execRecallExpand(storeWith(null), config, scopeFor(config), 'nope')).toMatch(
       /no stored message with id/,
     );
   });

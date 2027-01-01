@@ -9,7 +9,7 @@ import {
   createLink,
   getLinkByChildThread,
 } from '../src/agent/delegation.js';
-import { TRUSTED_DM_AUTHORITY } from '../src/agent/audience.js';
+import { OWNER_AUTHORITY } from '../src/agent/audience.js';
 import { createTestDb, type TestDb } from './db.js';
 
 /**
@@ -46,11 +46,12 @@ describe('DelegationSupervisor', () => {
   it('spawns under the caps: creates a link, starts the child, returns its id', async () => {
     const { sup, startSubagent } = makeSupervisor(Promise.resolve());
     const res = await sup.spawn({
+      accountId: 'owner',
       parentThreadId: PARENT,
       task: 'research X',
       depth: 1,
       label: 'r',
-      parentAuthority: TRUSTED_DM_AUTHORITY,
+      parentAuthority: OWNER_AUTHORITY,
     });
 
     expect('childThreadId' in res).toBe(true);
@@ -75,10 +76,11 @@ describe('DelegationSupervisor', () => {
     }
     const { sup, startSubagent } = makeSupervisor(Promise.resolve());
     const res = await sup.spawn({
+      accountId: 'owner',
       parentThreadId: PARENT,
       task: 'one too many',
       depth: 1,
-      parentAuthority: TRUSTED_DM_AUTHORITY,
+      parentAuthority: OWNER_AUTHORITY,
     });
     expect(res).toEqual({ error: 'concurrency_cap' });
     expect(startSubagent).not.toHaveBeenCalled();
@@ -87,10 +89,11 @@ describe('DelegationSupervisor', () => {
   it('refuses past the depth cap', async () => {
     const { sup, startSubagent } = makeSupervisor(Promise.resolve());
     const res = await sup.spawn({
+      accountId: 'owner',
       parentThreadId: PARENT,
       task: 'too deep',
       depth: 99,
-      parentAuthority: TRUSTED_DM_AUTHORITY,
+      parentAuthority: OWNER_AUTHORITY,
     });
     expect(res).toEqual({ error: 'depth_cap' });
     expect(startSubagent).not.toHaveBeenCalled();
@@ -119,6 +122,7 @@ describe('DelegationSupervisor', () => {
     // the parent can endow.
     const { sup, startSubagent } = makeSupervisor(Promise.resolve());
     const res = await sup.spawn({
+      accountId: 'owner',
       parentThreadId: PARENT,
       task: 'escalate',
       depth: 1,
@@ -140,10 +144,11 @@ describe('DelegationSupervisor', () => {
     const sup = new DelegationSupervisor(tdb.db, store, startSubagent, vi.fn());
     await expect(
       sup.spawn({
+        accountId: 'owner',
         parentThreadId: PARENT,
         task: 't',
         depth: 1,
-        parentAuthority: TRUSTED_DM_AUTHORITY,
+        parentAuthority: OWNER_AUTHORITY,
       }),
     ).rejects.toThrow('spawn boom');
 
@@ -165,10 +170,11 @@ describe('DelegationSupervisor', () => {
     });
 
     const res = await sup.spawn({
+      accountId: 'owner',
       parentThreadId: PARENT,
       task: 't',
       depth: 1,
-      parentAuthority: TRUSTED_DM_AUTHORITY,
+      parentAuthority: OWNER_AUTHORITY,
     });
 
     // Resolved (did not throw → the step won't retry → no duplicate child) and started exactly once.
@@ -228,10 +234,11 @@ describe('DelegationSupervisor', () => {
     });
     const { sup } = makeSupervisor(returnValue, wake);
     const res = await sup.spawn({
+      accountId: 'owner',
       parentThreadId: PARENT,
       task: 'cancel me',
       depth: 1,
-      parentAuthority: TRUSTED_DM_AUTHORITY,
+      parentAuthority: OWNER_AUTHORITY,
     });
     expect('childThreadId' in res).toBe(true);
     if (!('childThreadId' in res)) return;
@@ -250,11 +257,12 @@ describe('DelegationSupervisor', () => {
     const wake = vi.fn();
     const { sup } = makeSupervisor(Promise.reject(new Error('child exploded')), wake);
     const res = await sup.spawn({
+      accountId: 'owner',
       parentThreadId: PARENT,
       task: 'risky',
       depth: 1,
       label: 'risky',
-      parentAuthority: TRUSTED_DM_AUTHORITY,
+      parentAuthority: OWNER_AUTHORITY,
     });
     expect('childThreadId' in res).toBe(true);
     if (!('childThreadId' in res)) return;

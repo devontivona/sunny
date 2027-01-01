@@ -705,6 +705,7 @@ export async function loadSteersStep(
 
   const { getRuntime } = await import('../src/runtime.js');
   const { toModelMessages } = await import('../src/agent/turn.js');
+  const { fileNamer } = await import('../src/app-channel/ownership.js');
   const runtime = await getRuntime();
   const { store } = runtime;
   const steers = await store.unansweredSteers(threadId, excludeIds);
@@ -715,15 +716,6 @@ export async function loadSteersStep(
       fileName: await fileNamer(runtime, { threadId }),
     }),
   };
-}
-
-/** How files are named to a conversation: with host paths only for owners. */
-export async function fileNamer(runtime: Runtime, ref: RunRef): Promise<(path: string) => string> {
-  const { scopeOf } = await import('../src/accounts/scope.js');
-  const { pathNamer } = await import('../src/agent/tools/memory.js');
-  const { mediaName } = await import('../src/app-channel/ownership.js');
-  const scope = await scopeOf(runtime, ref).catch(() => null);
-  return scope ? pathNamer(runtime.config, scope) : mediaName;
 }
 
 /** Mark a thread's inbound messages answered (the watermark) — shared across profiles. */

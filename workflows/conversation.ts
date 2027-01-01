@@ -44,7 +44,6 @@ import {
 import { finalizeSpeech } from '../src/agent/voice.js';
 import {
   deliver,
-  fileNamer,
   grantTools,
   streamAgent,
   type SpokenText,
@@ -707,6 +706,7 @@ async function loadPending(
   const { toModelMessages, trimTrailingNonUser } = await import('../src/agent/turn.js');
   const { openTasks, openTasksNote, taskPerson } = await import('../src/tasks/index.js');
   const { accountOfThread } = await import('../src/accounts/threads.js');
+  const { fileNamer } = await import('../src/app-channel/ownership.js');
   const runtime = await getRuntime();
   const { store, config, db } = runtime;
   const account = isGroup ? null : await accountOfThread(db, config, threadId);

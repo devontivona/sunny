@@ -50,13 +50,13 @@ describe('extractScratch / extractSends', () => {
 });
 
 describe('groupSpeakerPrefix', () => {
-  it('formats name with an owner tag', () => {
-    expect(groupSpeakerPrefix('Devon', true)).toBe('Devon (owner): ');
-    expect(groupSpeakerPrefix('Alex', false)).toBe('Alex: ');
+  it('names the speaker', () => {
+    expect(groupSpeakerPrefix('Devon')).toBe('Devon: ');
+    expect(groupSpeakerPrefix('Alex')).toBe('Alex: ');
   });
 
   it('is empty when there is no sender name', () => {
-    expect(groupSpeakerPrefix(undefined, true)).toBe('');
+    expect(groupSpeakerPrefix(undefined)).toBe('');
   });
 });
 

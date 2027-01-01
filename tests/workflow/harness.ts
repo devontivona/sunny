@@ -2,7 +2,7 @@ import { start } from 'workflow/api';
 import { TEST_PROMPT_CAPTURE_KEY, type MockResponseDescriptor } from '../../src/agent/mockModel.js';
 import { ConversationStore } from '../../src/gateway/store.js';
 import type { SunnyConfig } from '../../src/config/index.js';
-import { initAccounts } from '../../src/accounts/index.js';
+import { claimThread, initAccounts } from '../../src/accounts/index.js';
 import { initMemory } from '../../src/memory/index.js';
 import { TEST_TURN_MODEL_KEY } from '../../src/agent/turnModel.js';
 import {
@@ -15,7 +15,7 @@ import { FileScheduleRegistry } from '../../src/scheduler/index.js';
 import { runSubagent } from '../../workflows/subagent.js';
 import { createTestDb, type TestDb } from '../db.js';
 import { FakeGateway } from '../fakes/gateway.js';
-import { makeConfig } from '../factories.js';
+import { makeConfig, OWNER_THREAD } from '../factories.js';
 
 /**
  * Harness for `@workflow/vitest` workflow integration tests (durable-main-loop). The
@@ -55,6 +55,7 @@ export async function setupTestRuntime(
   const db = await createTestDb();
   const config = makeConfig(configOverrides);
   await initAccounts(db.db, config);
+  for (const thread of [OWNER_THREAD, 'imessage:owner']) await claimThread(db.db, thread, 'owner');
   await initMemory(config); // create the memory tree so instruction assembly reads clean files
   const store = new ConversationStore(db.db, 30);
   const gateway = new FakeGateway();

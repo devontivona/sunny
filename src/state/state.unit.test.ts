@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { makeConfig } from '../../tests/factories.js';
+import { makeConfig, scopeFor } from '../../tests/factories.js';
 import { dataDir, stateDir } from '../config/index.js';
 import { applyMemoryWrite, memoryPaths } from '../memory/index.js';
 import {
@@ -112,9 +112,13 @@ describe('memory commit-on-write (runtime-home)', () => {
     const config = makeConfig();
     const dir = initStateGit(config.runtimeDir);
     // Seed the memory dir so the first write has somewhere to land.
-    mkdirSync(memoryPaths(config.runtimeDir).topicsDir, { recursive: true });
+    mkdirSync(memoryPaths(config, scopeFor(config)).topicsDir, { recursive: true });
 
-    await applyMemoryWrite(config, { file: 'USER', action: 'add', content: '- Likes tea' });
+    await applyMemoryWrite(config, scopeFor(config), {
+      file: 'USER',
+      action: 'add',
+      content: '- Likes tea',
+    });
 
     const log = gitLog(dir);
     expect(log).toContain('memory: add USER.md');

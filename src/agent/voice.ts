@@ -96,7 +96,7 @@ function directSpeakerBlock(subject: string, helpers: boolean): string[] {
 /** Rules that hold however text is delivered: worker reports, and not claiming idle work. */
 function sharedSpeakerRules(subject: string, helpers: boolean): string[] {
   return [
-    `- Messages labeled "<name> (subagent):" or "<name> (scheduled):" are reports addressed`,
+    `- Messages labeled ${helpers ? '"<name> (subagent):" or ' : ''}"<name> (scheduled):" are reports addressed`,
     `  to YOU from your own named assistant agents — ${subject} has NOT seen them. Your reply still goes to ${subject}, never to a`,
     `  worker: relay what the report means for ${subject}, in your own voice, folded into the`,
     `  live conversation — don't re-announce what was just discussed, and don't interrupt an`,

@@ -1,6 +1,8 @@
 import { and, eq, sql } from 'drizzle-orm';
 import type { Account } from '../accounts/directory.js';
+import { scopeOf, type RunRef } from '../accounts/scope.js';
 import { appThreadId } from '../accounts/threads.js';
+import { pathNamer } from '../agent/tools/memory.js';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
 import { appMedia, appMessages } from '../db/schema.js';
@@ -47,6 +49,15 @@ const MEDIA_REF = /^(?:media:)?([a-f0-9]{32}\.[a-z0-9]{1,8})$/;
 /** What a file is called where host paths aren't shown. `send_image` takes it back. */
 export function mediaName(path: string): string {
   return `media:${path.split('/').pop()}`;
+}
+
+/** How files are named to a conversation: with host paths only for owners. */
+export async function fileNamer(
+  deps: { db: Db; config: SunnyConfig },
+  ref: RunRef,
+): Promise<(path: string) => string> {
+  const scope = await scopeOf(deps, ref).catch(() => null);
+  return scope ? pathNamer(deps.config, scope) : mediaName;
 }
 
 /**

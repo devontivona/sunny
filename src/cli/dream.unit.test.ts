@@ -22,7 +22,7 @@ function row(over: Partial<ThreadSection['rows'][number]> = {}): ThreadSection['
     role: 'user',
     senderId: '+15551230000',
     senderName: 'Devon',
-    isOwner: true,
+    isThem: true,
     text: 'hello there',
     payload: null,
     createdAt: T0,
@@ -31,7 +31,14 @@ function row(over: Partial<ThreadSection['rows'][number]> = {}): ThreadSection['
 }
 
 function section(over: Partial<ThreadSection> = {}): ThreadSection {
-  return { threadId: 'sendblue:a:b', rows: [row()], priorSummary: null, suggestion: null, ...over };
+  return {
+    threadId: 'sendblue:a:b',
+    rows: [row()],
+    priorSummary: null,
+    suggestion: null,
+    shared: false,
+    ...over,
+  };
 }
 
 function input(over: Partial<DigestInput> = {}): DigestInput {
@@ -43,7 +50,6 @@ function input(over: Partial<DigestInput> = {}): DigestInput {
     partial: false,
     coveredThrough: { threadId: 'sendblue:a:b', messageId: 'm1', createdAt: T0 },
     tokenTarget: 100_000,
-    repoRoot: '/repo',
     ...over,
   };
 }
@@ -57,23 +63,19 @@ describe('renderDigest', () => {
   it('renders attribution, ids, and the exact advance command', () => {
     const out = renderDigest(input());
     expect(out).toContain('[id:m1]');
-    expect(out).toContain('Devon (owner)');
-    expect(out).toContain(
-      "npx tsx src/cli/index.ts dream advance --thread 'sendblue:a:b' --message 'm1'",
-    );
+    expect(out).toContain('Devon (them)');
+    expect(out).toContain("dream_advance(thread: 'sendblue:a:b', message: 'm1')");
   });
 
-  it('attribution routes memory deterministically: owner tag vs people handle (whoOf)', () => {
+  it('says which speaker the memory is about (whoOf)', () => {
     expect(
-      whoOf({ role: 'user', senderId: '+15551230000', senderName: 'Devon', isOwner: true }),
-    ).toBe('Devon (owner)');
-    // A non-owner participant carries the people-doc handle the dream writes facts to —
-    // the same personId derivation the runtime uses for people:<id> docs.
+      whoOf({ role: 'user', senderId: '+15551230000', senderName: 'Devon', isThem: true }),
+    ).toBe('Devon (them)');
     expect(
-      whoOf({ role: 'user', senderId: '+17193146820', senderName: 'Kate', isOwner: false }),
-    ).toBe('Kate [people:17193146820]');
+      whoOf({ role: 'user', senderId: '+17193146820', senderName: 'Kate', isThem: false }),
+    ).toBe('Kate');
     expect(
-      whoOf({ role: 'assistant', senderId: 'sunny', senderName: 'Sunny', isOwner: false }),
+      whoOf({ role: 'assistant', senderId: 'sunny', senderName: 'Sunny', isThem: false }),
     ).toBe('Sunny');
   });
 

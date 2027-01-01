@@ -12,6 +12,7 @@ import {
   teardownTestRuntime,
   type TestRuntimeCtx,
 } from './harness.js';
+import { claimThread } from '../../src/accounts/index.js';
 import { makeChannelEvent } from '../factories.js';
 import { AppGateway } from '../../src/app-channel/gateway.js';
 import { appPerson } from '../../src/app-channel/people.js';
@@ -39,6 +40,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
         kind: 'cron',
         spec: '0 3 * * *',
         prompt: 'consolidate memory',
+        accountId: 'owner',
         threadId: 'imessage:owner',
         timezone: 'America/Denver',
         audience: audience ?? null,
@@ -61,6 +63,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
       {
         scheduleId: 's',
         runId,
+        accountId: 'owner',
         prompt: 'consolidate memory',
         ownerName: 'Devon',
         audience: { kind: 'nobody' },
@@ -101,6 +104,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
       {
         scheduleId: 's',
         runId,
+        accountId: 'owner',
         prompt: 'consolidate memory',
         ownerName: 'Devon',
         audience: { kind: 'nobody' },
@@ -121,6 +125,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
       {
         scheduleId: 's',
         runId,
+        accountId: 'owner',
         prompt: 'remind me',
         ownerName: 'Devon',
         audience: { kind: 'agent', mailbox: { by: 'thread', threadId: 'imessage:owner' } },
@@ -155,6 +160,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
       {
         scheduleId: 's',
         runId,
+        accountId: 'owner',
         prompt: 'heartbeat',
         ownerName: 'Devon',
         audience: { kind: 'agent', mailbox: { by: 'thread', threadId: 'imessage:owner' } },
@@ -180,12 +186,14 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
     ctx = await setupTestRuntime({ family: [{ name: 'Kate', identities: ['+17193146820'] }] });
     const { runId } = await seedScheduleRun();
     const kateThread = 'sendblue:owner:kate';
+    await claimThread(ctx.db.db, kateThread, '+17193146820');
     setTurnModel([{ type: 'text', text: 'Leo is due for a feed 🍼' }]);
 
     const run = await start(runScheduledJob, [
       {
         scheduleId: 's',
         runId,
+        accountId: '+17193146820',
         prompt: 'check on Leo',
         ownerName: 'Devon',
         audience: { kind: 'agent', mailbox: { by: 'thread', threadId: kateThread } },
@@ -228,7 +236,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
     const fire = async (audience: Parameters<typeof runScheduledJob>[0]['audience']) => {
       const { runId } = await seedScheduleRun();
       const run = await start(runScheduledJob, [
-        { scheduleId: 's', runId, prompt: 'p', ownerName: 'Devon', label: 'leo', audience },
+        { scheduleId: 's', runId, accountId: 'owner', prompt: 'p', ownerName: 'Devon', label: 'leo', audience },
       ]);
       await run.returnValue;
     };
@@ -270,6 +278,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
       {
         scheduleId: 's',
         runId,
+        accountId: 'owner',
         prompt: 'brief the household',
         ownerName: 'Devon',
         audience: { kind: 'nobody' },
@@ -299,6 +308,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
       {
         scheduleId: 's',
         runId,
+        accountId: 'owner',
         prompt: 'produce the daily chart',
         ownerName: 'Devon',
         audience: { kind: 'agent', mailbox: { by: 'thread', threadId: 'imessage:owner' } },
@@ -331,6 +341,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
       {
         scheduleId: 's',
         runId,
+        accountId: 'owner',
         prompt: 'run the daily tagging job',
         ownerName: 'Devon',
         audience: { kind: 'agent', mailbox: { by: 'thread', threadId: 'imessage:owner' } },
@@ -362,6 +373,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
       {
         scheduleId: 's',
         runId,
+        accountId: 'owner',
         prompt: 'check that page',
         ownerName: 'Devon',
         audience: { kind: 'nobody' },
@@ -373,57 +385,54 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
     expect(JSON.stringify(capturedPrompts().at(-1))).toContain('not on the public internet');
   });
 
-  it('dreaming shape (context-lifecycle): a silent run with the dream grants executes the sunny CLI over bash; idle outcome recorded', async () => {
-    // The dreaming job is a PLAIN scheduled run — no dedicated workflow. This drives the
-    // craft-style shape end-to-end: household/silent + authority ['memory_read',
-    // 'memory_write', 'bash', 'file_read'], with bash actually spawning the repo CLI
-    // (`npx tsx src/cli/index.ts dream`). The bare `dream` invocation deterministically
-    // prints the model-actionable usage (it exits before any DB connect), proving the CLI
-    // is reachable from a granted run; the idle path then records the run without sending.
-    // `$SUNNY_REPO` is the builtin dreaming skill's exact invocation (portability D10 —
-    // the bash tool exports it), which also keeps this test machine-agnostic: the old
-    // hardcoded /home/tivona path passed locally and failed on the CI runner.
-    ctx = await setupTestRuntime();
+  it('dreaming shape: one account, no shell, and only that account’s chats in the digest', async () => {
+    ctx = await setupTestRuntime({ family: [{ name: 'Kate', identities: ['+17193146820'] }] });
+    const kateThread = 'sendblue:owner:kate';
+    await ctx.store.appendInbound(makeChannelEvent({ text: 'the gift is a canoe' }));
+    await ctx.store.appendInbound(
+      makeChannelEvent({
+        threadId: kateThread,
+        senderId: '+17193146820',
+        senderName: 'Kate',
+        isOwner: false,
+        text: 'my quilt class is on Tuesdays',
+      }),
+    );
+    await claimThread(ctx.db.db, kateThread, '+17193146820');
     const { runId } = await seedScheduleRun('nobody');
     setTurnModel([
+      { type: 'tool-call', toolName: 'dream_digest', input: '{}' },
       {
         type: 'tool-call',
-        toolName: 'bash',
-        input: JSON.stringify({
-          command: 'cd "$SUNNY_REPO" && npx tsx src/cli/index.ts dream',
-          timeout_ms: 120_000,
-        }),
+        toolName: 'dream_advance',
+        // Devon's conversation, from Kate's dream.
+        input: JSON.stringify({ thread: 'sendblue:owner:contact', message: 'whatever' }),
       },
       { type: 'text', text: 'dream: idle' },
     ]);
-
     const run = await start(runScheduledJob, [
       {
         scheduleId: 's',
         runId,
-        prompt: 'Dreaming: follow your dreaming skill.',
+        accountId: '+17193146820',
+        prompt: 'Dream.',
         ownerName: 'Devon',
         audience: { kind: 'nobody' },
-        authority: ['memory_read', 'memory_write', 'bash', 'file_read', 'file_write'],
+        authority: ['memory_read', 'memory_write', 'dream'],
       },
     ]);
     await run.returnValue;
     expect(await run.status).toBe('completed');
-
-    // The CLI actually ran: the second model step's prompt carries its usage output as the
-    // bash tool result (captured from the mock — what the model really saw).
-    const secondStep = capturedPrompts()[1];
-    expect(secondStep, 'the bash step should have produced a second model step').toBeTruthy();
-    expect(JSON.stringify(secondStep)).toContain('usage: sunny');
-
-    // Idle path: nothing sent (silent household run), the run row records the outcome.
+    const digest = JSON.stringify(capturedPrompts()[1]);
+    expect(digest).toContain('quilt class');
+    expect(digest).not.toContain('canoe');
+    expect(JSON.stringify(capturedPrompts()[2])).toContain('ERROR');
     expect(ctx.gateway.sendCount).toBe(0);
     const [row] = await ctx.db.db.select().from(scheduleRuns).where(eq(scheduleRuns.id, runId));
-    expect(row?.status).toBe('completed');
     expect(row?.output).toBe('dream: idle');
   });
 
-  it('tasks: an unattended run suggests to its own person, and one for nobody must say who', async () => {
+  it('tasks: an unattended run only suggests, and to its own account, whoever hears about it', async () => {
     ctx = await setupTestRuntime();
     const write = (input: object) => ({
       type: 'tool-call' as const,
@@ -436,6 +445,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
         {
           scheduleId: 's',
           runId,
+          accountId: 'owner',
           prompt: 'Look for work.',
           ownerName: 'Devon',
           audience:
@@ -453,7 +463,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
     ]);
     await fire('owner');
     setTurnModel([
-      write({ title: 'Vote the proxy', person: ctx.config.owner.name }),
+      write({ title: 'Vote the proxy' }),
       { type: 'text', text: 'dream: idle' },
     ]);
     await fire('nobody');
@@ -485,6 +495,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
       {
         scheduleId: 's',
         runId,
+        accountId: 'owner',
         prompt: 'remind Kate about the feed',
         ownerName: 'Devon',
         audience: { kind: 'agent', mailbox: { by: 'thread', threadId: 'imessage:owner' } },
@@ -509,6 +520,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
       {
         scheduleId: 's',
         runId,
+        accountId: 'owner',
         prompt: 'heartbeat',
         ownerName: 'Devon',
         audience: { kind: 'agent', mailbox: { by: 'thread', threadId: 'imessage:owner' } },
