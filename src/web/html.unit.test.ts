@@ -60,6 +60,7 @@ describe('htmlToText', () => {
     ['preformatted spaces', '<pre>' + ' '.repeat(50)],
     ['ampersands', '&'],
     ['letters in a tag', '<a aaaaaaaaaa'],
+    ['long tags', `<a ${'a'.repeat(4000)}>`],
   ])('stays fast on 2 MB of %s', (_name, unit) => {
     const html = unit.repeat(Math.ceil(2_000_000 / unit.length));
     const started = performance.now();

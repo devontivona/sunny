@@ -26,15 +26,14 @@ export function appPersonOf(account: Account): AppPerson {
 }
 
 /**
- * Whose phone this is. `identity` is what the device row stores: an account id, a phone number, or
- * null on phones Devon paired before anyone else could sign in. Looked up on every request, so an
- * account that is removed is signed out.
+ * Whose phone this is. `identity` is what the device row stores: an account id or a phone
+ * number. One that stores neither is nobody's. Looked up on every request, so an account that is
+ * removed is signed out.
  */
 export function appPerson(config: SunnyConfig, identity: string | null): AppPerson | null {
   const directory = accountsOf(config);
-  const wanted = identity ?? OWNER_ACCOUNT_ID;
-  const account = directory.byId(wanted) ?? directory.byIdentity(wanted);
-  return account && appPersonOf(account);
+  const account = identity && (directory.byId(identity) ?? directory.byIdentity(identity));
+  return account ? appPersonOf(account) : null;
 }
 
 /** A typed phone number as E.164, or null. Ten digits are taken as a US or Canadian number. */

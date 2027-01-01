@@ -179,6 +179,22 @@ describe('a member’s run', () => {
     for (const id of ['owner', KATE]) expect(await listSchedules(db, id)).toEqual([]);
   });
 
+  it('is told when it has as many schedules as it may', async () => {
+    await setup();
+    const once = { kind: 'once', spec: '2099-01-01T00:00:00.000Z', prompt: 'p', timezone: 'UTC' };
+    await ctx.db.db
+      .insert(schedules)
+      .values(Array.from({ length: 30 }, () => ({ ...once, threadId, accountId: ada.id })));
+    const prompts = await turn(
+      call('schedule_create', { kind: 'once', spec: once.spec, prompt: 'p' }),
+      call('schedule_create', { kind: 'cron', spec: '0 9 * * *', prompt: 'p', label: 'x' }),
+      { type: 'text', text: 'You have too many.' },
+    );
+    expect(prompts.at(-1)!.match(/30 schedules/g)).toHaveLength(2);
+    expect(await listSchedules(ctx.db.db, ada.id)).toHaveLength(30);
+    expect(ctx.fileSchedules.list(ada.id).filter((s) => s.fileClass === 'standing')).toEqual([]);
+  });
+
   it('does not run a schedule as anyone when its account is gone', async () => {
     await setup();
     const [row] = await ctx.db.db

@@ -202,6 +202,9 @@ credential registry and one set of MCP servers (`configFor`); members have neith
   an approved list, both owners still read the older shared INDEX and topics. It runs once, with
   Sunny stopped; try `--dry-run` first. It backs `state/` up to `~/.sunny/backups/` and changes no
   original, and `sunny memory unsort` undoes it.
+- **A member's share**, so that nobody fills the disk or holds up the rest: 5 GB of photos, videos and
+  voice memos, 30 schedules and reminders (repeating every 15 minutes at most), and 200 memory topics
+  of 50,000 characters. Owners have no such limits. Schedules due at the same time take turns by person.
 - A schedule with no account is refused. The first start with accounts names one for each older
   schedule, so none stops.
 - **Welcome** (`src/accounts/welcome.ts`): a member's first connection, or first message, sets

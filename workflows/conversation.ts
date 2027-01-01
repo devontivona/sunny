@@ -1370,7 +1370,7 @@ async function scheduleCreateStep(
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
-  const { createSchedule } = await import('../src/scheduler/index.js');
+  const { createSchedule, scheduleLimit } = await import('../src/scheduler/index.js');
   const { attenuate, authorityForToolset } = await import('../src/agent/audience.js');
   const { accountsOf } = await import('../src/accounts/directory.js');
   const { accountOf } = await import('../src/accounts/scope.js');
@@ -1378,6 +1378,8 @@ async function scheduleCreateStep(
   const { db, config, fileSchedules } = rt;
   const account = await accountOf(rt, ref).catch(() => null);
   if (!account) return 'ERROR: this run has no account, so nothing was scheduled.';
+  const full = await scheduleLimit(db, config, fileSchedules, account.id);
+  if (full) return `ERROR: ${full}.`;
 
   // deliver_to is the AUDIENCE axis (unified-voice-layer D-VL6): whose conversation loop
   // receives the fired run's reports, or `nobody` (record-only). Omitted → this person. The

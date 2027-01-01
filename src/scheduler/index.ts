@@ -2,7 +2,7 @@ import { CronExpressionParser } from 'cron-parser';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { and, eq, inArray, isNull, lte } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import type { ScheduledJobInput } from '../../workflows/scheduledJob.js';
 import {
   accountName,
@@ -10,6 +10,7 @@ import {
   accountSlug,
   NoAccountError,
   OWNER_ACCOUNT_ID,
+  type Account,
 } from '../accounts/directory.js';
 import { accountOfThread, appThreadId } from '../accounts/threads.js';
 import { builtinSchedulesDir } from '../agentDir.js';
@@ -28,8 +29,14 @@ const log = logger('scheduler');
 
 /** How often the ticker checks for due schedules. */
 const TICK_MS = 60_000;
-/** Max schedules dispatched per tick (basic rate guard; D-SC6 — full caps in Phase 6). */
+/** Max dispatched per tick of each kind, file schedules and reminders (rate guard; D-SC6). When more
+ *  are due, people take turns, so nobody's hold up anyone else's. */
 const MAX_PER_TICK = 10;
+/** A member's schedules and reminders together, and how often one may repeat. Owners have no limit. */
+const MEMBER_MAX_SCHEDULES = 30;
+const MEMBER_MIN_GAP_MS = 15 * 60_000;
+/** A leap day is at most 8 years away. Anything further never comes (cron-parser makes a date up). */
+const NEVER_MS = 9 * 366 * 86_400_000;
 
 export type ScheduleKind = 'once' | 'interval' | 'cron';
 
@@ -78,6 +85,52 @@ export function computeNextRun(
     case 'cron':
       return CronExpressionParser.parse(spec, { currentDate: from, tz: timezone }).next().toDate();
   }
+}
+
+/** Throws for a cron that is no use: one that never comes, or for a member one that comes too often. */
+function checkCron(cron: string, { role, timezone }: Account): void {
+  if (!cron.trim()) throw new Error('say when, as a 5-field cron expression');
+  const now = Date.now();
+  const times = CronExpressionParser.parse(cron, { currentDate: new Date(now), tz: timezone });
+  let last = times.next().getTime();
+  if (last - now > NEVER_MS) throw new Error(`'${cron}' is a date that never comes`);
+  if (role === 'owner') return;
+  // Every gap there can be between the minutes of an hour shows up within one hour's worth.
+  for (let i = 0; i < 60 && last - now < NEVER_MS; i++) {
+    const next = times.next().getTime();
+    if (next - last < MEMBER_MIN_GAP_MS)
+      throw new Error('a schedule can repeat every 15 minutes at most');
+    last = next;
+  }
+}
+
+/** Why this account can't schedule anything more, or null if it can. */
+export async function scheduleLimit(
+  db: Db,
+  config: SunnyConfig,
+  files: Pick<FileScheduleRegistry, 'list'>,
+  accountId: string,
+): Promise<string | null> {
+  if (accountsOf(config).byId(accountId)?.role === 'owner') return null;
+  const standing = files.list(accountId).filter((s) => s.fileClass === 'standing');
+  const count = standing.length + (await listSchedules(db, accountId)).length;
+  return count < MEMBER_MAX_SCHEDULES
+    ? null
+    : `they already have ${count} schedules and reminders, the most they can. Cancel one first`;
+}
+
+/** Everyone's first, then everyone's second, and so on, each person's longest due first. */
+function takingTurns<T extends { accountId: string | null; due: Date }>(items: T[]): T[] {
+  const taken = new Map<string | null, number>();
+  return items
+    .sort((a, b) => a.due.getTime() - b.due.getTime())
+    .map((item) => {
+      const turn = taken.get(item.accountId) ?? 0;
+      taken.set(item.accountId, turn + 1);
+      return { item, turn };
+    })
+    .sort((a, b) => a.turn - b.turn)
+    .map(({ item }) => item);
 }
 
 export async function createSchedule(db: Db, input: CreateScheduleInput): Promise<ScheduleRow> {
@@ -420,7 +473,7 @@ export class FileScheduleRegistry {
       throw new Error(
         `a ${taken.fileClass} schedule named "${name}" already exists — pick another label`,
       );
-    CronExpressionParser.parse(input.cron); // validate before writing anything
+    checkCron(input.cron, account); // before writing anything
     const def: FileScheduleDef = {
       name,
       account: account.id,
@@ -681,25 +734,24 @@ export function startScheduler(deps: SchedulerDeps): void {
       }
 
       // File-defined schedules first (they're few and system/identity-critical). Advance
-      // the in-memory next BEFORE dispatch (same double-fire discipline as rows); fires
-      // count against the per-tick bound shared with persisted reminders.
+      // the in-memory next BEFORE dispatch (same double-fire discipline as rows).
       const fileSchedules = deps.files?.list() ?? [];
       const liveIds = new Set(fileSchedules.map((f) => f.id));
       for (const id of fileNext.keys()) if (!liveIds.has(id)) fileNext.delete(id); // deleted mid-flight
-      let fired = 0;
+      const waiting: (FileSchedule & { due: Date })[] = [];
       for (const b of fileSchedules) {
         if (b.run) {
           void deps.codeJobs?.check(b, now); // not awaited: a slow one must not hold up reminders
           continue;
         }
-        if (fired >= MAX_PER_TICK) break;
         if (!fileNext.has(b.id)) {
           fileNext.set(b.id, b.nextRunAt); // first sighting (boot or live create)
         }
         const next = fileNext.get(b.id);
-        if (!next || next > now) continue;
+        if (next && next <= now) waiting.push({ ...b, due: next });
+      }
+      for (const b of takingTurns(waiting).slice(0, MAX_PER_TICK)) {
         fileNext.set(b.id, computeNextRun('cron', b.spec, now, b.timezone));
-        fired += 1;
         try {
           const [run] = await db
             .insert(scheduleRuns)
@@ -727,7 +779,12 @@ export function startScheduler(deps: SchedulerDeps): void {
           .select()
           .from(schedules)
           .where(and(eq(schedules.active, true), lte(schedules.nextRunAt, now)))
-          .limit(Math.max(0, MAX_PER_TICK - fired));
+          // The same turns as above.
+          .orderBy(
+            sql`row_number() over (partition by ${schedules.accountId} order by ${schedules.nextRunAt})`,
+            schedules.nextRunAt,
+          )
+          .limit(MAX_PER_TICK);
       } catch (err) {
         log.error('tick query failed', { err: String(err) });
         return;

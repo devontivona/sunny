@@ -386,6 +386,16 @@ describe('the family tool', () => {
       isGroup: false,
       isOwner: false,
     });
+    // Nor one Sunny wrote into a task, when they only tapped it or opened it to talk.
+    const { appPersonOf } = await import('../src/app-channel/people.js');
+    const app = (rt.gateway as unknown as { driverFor(): AppGateway }).driverFor();
+    const task = { id: 'abcd1234', title: `Call ${PHONES.Flo}` };
+    await app.tap(appPersonOf(who('Ada')), 'tap-0001', {
+      task,
+      part: { type: 'data-task-action', data: { action: 'start' } },
+      text: `[Tapped in the Tasks tab] Start the task "${task.title}" (${task.id}).`,
+    });
+    await app.receive(appPersonOf(who('Ada')), { id: 'about-0001', text: 'ok', media: [], task });
     expect(await ask('Ada', input)).toMatch(/^NOT SENT/);
     await rtReceives('Ada', 'can you invite (555) 000-0007 to camp?');
     expect(await ask('Ada', input)).toMatch(/^Invited/);

@@ -87,8 +87,8 @@ export function scheduleToolSpecs(timezone: string, role: AccountRole = 'owner')
         "Schedule yourself to do something later or on a recurring basis, from the user's " +
         "natural-language timing: kind 'once' with an ISO 8601 timestamp (compute the absolute " +
         "time) for a one-off reminder; or kind 'cron' with a 5-field cron expression (evaluated " +
-        `in the user's timezone, ${timezone}) for anything recurring, which runs until ` +
-        'cancelled. prompt = what you should do when it fires: that run has their memory, tasks, ' +
+        `in the user's timezone, ${timezone}) for anything recurring, every 15 minutes at most, ` +
+        'which runs until cancelled. prompt = what you should do when it fires: that run has their memory, tasks, ' +
         'web search and the message tool, and reports back to this conversation, where you tell ' +
         'them in your own voice. For something recurring, have it report only when there is ' +
         'something to say ("otherwise reply exactly <no-report/>").',

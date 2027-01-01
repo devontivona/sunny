@@ -71,7 +71,10 @@ const collapse = (s: string) => decodeEntities(s).replace(/\s+/g, ' ');
 function attributes(tag: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (tag.length > MAX_TAG) return out;
-  for (const m of tag.matchAll(/([a-z:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) {
+  // The lookbehind keeps one long word from being tried again from each of its letters.
+  for (const m of tag.matchAll(
+    /(?<![a-z:-])([a-z:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi,
+  )) {
     out[m[1]!.toLowerCase()] ??= decodeEntities(m[2] ?? m[3] ?? m[4] ?? '');
   }
   return out;

@@ -13,13 +13,14 @@ import {
   parseScheduleFile,
   removeLegacySeededSchedules,
   scheduledJobInput,
+  scheduleLimit,
   startScheduler,
   standingSchedulesDir,
 } from './index.js';
 import { schedules, scheduleRuns, type ScheduleRow } from '../db/schema.js';
 import { createTestDb, type TestDb } from '../../tests/db.js';
 import { advanceTimersByTimeAsync, freezeTime, unfreezeTime } from '../../tests/time.js';
-import { accountsOf, initAccounts } from '../accounts/index.js';
+import { accountsOf, initAccounts, signUp } from '../accounts/index.js';
 import type { SunnyConfig } from '../config/index.js';
 import { makeConfig, OWNER_THREAD } from '../../tests/factories.js';
 
@@ -438,6 +439,82 @@ describe('scheduler ticker (integration)', () => {
     );
     await advanceTimersByTimeAsync(10 * 60_000);
     expect(dispatched).toHaveLength(1);
+  });
+
+  describe('with friends on it', () => {
+    let registry: FileScheduleRegistry;
+    let ada: string;
+    let bo: string;
+    beforeEach(async () => {
+      registry = new FileScheduleRegistry(config);
+      const join = async (identity: string) =>
+        (await signUp(tdb.db, config, { identity, timezone: 'UTC' })).account.id;
+      ada = await join('+15550000003');
+      bo = await join('+15550000004');
+    });
+    const standing = (accountId: string, name: string, cron: string) =>
+      registry.createStanding({ accountId, name, cron, prompt: 'p' });
+    const reminder = (accountId: string, prompt: string, at: string) =>
+      createSchedule(tdb.db, {
+        kind: 'once',
+        spec: at,
+        prompt,
+        threadId: 'app:dm:x',
+        accountId,
+        timezone: 'UTC',
+      });
+    const firedFor = async (minutes: number) => {
+      const fired: string[] = [];
+      startScheduler({
+        db: tdb.db,
+        files: registry,
+        dispatch: async (s) => void fired.push(`${s.accountId}:${s.label ?? s.prompt}`),
+      });
+      await advanceTimersByTimeAsync(minutes * 60_000 + 1_000);
+      return fired;
+    };
+
+    it('one person with many schedules due does not hold up anyone else’s', async () => {
+      for (let i = 0; i < 12; i++) await standing('owner', `a${i}`, '*/15 * * * *');
+      await standing(bo, 'z', '*/15 * * * *');
+      await reminder(bo, 'call mum', '2026-01-01T12:14:30.000Z');
+      const fired = await firedFor(15);
+      expect(fired).toContain(`${bo}:z`);
+      expect(fired).toContain(`${bo}:call mum`);
+    });
+
+    it('nor with many reminders due', async () => {
+      for (let i = 0; i < 12; i++) await reminder(ada, `r${i}`, '2026-01-01T11:00:00.000Z');
+      await reminder(bo, 'call mum', '2026-01-01T11:30:00.000Z');
+      const fired = await firedFor(0);
+      expect(fired).toHaveLength(10);
+      expect(fired).toContain(`${bo}:call mum`);
+    });
+
+    it('a member’s can’t repeat more often than every 15 minutes; an owner’s can', async () => {
+      for (const cron of ['* * * * *', '*/10 * * * * *', '*/10 * * * *', '0,5 9 * * *'])
+        await expect(standing(ada, 'often', cron)).rejects.toThrow(/15 minutes/);
+      for (const cron of ['*/15 * * * *', '0 9,12 * * 1-5', '0 0 29 2 *'])
+        await standing(ada, `ok-${cron.length}`, cron);
+      await standing('owner', 'often', '* * * * *');
+    });
+
+    it('a member has a largest number of them, of both kinds together', async () => {
+      const refusal = () => scheduleLimit(tdb.db, config, registry, ada);
+      for (let i = 0; i < 20; i++) await standing(ada, `s${i}`, '0 9 * * *');
+      for (let i = 0; i < 9; i++) await reminder(ada, `r${i}`, '2099-01-01T00:00:00.000Z');
+      expect(await refusal()).toBeNull();
+      await reminder(ada, 'last', '2099-01-01T00:00:00.000Z');
+      expect(await refusal()).toMatch(/30/);
+      expect(await scheduleLimit(tdb.db, config, registry, bo)).toBeNull();
+    });
+
+    it('refuses a date that never comes, before saving it', async () => {
+      await expect(standing(ada, 'never', '0 0 31 4,6,9,11 *')).rejects.toThrow(/never/);
+      await expect(standing('owner', 'never', '0 0 31 4,6,9,11 *')).rejects.toThrow(/never/);
+      expect(registry.list(ada).map((s) => s.label)).not.toContain('never');
+      expect(existsSync(standingSchedulesDir(runtimeDir))).toBe(false);
+    });
   });
 
   it('migrateCronRowsToStanding converts cron rows to standing files and deletes them', async () => {

@@ -7,6 +7,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
  * cookies without a DB hit and makes the opaque id unguessable-to-mint.
  */
 
+export const SESSION_COOKIE = 'dash_session';
 const SEP = '.';
 
 export function signSession(sessionId: string, secret: string): string {

@@ -29,7 +29,7 @@ const config = makeConfig({
   owner: { name: 'Devon', identities: ['+15550000001', 'U0OWNER'] },
   family: [{ name: 'Kate', identities: ['+1 (555) 000-0002'] }],
 });
-const owner = appPerson(config, null)!;
+const owner = appPerson(config, 'owner')!;
 const kate = appPerson(config, '+15550000002')!;
 
 let tdb: TestDb;
@@ -165,9 +165,9 @@ describe('conversation', () => {
     const devices = await tdb.db
       .insert(appDevices)
       .values([
-        { pushToken: 'watching' },
-        { pushToken: 'away' },
-        { pushToken: 'out', revoked: true },
+        { pushToken: 'watching', identity: 'owner' },
+        { pushToken: 'away', identity: 'owner' },
+        { pushToken: 'out', identity: 'owner', revoked: true },
       ])
       .returning();
     const stop = await app.follow(OWNER_THREAD, devices[0]!.id, 0, () => {});
@@ -188,7 +188,8 @@ describe('conversation', () => {
 describe('two people', () => {
   it('keeps their conversations, live events and notifications apart', async () => {
     await tdb.db.insert(appDevices).values([
-      { pushToken: 'devon' }, // paired before phones had an identity
+      { pushToken: 'devon', identity: 'owner' },
+      { pushToken: 'nobody' },
       { pushToken: 'kate', identity: kate.accountId },
       { pushToken: 'stranger', identity: '+15559999999' }, // no longer on the roster
     ]);

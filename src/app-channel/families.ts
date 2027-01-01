@@ -13,6 +13,7 @@ import {
   shareApp,
 } from '../families/index.js';
 import { announceInvite } from '../families/relay.js';
+import { readJson } from '../net/jsonBody.js';
 import type { Runtime } from '../runtime.js';
 
 /**
@@ -47,7 +48,7 @@ export async function familyRoute(
       route,
     ) ?? [];
   if (!what) return null;
-  const json = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  const json = (await readJson(req)) as Record<string, unknown> | null;
   const body = json && typeof json === 'object' ? json : {};
   try {
     switch (`${what}${id && '/:id'}${act && `/${act}`}`) {

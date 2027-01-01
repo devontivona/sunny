@@ -400,7 +400,7 @@ export const appMessages = pgTable(
 export const appDevices = pgTable('app_devices', {
   id: uuid('id').primaryKey().defaultRandom(),
   deviceHint: text('device_hint'),
-  /** Whose phone: an account id, or the phone number it was paired with. Null = the owner. */
+  /** Whose phone: an account id, or the phone number it was paired with. Null is refused. */
   identity: text('identity'),
   /** Expo push token, once they allow notifications. */
   pushToken: text('push_token'),

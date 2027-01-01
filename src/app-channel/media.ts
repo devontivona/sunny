@@ -150,9 +150,14 @@ export async function finishMedia(stored: string, name: string): Promise<AppMedi
       ...(duration ? { duration } : {}),
     };
   } catch (err) {
-    for (const p of [path, poster, videoSheetPath(path)]) rmSync(p, { force: true });
+    removeMedia(path);
     throw new UnsupportedMediaError(`not a readable ${kind}: ${String(err).slice(0, 300)}`);
   }
+}
+
+/** Delete a stored file and what was made from it. */
+export function removeMedia(path: string): void {
+  for (const p of [path, posterPath(path), videoSheetPath(path)]) rmSync(p, { force: true });
 }
 
 /** Phones sometimes mislabel photos (HEIC sent as JPEG): rename an image to what its bytes are. */

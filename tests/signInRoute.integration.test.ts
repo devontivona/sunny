@@ -244,7 +244,7 @@ describe('people Sunny already knows', () => {
     await new AuthStore(t.db).approveRequest(id!);
     const polled = await call('GET', 'pair', undefined, { 'x-pair-token': pairing.pairToken });
     expect(polled.body).toMatchObject({ state: 'approved' });
-    const old = await auth.addDevice('iPhone', null);
+    const old = await auth.addDevice('iPhone', 'owner');
     for (const token of [polled.body.token, old]) {
       const reply = await call('GET', 'messages', undefined, {
         authorization: `Bearer ${String(token)}`,

@@ -8,16 +8,18 @@ import { AppAuth } from '../../../../src/app-channel/auth.js';
 import { asAppGateway } from '../../../../src/app-channel/gateway.js';
 import { accountsOf, OWNER_ACCOUNT_ID } from '../../../../src/accounts/directory.js';
 import { deleteAccount } from '../../../../src/accounts/erase.js';
-import { ownMediaPath, recordMedia } from '../../../../src/app-channel/ownership.js';
+import { noRoomFor, ownMediaPath, recordMedia } from '../../../../src/app-channel/ownership.js';
 import { appPerson, parsePhone } from '../../../../src/app-channel/people.js';
 import { signInRoute } from '../../../../src/app-channel/signIn.js';
 import {
   MAX_UPLOAD_BYTES,
   UnsupportedMediaError,
+  appMediaPath,
   finishMedia,
   newMediaPath,
   parseRange,
   posterPath,
+  removeMedia,
   type AppMedia,
 } from '../../../../src/app-channel/media.js';
 import { loadDashboardConfig } from '../../../../src/dashboard/config.js';
@@ -37,6 +39,7 @@ import { familyRoute } from '../../../../src/app-channel/families.js';
 import { contentTypeForName, kindForMediaType } from '../../../../src/gateway/media.js';
 import { sendblueDmThreadId } from '../../../../src/gateway/threadId.js';
 import { logger } from '../../../../src/logger.js';
+import { BodyTooBigError, readJson } from '../../../../src/net/jsonBody.js';
 import { getRuntime } from '../../../../src/runtime.js';
 
 /**
@@ -91,7 +94,7 @@ export default defineEventHandler(async (event) => {
       const from = process.env.SENDBLUE_FROM_NUMBER;
       if (!from || !publicUrl) return json(503, { error: 'pairing is not configured' });
       if (pairingLimited(event)) return json(429, { error: 'Too many tries. Wait 10 minutes.' });
-      const body = (await req.json().catch(() => ({}))) as {
+      const body = ((await readJson(req)) ?? {}) as {
         device?: unknown;
         phone?: unknown;
       };
@@ -100,15 +103,15 @@ export default defineEventHandler(async (event) => {
       if (body.phone !== undefined && !phone)
         return json(400, { error: 'That doesn’t look like a phone number.' });
       // Texted over iMessage, which is for owners.
-      const person = appPerson(config, phone);
-      const owner = accountsOf(config).byId(person?.accountId ?? OWNER_ACCOUNT_ID);
+      const person = appPerson(config, phone ?? OWNER_ACCOUNT_ID);
+      const owner = person && accountsOf(config).byId(person.accountId);
       const number = phone ?? owner?.identities[0];
-      if (!person || owner?.role !== 'owner' || !number)
+      if (owner?.role !== 'owner' || !number)
         return json(403, { error: 'Sunny doesn’t know that number.' });
       const hint = String(body.device ?? 'iPhone')
         .replace(/[^\w .,'()-]/g, '')
         .slice(0, 40);
-      const pairing = await auth.begin(hint, person.accountId);
+      const pairing = await auth.begin(hint, owner.id);
       await gateway.send(
         sendblueDmThreadId(from, number),
         {
@@ -139,7 +142,7 @@ export default defineEventHandler(async (event) => {
     }
 
     if (route === 'POST messages') {
-      const body = (await req.json().catch(() => ({}))) as {
+      const body = ((await readJson(req)) ?? {}) as {
         id?: unknown;
         text?: unknown;
         media?: unknown;
@@ -207,7 +210,7 @@ export default defineEventHandler(async (event) => {
         tasks: [...(await openTasks(db, list.key)), ...(await closedTasks(db, list.key))],
       };
     if (route === 'POST tasks') {
-      const input = taskInput(await req.json().catch(() => ({})));
+      const input = taskInput((await readJson(req)) ?? {});
       if (typeof input === 'string') return json(400, { error: input });
       if (!input.fields.title) return json(400, { error: 'A task needs a title.' });
       // Writing one down is asking for it.
@@ -227,7 +230,7 @@ export default defineEventHandler(async (event) => {
     }
     const [, taskId, act] = /^POST tasks\/([0-9a-f]{8})(\/act)?$/.exec(route) ?? [];
     if (taskId) {
-      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
       if (!act) {
         const input = taskInput(body);
         if (typeof input === 'string') return json(400, { error: input });
@@ -257,8 +260,11 @@ export default defineEventHandler(async (event) => {
       return { task: task ?? before };
     }
 
-    if (route === 'POST media')
+    if (route === 'POST media') {
+      const full = await noRoomFor(db, config, account);
+      if (full) return json(413, { error: full });
       return await upload(req, config.runtimeDir, (id) => recordMedia(db, person.accountId, id));
+    }
     if (req.method === 'GET' && path.startsWith('media/')) {
       const file = await ownMediaPath(db, config, person.accountId, path.slice('media/'.length));
       const wanted = file && url.searchParams.has('poster') ? posterPath(file) : file;
@@ -267,7 +273,7 @@ export default defineEventHandler(async (event) => {
     }
 
     if (route === 'POST push') {
-      const { token } = (await req.json().catch(() => ({}))) as { token?: unknown };
+      const { token } = ((await readJson(req)) ?? {}) as { token?: unknown };
       if (typeof token !== 'string' || !/^Expo(nent)?PushToken\[[\w-]+\]$/.test(token))
         return json(400, { error: 'bad push token' });
       await auth.update(device.id, { pushToken: token });
@@ -284,6 +290,7 @@ export default defineEventHandler(async (event) => {
     }
     return json(404, { error: 'not found' });
   } catch (err) {
+    if (err instanceof BodyTooBigError) return json(413, { error: 'That’s too long to send.' });
     log.error('mobile api error', { route, err: String(err) });
     return json(500, { error: 'Something went wrong on Sunny’s side.' });
   }
@@ -372,7 +379,10 @@ async function upload(
     );
     const name = decodeURIComponent(req.headers.get('x-file-name') ?? '') || 'attachment';
     const media = await finishMedia(path, name.slice(0, 120));
-    await record(media.id);
+    await record(media.id).catch((err: unknown) => {
+      removeMedia(appMediaPath(runtimeDir, media.id)!);
+      throw err;
+    });
     return json(200, { media });
   } catch (err) {
     if (path) rmSync(path, { force: true });
