@@ -4,7 +4,13 @@ import type { Scope } from '../accounts/scope.js';
 import { accountsOfThread } from '../accounts/threads.js';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
-import { ensureAccountMemory, loadCore, memoryPaths, type MemoryCore } from '../memory/index.js';
+import {
+  ensureAccountMemory,
+  householdOf,
+  loadCore,
+  memoryPaths,
+  type MemoryCore,
+} from '../memory/index.js';
 import { loadAllSkills, renderSkillIndex } from '../skills/index.js';
 import { buildSystemPrompt, type PromptFor } from './prompt.js';
 
@@ -22,15 +28,17 @@ export async function promptInputs(
 ): Promise<PromptInputs> {
   if (scope.kind === 'account') await ensureAccountMemory(config, scope.account);
   const core = loadCore(memoryPaths(config, scope));
+  const home = householdOf(config, scope);
+  const household = home ? { id: home.id, name: home.name } : undefined;
   const skills = () => renderSkillIndex(loadAllSkills(config), config.skills);
   if (scope.kind === 'group') {
     const people = await accountsOfThread(db, config, scope.threadId);
     const name = people.map(accountName).join(' and ');
-    return { who: { name, role: 'owner', group: true }, core, skillsIndex: skills() };
+    return { who: { name, role: 'owner', group: true, household }, core, skillsIndex: skills() };
   }
   const { account } = scope;
   return {
-    who: { name: accountName(account), role: account.role },
+    who: { name: accountName(account), role: account.role, household },
     core,
     skillsIndex: account.role === 'owner' ? skills() : '',
   };

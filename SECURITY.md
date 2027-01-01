@@ -34,8 +34,9 @@ Everything below follows from this.
 and its files, money, and the owner's reputation (Sunny can act *as* them).
 
 **Untrusted inputs (injection vectors):** web pages Sunny browses, emails it reads,
-skills it installs, and file/tool output it ingests. Any of these can carry
-instructions that try to hijack the agent.
+skills it installs, file/tool output it ingests, and anything another account wrote:
+messages passed on, family notes, shared apps, and the names of people and families.
+Any of these can carry instructions that try to hijack the agent.
 
 **The governing risk — the "lethal trifecta":** Sunny simultaneously holds *private
 data* + *untrusted input* + *an exfiltration path*. No permission model makes that

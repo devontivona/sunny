@@ -244,7 +244,7 @@ async function buildSetup(
           }
         : {}),
     }),
-    familiesNote: familiesNote(config, account),
+    familiesNote: familiesNote(config, { kind: 'account', account }),
     modelId,
     accountId: account.id,
     role: account.role,

@@ -2,6 +2,7 @@ import type { Dimension, EvalCase } from '../types.js';
 import { elicitationCases } from './elicitation.js';
 import { elicitationMissCases } from './elicitationMisses.js';
 import { realElicitationCases } from './elicitationReal.js';
+import { familyCases } from './families.js';
 import { memoryCases } from './memory.js';
 import { toolSelectionCases } from './toolSelection.js';
 
@@ -12,6 +13,7 @@ export const ALL_CASES: EvalCase[] = [
   ...realElicitationCases,
   ...memoryCases,
   ...toolSelectionCases,
+  ...familyCases,
 ];
 
 /** Select cases by dimension; `'all'` (or undefined) returns the whole dataset. */
@@ -26,4 +28,5 @@ export {
   realElicitationCases,
   memoryCases,
   toolSelectionCases,
+  familyCases,
 };

@@ -111,6 +111,11 @@ export interface EvalCaseSetup {
   isOwner?: boolean;
   /** The turn is a member's, in their own app chat, instead of the owner's. */
   member?: boolean;
+  /** Families this person is in, and what each shares. "Home" is the two owners' own, as it is after
+   *  their memory was sorted; the owner is in it already. */
+  families?: { name: string; with?: string[]; notes?: Record<string, string> }[];
+  /** Messages others had Sunny pass on to this person, before the turn. */
+  passedOn?: { from: string; text: string }[];
   isGroup?: boolean;
 }
 

@@ -715,6 +715,7 @@ async function loadPending(
   const { accountOfThread } = await import('../src/accounts/threads.js');
   const { fileNamer } = await import('../src/app-channel/ownership.js');
   const { familiesNote } = await import('../src/families/note.js');
+  const { scopeOf } = await import('../src/accounts/scope.js');
   const runtime = await getRuntime();
   const { store, config, db } = runtime;
   const account = isGroup ? null : await accountOfThread(db, config, threadId);
@@ -735,14 +736,14 @@ async function loadPending(
     if (compaction) {
       messages = [summaryMessage(compaction.summary, compaction.boundaryCreatedAt), ...messages];
     }
+    // First, so it is cached with the history. It changes only when a family does.
+    const shared = familiesNote(config, await scopeOf(runtime, { threadId }));
+    if (shared) messages = [{ role: 'user', content: shared }, ...messages];
     messages = markHistoryBreakpoints(messages);
-    // After the breakpoints: these notes are never stored, so next turn's prefix still matches.
+    // After the breakpoints: this note is never stored, so next turn's prefix still matches.
     const person = account && taskPerson(account);
-    const notes = [
-      account && familiesNote(config, account),
-      person && openTasksNote(person.name, await openTasks(db, person.key)),
-    ];
-    for (const note of notes) if (note) messages.push({ role: 'user', content: note });
+    const note = person && openTasksNote(person.name, await openTasks(db, person.key));
+    if (note) messages.push({ role: 'user', content: note });
   }
   // Derive the mark-answered id set from the SAME window snapshot the prompt was built from
   // (R6). A second `windowUserIds` query is a separate DB read: a message inserted in the gap

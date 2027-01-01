@@ -11,9 +11,9 @@ import {
   type FamilyDeps,
 } from '../../families/index.js';
 import { announceInvite } from '../../families/relay.js';
-import { familyTopics } from '../../memory/index.js';
+import { familyIndexLines } from '../../memory/index.js';
 import type { Runtime } from '../../runtime.js';
-import { inline, RELAY_SENDER, sameName } from '../../untrusted.js';
+import { inline, quoted, RELAY_SENDER, sameName } from '../../untrusted.js';
 import type { FamilyInput } from './familySpecs.js';
 
 type Deps = FamilyDeps & Pick<Runtime, 'gateway' | 'store'>;
@@ -111,12 +111,12 @@ async function describe(rt: Deps, account: Account): Promise<string> {
   );
   const people = accountsOf(rt.config);
   const list = me.families.map((f) => {
-    const notes = familyTopics(rt.config, people.family(f.id)!);
+    const notes = familyIndexLines(rt.config, people.family(f.id)!);
     return [
       `${inline(f.name)} (${f.id})`,
       `  In it: ${f.members.map((m) => (m.name ? inline(m.name) : 'someone with no name yet')).join(', ')}`,
       ...(f.invites.length ? [`  Invited: ${f.invites.map((i) => i.phone).join(', ')}`] : []),
-      ...(notes.length ? [`  Notes: ${notes.join(', ')}`] : []),
+      ...(notes.length ? [`  What it shares:\n${quoted(notes.join('\n'))}`] : []),
     ].join('\n');
   });
   return [...(list.length ? list : ['They are not in a family.']), ...open].join('\n');

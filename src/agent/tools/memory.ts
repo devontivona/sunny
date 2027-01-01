@@ -10,9 +10,8 @@ import {
   applyMemoryWrite,
   isFamilyFile,
   MemoryOverflowError,
-  memoryPaths,
   readFamilyTopic,
-  readTopic,
+  readTopicEverywhere,
   type MemoryWriteInput,
 } from '../../memory/index.js';
 import { inline, relayOf, relayText, type Relay } from '../../untrusted.js';
@@ -23,18 +22,11 @@ export async function execMemoryWrite(
   config: SunnyConfig,
   scope: Scope,
   input: MemoryWriteInput,
-  /** The person is in this conversation. Only then can something be shared with a family. */
+  /** The person is in this conversation. Most families' notes change only when they ask. */
   attended = false,
 ): Promise<string> {
   try {
-    if (isFamilyFile(input.file)) {
-      if (!attended)
-        return (
-          'ERROR: only the person can share something with their family, and nobody is here to ' +
-          'ask. Put it in their own memory.'
-        );
-      return await applyFamilyWrite(config, scope, input);
-    }
+    if (isFamilyFile(input.file)) return await applyFamilyWrite(config, scope, input, attended);
     return await applyMemoryWrite(config, scope, input);
   } catch (err) {
     if (err instanceof MemoryOverflowError) return `ERROR (overflow): ${err.message}`;
@@ -46,7 +38,7 @@ export async function execMemoryWrite(
 export function execReadTopic(config: SunnyConfig, scope: Scope, name: string): string {
   try {
     if (isFamilyFile(name)) return readFamilyTopic(config, scope, name);
-    return readTopic(memoryPaths(config, scope), name) ?? `(no topic doc named "${name}")`;
+    return readTopicEverywhere(config, scope, name) ?? `(no topic doc named "${name}")`;
   } catch (err) {
     return `ERROR: ${err instanceof Error ? err.message : String(err)}`;
   }

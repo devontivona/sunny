@@ -38,7 +38,8 @@ export const MEMORY_TOOL_SPECS = {
   read_topic: {
     description:
       'Read a topic document (deeper memory) listed in INDEX. Use when the conversation ' +
-      'relates to a topic you see in the INDEX router. Returns the topic markdown. ' +
+      'relates to a topic you see in the INDEX router. Returns the topic markdown. If ' +
+      "the same name is in several places (their own, and a family's), you get each, labelled. " +
       '"family:<topic>" reads a note their family shares ("family:<family>/<topic>" if they are in ' +
       'several), which comes quoted.',
     inputSchema: z.object({
@@ -85,6 +86,7 @@ export const OWNER_MEMORY_TOOL_SPECS = {
       MEMORY_TOOL_SPECS.memory_write.description +
       ' Owners share one more set of notes: "owners:<name>" is a how-to or operations note about ' +
       'this host, its accounts and its tools ("owners:INDEX" lists them). The other owners read ' +
-      'these, so nothing personal goes there.',
+      'these, so nothing personal goes there. If your instructions name their household, facts about ' +
+      'their life together go in its family notes without being asked.',
   },
 };
