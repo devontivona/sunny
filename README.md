@@ -212,7 +212,7 @@ and the apps they choose, and can message each other through Sunny. Everything e
 Membership is looked up at every use, so leaving ends access at once, even for a run in progress.
 
 - **Joining.** People invite a phone number. The invite waits if it has no account, and the person
-  inviting is never told whether it does. In chat, Sunny invites only a number that person typed.
+  inviting is never told whether it does. They, or an owner in that family, can take it back. In chat, Sunny invites only a number that person typed.
 - **Leaving** unshares that person's apps and cancels invites they sent. The last one out deletes the
   family and its notes (the state repo's history keeps them).
 - **Notes** are `state/memory/families/<id>/`, an INDEX and topics like private memory. Runs get each

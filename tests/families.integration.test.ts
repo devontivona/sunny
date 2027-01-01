@@ -410,6 +410,99 @@ describe('the family tool', () => {
   });
 });
 
+describe('taking an invite back', () => {
+  const cancel = (name: Name, id: string) => call(name, 'POST', `invites/${id}/cancel`, {});
+  const waiting = async (name: Name, family = camp) =>
+    (await me(name)).families.find((f: { id: string }) => f.id === family).invites;
+
+  it('is for whoever sent it, or an owner in that family', async () => {
+    const [dans] = await waiting('Ada');
+    expect(dans).toEqual({ id: expect.any(String), phone: PHONES.Dan });
+    expect(await cancel('Cleo', dans.id)).toEqual({
+      status: 403,
+      body: { error: 'Only the person who sent it can cancel it.' },
+    });
+    for (const name of NOT_IN_CAMP) expect((await cancel(name, dans.id)).status).toBe(404);
+    expect((await me('Dan')).invites).toHaveLength(1);
+    expect((await cancel('Ada', dans.id)).status).toBe(200);
+    expect((await cancel('Ada', dans.id)).status).toBe(200); // a second tap
+    expect(await waiting('Ada')).toEqual([]);
+    expect((await me('Dan')).invites).toEqual([]);
+    expect((await call('Dan', 'POST', `invites/${dans.id}`, { accept: true })).status).toBe(404);
+
+    await join('Devon', camp, 'Ada');
+    await call('Cleo', 'POST', `families/${camp}/invites`, { phone: '(555) 000-0007' });
+    const [flos] = await waiting('Devon');
+    expect(flos.phone).toBe(PHONES.Flo);
+    expect((await cancel('Devon', flos.id)).status).toBe(200);
+    expect((await me('Flo')).invites).toEqual([]);
+  });
+
+  it('does not show that they said no, or get around it', async () => {
+    const [dans] = await waiting('Ada');
+    await call('Dan', 'POST', `invites/${dans.id}`, { accept: false });
+    expect(await cancel('Ada', dans.id)).toEqual({ status: 200, body: { ok: true } });
+    expect(await waiting('Ada')).toEqual([]);
+    await call('Ada', 'POST', `families/${camp}/invites`, { phone: PHONES.Dan });
+    expect(await waiting('Ada')).toHaveLength(1);
+    expect((await me('Dan')).invites).toEqual([]);
+    // Asking again the next day reaches him, and taking that back leaves nothing behind it.
+    await t.db.update(familyInvites).set({ respondedAt: new Date(Date.now() - 86_500_000) });
+    await call('Ada', 'POST', `families/${camp}/invites`, { phone: PHONES.Dan });
+    expect((await me('Dan')).invites).toHaveLength(1);
+    const [again] = await waiting('Ada');
+    await cancel('Ada', again.id);
+    expect(await waiting('Ada')).toEqual([]);
+  });
+
+  it('is too late once they have joined, even at the same moment', async () => {
+    const [dans] = await waiting('Ada');
+    const [joined, cancelled] = await Promise.all([
+      call('Dan', 'POST', `invites/${dans.id}`, { accept: true }),
+      cancel('Ada', dans.id),
+    ]);
+    expect([joined.status, cancelled.status].sort()).toEqual([200, 404]);
+    expect((await me('Dan')).families).toHaveLength(joined.status === 200 ? 1 : 0);
+  });
+});
+
+it('tells the open apps of whoever a change shows to, and nobody else', async () => {
+  const app = (rt.gateway as unknown as { driverFor(): AppGateway }).driverFor();
+  const told = vi.spyOn(app, 'tasksChanged');
+  const toldBy = async (change: () => Promise<unknown>) => {
+    told.mockClear();
+    await change();
+    const ids = new Set(told.mock.calls.map(([thread]) => thread));
+    return (Object.keys(PHONES) as Name[]).filter((n) => ids.has(appThreadId(who(n).id)));
+  };
+  const post = (name: Name, path: string, body: object) => () => call(name, 'POST', path, body);
+  const flo = post('Ada', `families/${camp}/invites`, { phone: PHONES.Flo });
+  expect(await toldBy(flo)).toEqual(['Ada', 'Cleo', 'Flo']);
+  const [invite] = (await me('Flo')).invites;
+  expect(await toldBy(post('Ada', `invites/${invite.id}/cancel`, {}))).toEqual([
+    'Ada',
+    'Cleo',
+    'Flo',
+  ]);
+  const [dans] = (await me('Dan')).invites;
+  expect(await toldBy(post('Dan', `invites/${dans.id}`, { accept: false }))).toEqual(['Dan']);
+  const unshare = { familyId: camp, shared: false };
+  expect(await toldBy(post('Cleo', `apps/${tent}/share`, unshare))).toEqual(['Ada', 'Cleo']);
+  await call('Cleo', 'POST', `apps/${tent}/share`, { ...unshare, shared: true });
+  expect(await toldBy(() => execAppWrite(rt, who('Cleo'), { id: tent, name: 'Tents' }))).toEqual([
+    'Ada',
+    'Cleo',
+  ]);
+  expect(await toldBy(() => execAppWrite(rt, who('Cleo'), { id: tent, remove: true }))).toEqual([
+    'Ada',
+    'Cleo',
+  ]);
+  expect(await toldBy(post('Ada', `families/${camp}`, { name: 'Tents' }))).toEqual(['Ada', 'Cleo']);
+  await call('Cleo', 'POST', `families/${camp}/invites`, { phone: PHONES.Flo });
+  expect(await toldBy(post('Cleo', `families/${camp}/leave`, {}))).toEqual(['Ada', 'Cleo', 'Flo']);
+  expect(await toldBy(post('Flo', 'families', { name: 'Boats' }))).toEqual(['Flo']);
+});
+
 describe('at the same time', () => {
   it('two taps on Accept join once', async () => {
     const [invite] = (await me('Dan')).invites;

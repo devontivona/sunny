@@ -1,7 +1,8 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { and, asc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { HOME_FAMILY, type Account } from '../accounts/directory.js';
-import { accountsOf, refreshAccounts } from '../accounts/index.js';
+import { accountsOf, appThreadId, refreshAccounts } from '../accounts/index.js';
+import { asAppGateway } from '../app-channel/gateway.js';
 import { parsePhone } from '../app-channel/people.js';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
@@ -42,6 +43,8 @@ export class FamilyError extends Error {
 export interface FamilyDeps {
   db: Db;
   config: SunnyConfig;
+  /** With it, open apps are told to reload when something they show changes. */
+  gateway?: unknown;
 }
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
@@ -53,6 +56,19 @@ const INVITE_LASTS_MS = 30 * DAY_MS;
 
 const gone = () => new FamilyError(404, 'You’re not in that family.');
 const ago = (ms: number) => new Date(Date.now() - ms);
+
+/** Tell these people's open apps to fetch their families, invites and apps again. */
+function changed({ gateway }: Pick<FamilyDeps, 'gateway'>, accountIds: Iterable<string>): void {
+  const app = asAppGateway(gateway);
+  for (const id of new Set(accountIds)) app?.tasksChanged(appThreadId(id));
+}
+
+const membersOf = ({ config }: FamilyDeps, familyId: string): string[] =>
+  accountsOf(config).family(familyId)?.memberIds ?? [];
+
+/** Whoever has these numbers, if anyone. */
+const holdersOf = ({ config }: FamilyDeps, phones: string[]): string[] =>
+  phones.flatMap((phone) => accountsOf(config).byIdentity(phone)?.id ?? []);
 
 const isHome = (familyId: string) => familyId === HOME_FAMILY.id;
 
@@ -97,10 +113,11 @@ async function isMember(tx: Tx, familyId: string, accountId: string): Promise<bo
 }
 
 export async function createFamily(
-  { db, config }: FamilyDeps,
+  deps: FamilyDeps,
   actor: Account,
   name: unknown,
 ): Promise<{ id: string; name: string }> {
+  const { db, config } = deps;
   const family = { id: `fam_${randomBytes(8).toString('hex')}`, name: familyName(name) };
   await db.transaction(async (tx) => {
     await lockAccount(tx, actor.id);
@@ -108,15 +125,17 @@ export async function createFamily(
     await tx.insert(familyMembers).values({ familyId: family.id, accountId: actor.id });
   });
   await refreshAccounts(db, config);
+  changed(deps, [actor.id]);
   return family;
 }
 
 export async function renameFamily(
-  { db, config }: FamilyDeps,
+  deps: FamilyDeps,
   actor: Account,
   familyId: string,
   name: unknown,
 ): Promise<void> {
+  const { db, config } = deps;
   const clean = familyName(name);
   await db.transaction(async (tx) => {
     if (!(await lockFamily(tx, familyId)) || !(await isMember(tx, familyId, actor.id)))
@@ -124,6 +143,7 @@ export async function renameFamily(
     await tx.update(families).set({ name: clean }).where(eq(families.id, familyId));
   });
   await refreshAccounts(db, config);
+  changed(deps, membersOf(deps, familyId));
 }
 
 /**
@@ -137,12 +157,13 @@ export async function renameFamily(
  * is for the server alone.
  */
 export async function invite(
-  { db, config }: FamilyDeps,
+  deps: FamilyDeps,
   actor: Account,
   familyId: string,
   number: unknown,
   via: 'app' | 'chat',
 ): Promise<{ tell: Account | null; familyName: string }> {
+  const { db, config } = deps;
   const phone = parsePhone(typeof number === 'string' ? number : '');
   if (!phone) throw new FamilyError(400, 'That doesn’t look like a phone number.');
   const family = accountsOf(config)
@@ -169,7 +190,12 @@ export async function invite(
     if (mine.length >= MAX_INVITES_A_DAY)
       throw new FamilyError(429, 'That’s a lot of invites for one day. Try again tomorrow.');
     const theirs = await tx
-      .select({ familyId: familyInvites.familyId, status: familyInvites.status })
+      .select({
+        id: familyInvites.id,
+        familyId: familyInvites.familyId,
+        status: familyInvites.status,
+        respondedAt: familyInvites.respondedAt,
+      })
       .from(familyInvites)
       .where(
         and(
@@ -178,8 +204,21 @@ export async function invite(
         ),
       );
     const here = theirs.filter((i) => i.familyId === familyId);
-    // They said no today. Leave them be, and don't say so.
-    if (here.some((i) => i.status === 'declined')) return theirs.length;
+    // They said no today. Leave them be, and don't say so: it looks like any other invite, even if
+    // that no was cancelled in between.
+    const no = here.find(
+      (i) =>
+        ['declined', 'cancelled'].includes(i.status) &&
+        i.respondedAt !== null &&
+        i.respondedAt > ago(DAY_MS),
+    );
+    if (no) {
+      await tx
+        .update(familyInvites)
+        .set({ status: 'declined', invitedBy: actor.id })
+        .where(eq(familyInvites.id, no.id));
+      return theirs.length;
+    }
     await tx
       .insert(familyInvites)
       .values({ familyId, phone, invitedBy: actor.id })
@@ -190,9 +229,50 @@ export async function invite(
       });
     return here.length > 0 ? Infinity : theirs.length;
   });
+  changed(deps, [...membersOf(deps, familyId), ...holdersOf(deps, [phone])]);
   const account = accountsOf(config).byIdentity(phone);
   const told = !account || recent >= 3 || family.memberIds.includes(account.id);
   return { tell: told ? null : account, familyName: family.name };
+}
+
+/** Take back an invite nobody has accepted: by whoever sent it, or an owner in that family. */
+export async function cancelInvite(
+  deps: FamilyDeps,
+  actor: Account,
+  inviteId: string,
+): Promise<void> {
+  const missing = new FamilyError(404, 'That invite is no longer open.');
+  const [found] = await deps.db
+    .select({ familyId: familyInvites.familyId, phone: familyInvites.phone })
+    .from(familyInvites)
+    .where(eq(familyInvites.id, inviteId));
+  if (!found) throw missing;
+  await deps.db.transaction(async (tx) => {
+    if (!(await lockFamily(tx, found.familyId)) || !(await isMember(tx, found.familyId, actor.id)))
+      throw missing;
+    const [row] = await tx
+      .select({ status: familyInvites.status, invitedBy: familyInvites.invitedBy })
+      .from(familyInvites)
+      .where(eq(familyInvites.id, inviteId))
+      .for('update');
+    if (row?.invitedBy !== actor.id && actor.role !== 'owner')
+      throw new FamilyError(403, 'Only the person who sent it can cancel it.');
+    if (row?.status === 'cancelled') return; // a second tap
+    // A no still looks like it is waiting, and can be taken back like one that is.
+    if (row?.status !== 'pending' && row?.status !== 'declined') throw missing;
+    // With any older one to that number, which would show in its place.
+    await tx
+      .update(familyInvites)
+      .set({ status: 'cancelled' })
+      .where(
+        and(
+          eq(familyInvites.familyId, found.familyId),
+          eq(familyInvites.phone, found.phone),
+          inArray(familyInvites.status, ['pending', 'declined']),
+        ),
+      );
+  });
+  changed(deps, [...membersOf(deps, found.familyId), ...holdersOf(deps, [found.phone])]);
 }
 
 /** Invites this person could accept right now, newest last. */
@@ -275,6 +355,8 @@ export async function answerInvite(
       );
   });
   await refreshAccounts(db, config);
+  // Nobody else hears of a no.
+  changed(deps, accept ? membersOf(deps, open.family.id) : [actor.id]);
 }
 
 /**
@@ -301,11 +383,14 @@ export async function leaveAllFamilies(deps: FamilyDeps, accountId: string): Pro
 }
 
 async function depart(
-  { db, config }: FamilyDeps,
+  deps: FamilyDeps,
   accountId: string,
   familyId: string,
   always: boolean,
 ): Promise<boolean> {
+  const { db, config } = deps;
+  const before = [accountId, ...membersOf(deps, familyId)];
+  let uninvited: { phone: string }[] = [];
   const result = await db.transaction(async (tx) => {
     if (!(await lockFamily(tx, familyId)) || !(await isMember(tx, familyId, accountId)))
       return 'not in it';
@@ -325,6 +410,10 @@ async function depart(
       throw new FamilyError(409, 'You’re the last one here, and its notes need someone.');
     if (last && !isHome(familyId)) {
       // Its members, invites and shares go with it.
+      uninvited = await tx
+        .select({ phone: familyInvites.phone })
+        .from(familyInvites)
+        .where(and(eq(familyInvites.familyId, familyId), eq(familyInvites.status, 'pending')));
       await tx.delete(families).where(eq(families.id, familyId));
       return 'empty';
     }
@@ -334,7 +423,7 @@ async function depart(
     await tx
       .delete(appShares)
       .where(and(eq(appShares.familyId, familyId), eq(appShares.sharedBy, accountId)));
-    await tx
+    uninvited = await tx
       .update(familyInvites)
       .set({ status: 'cancelled' })
       .where(
@@ -353,24 +442,27 @@ async function depart(
             ),
           ),
         ),
-      );
+      )
+      .returning({ phone: familyInvites.phone });
     return 'left';
   });
   // Even when there was nothing to do: an earlier try may have stopped between the two.
   await refreshAccounts(db, config);
+  const phones = uninvited.map((i) => i.phone);
+  changed(deps, [...before, ...holdersOf(deps, phones)]);
   if (result === 'empty') await removeFamilyMemory(config, familyId);
   return result !== 'not in it';
 }
 
 /** Let a family see one of your own apps, or stop. */
 export async function shareApp(
-  { db }: FamilyDeps,
+  deps: FamilyDeps,
   actor: Account,
   appId: string,
   familyId: string,
   shared: boolean,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
+  await deps.db.transaction(async (tx) => {
     if (!(await lockFamily(tx, familyId)) || !(await isMember(tx, familyId, actor.id)))
       throw gone();
     const [app] = await tx
@@ -388,6 +480,26 @@ export async function shareApp(
         .delete(appShares)
         .where(and(eq(appShares.appId, appId), eq(appShares.familyId, familyId)));
   });
+  changed(deps, membersOf(deps, familyId));
+}
+
+/** Change or remove someone's app, then tell everyone who has it in their list. */
+export async function tellingWhoSees<T>(
+  deps: FamilyDeps,
+  owner: Account,
+  appId: string | undefined,
+  change: () => Promise<T>,
+): Promise<T> {
+  // Looked up first: removing an app removes who it was shared with.
+  const shares = appId
+    ? await deps.db
+        .select({ familyId: appShares.familyId })
+        .from(appShares)
+        .where(and(eq(appShares.appId, appId), eq(appShares.sharedBy, owner.id)))
+    : [];
+  const result = await change();
+  if (result) changed(deps, [owner.id, ...shares.flatMap((s) => membersOf(deps, s.familyId))]);
+  return result;
 }
 
 export interface SeenApp {

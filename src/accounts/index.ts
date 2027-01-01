@@ -166,14 +166,12 @@ export async function signUp(
     // A former owner's number still points at their history, which only config.json can reopen.
     if (known?.role === 'owner') throw new NoAccountError('a number the host removed');
     const id = `acc_${randomBytes(8).toString('hex')}`;
-    await tx
-      .insert(accounts)
-      .values({
-        id,
-        name: cleanName(input.name ?? '') || null,
-        role: 'member' satisfies AccountRole,
-        timezone,
-      });
+    await tx.insert(accounts).values({
+      id,
+      name: cleanName(input.name ?? '') || null,
+      role: 'member' satisfies AccountRole,
+      timezone,
+    });
     await tx
       .insert(accountIdentities)
       .values({ identity, accountId: id })

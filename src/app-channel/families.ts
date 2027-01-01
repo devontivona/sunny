@@ -2,6 +2,7 @@ import type { Account } from '../accounts/directory.js';
 import {
   answerInvite,
   appsFor,
+  cancelInvite,
   createFamily,
   describeMe,
   FamilyError,
@@ -42,8 +43,9 @@ export async function familyRoute(
     };
 
   const [, what, id = '', act = ''] =
-    /^POST (families|invites|apps)(?:\/([\w-]{1,64}))?(?:\/(invites|leave|share))?$/.exec(route) ??
-    [];
+    /^POST (families|invites|apps)(?:\/([\w-]{1,64}))?(?:\/(invites|leave|share|cancel))?$/.exec(
+      route,
+    ) ?? [];
   if (!what) return null;
   const json = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   const body = json && typeof json === 'object' ? json : {};
@@ -67,6 +69,9 @@ export async function familyRoute(
         if (typeof body.accept !== 'boolean')
           throw new FamilyError(400, 'Say whether to accept it.');
         await answerInvite(rt, account, id, body.accept);
+        return { ok: true };
+      case 'invites/:id/cancel':
+        await cancelInvite(rt, account, id);
         return { ok: true };
       case 'apps/:id/share':
         if (typeof body.familyId !== 'string' || typeof body.shared !== 'boolean')

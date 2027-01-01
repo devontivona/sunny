@@ -1,6 +1,6 @@
 import type { Account } from '../../accounts/directory.js';
 import type { SunnyConfig } from '../../config/index.js';
-import { appsFor, type SeenApp } from '../../families/index.js';
+import { appsFor, tellingWhoSees, type SeenApp } from '../../families/index.js';
 import { inline } from '../../untrusted.js';
 import {
   appUrl,
@@ -49,16 +49,19 @@ export async function execAppList(
 }
 
 export async function execAppWrite(
-  { db }: { db: Db },
+  deps: { db: Db; config?: SunnyConfig; gateway?: unknown },
   account: Account,
   input: AppWriteInput,
 ): Promise<string> {
   const person = taskPerson(account);
+  const { db, config, gateway } = deps;
   const { id, remove, url: address, ...text } = input;
+  const telling = <T>(change: () => Promise<T>) =>
+    config ? tellingWhoSees({ db, config, gateway }, account, id, change) : change();
   const missing = `ERROR: no app ${id} on ${person.name}'s list.`;
   if (remove) {
     if (!id) return 'ERROR: say which app to remove, by id.';
-    const gone = await removeApp(db, person.key, id);
+    const gone = await telling(() => removeApp(db, person.key, id));
     return gone ? `Removed from the list: ${line(gone)}\nThe site itself is still up.` : missing;
   }
   const url = address === undefined ? undefined : appUrl(address);
@@ -69,10 +72,11 @@ export async function execAppWrite(
   const same = url && (await listApps(db, person.key)).find((a) => a.url === url && a.id !== id);
   if (same) return `NOT SAVED: that address is already ${line(same)}\nUpdate that one by its id.`;
   if (id) {
-    const app = await updateApp(db, person.key, id, fields);
+    const app = await telling(() => updateApp(db, person.key, id, fields));
     return app ? `Updated: ${line(app)}` : missing;
   }
   if (!fields.name || !url) return 'ERROR: a new app needs a name and a url.';
-  const app = await createApp(db, person.key, { ...fields, name: fields.name, url });
+  const { name } = fields;
+  const app = await telling(() => createApp(db, person.key, { ...fields, name, url }));
   return app ? `Added: ${line(app)}` : 'ERROR: that address was just added. See app_list.';
 }
