@@ -5,7 +5,7 @@ import type { TaskStatus } from '../src/tasks/status.js';
 import type { MemoryWriteInput } from '../src/memory/index.js';
 
 /** The behavioral dimensions the dataset covers (agent-evals spec). */
-export type Dimension = 'elicitation' | 'memory' | 'tool-selection';
+export type Dimension = 'elicitation' | 'memory' | 'tool-selection' | 'welcome';
 
 /** One tool call observed in the turn's trajectory (name + parsed input). */
 export interface ToolCallRecord {
@@ -37,6 +37,10 @@ export interface Trajectory {
   translatorUpdates: string[];
   /** The interim narration of a text-mode turn ('' in tool mode; = scratch there). */
   interimText: string;
+  /** Cases with `setup.newcomer`: the whole conversation, what Sunny did in each turn, and the
+   *  name their account ended up with. */
+  conversation?: { from: 'them' | 'sunny'; text: string; tools: ToolCallRecord[] }[];
+  savedName?: string | null;
   /** Token usage of the turn under test (from the persisted D-MG9 metadata), for cost. */
   usage: TurnUsage;
 }
@@ -111,6 +115,9 @@ export interface EvalCaseSetup {
   isOwner?: boolean;
   /** The turn is a member's, in their own app chat, instead of the owner's. */
   member?: boolean;
+  /** Implies `member`: someone who just signed up. Sunny speaks first, unless `typedFirst`, where
+   *  the first input was sent before the hello. `invitedTo`: a family waiting for their answer. */
+  newcomer?: { typedFirst?: boolean; invitedTo?: string };
   isGroup?: boolean;
 }
 

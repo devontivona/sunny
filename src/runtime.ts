@@ -27,7 +27,15 @@ import { SlackGateway } from './gateway/slack.js';
 import { AppGateway } from './app-channel/gateway.js';
 import { homeThread } from './app-channel/proactive.js';
 import type { ChannelEvent, Gateway } from './gateway/types.js';
-import { accountsOf, adoptThreads, initAccounts, OWNER_ACCOUNT_ID } from './accounts/index.js';
+import {
+  accountsOf,
+  adoptThreads,
+  configFor,
+  initAccounts,
+  OWNER_ACCOUNT_ID,
+} from './accounts/index.js';
+import { startErasures } from './accounts/erase.js';
+import { welcomeDesk } from './accounts/welcome.js';
 import { assertAgentSurface } from './agentDir.js';
 import { resolverFromEnv } from './credentials/index.js';
 import { warmMcpTools } from './mcp/turnTools.js';
@@ -263,12 +271,20 @@ async function start(): Promise<Runtime> {
   } else {
     // Route each inbound to its thread's durable conversational run (start / resume / rebind),
     // and refresh typing from the run's output stream.
-    durableRouter = new DurableTurnRouter(gateway, store, {
-      modelId: config.modelId,
-      effort: config.thinking === 'off' ? null : config.effort,
-      turnWatchdogMs: config.turnWatchdogMs,
-      turnInactivityMs: config.turnInactivityMs,
-    });
+    durableRouter = new DurableTurnRouter(
+      gateway,
+      store,
+      {
+        modelId: config.modelId,
+        effort: config.thinking === 'off' ? null : config.effort,
+        turnWatchdogMs: config.turnWatchdogMs,
+        turnInactivityMs: config.turnInactivityMs,
+      },
+      undefined,
+      undefined,
+      undefined,
+      welcomeDesk({ db, config, store, gateway }),
+    );
     gateway.onInbound(async (event: ChannelEvent) => durableRouter!.route(event));
   }
 
@@ -385,6 +401,8 @@ async function start(): Promise<Runtime> {
       },
     }).start();
   }
+
+  startErasures({ db, config, gateway, fileSchedules });
 
   if (process.env.SUNNY_DISABLE_SCHEDULER === '1') {
     log.warn(

@@ -18,8 +18,9 @@ import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from '@workflow/serde';
  */
 
 export type MockResponseDescriptor =
-  /** `finishReason` defaults to a clean `stop`; `length` scripts an output-cap cutoff. */
-  | { type: 'text'; text: string; finishReason?: 'stop' | 'length' }
+  /** `finishReason` defaults to a clean `stop`; `length` scripts an output-cap cutoff. `delayMs`:
+   *  how long it takes to start writing. */
+  | { type: 'text'; text: string; finishReason?: 'stop' | 'length'; delayMs?: number }
   /** One step: an optional narration `text` emitted BEFORE the tool call (the text-delivery
    *  mode's interim notes — the translator's source material), then the call. */
   | {
@@ -54,6 +55,7 @@ function buildInner(responses: MockResponseDescriptor[]): MockLanguageModelV4 {
         responses.length - 1,
       );
       const r = responses[idx] ?? { type: 'text', text: '' };
+      if (r.type === 'text' && r.delayMs) await new Promise((done) => setTimeout(done, r.delayMs));
       const meta = { type: 'response-metadata', id: 'r', modelId: 'mock', timestamp: new Date() };
       const usage = {
         inputTokens: { total: 5, noCache: 5 },

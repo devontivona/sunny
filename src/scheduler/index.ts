@@ -457,6 +457,30 @@ export class FileScheduleRegistry {
     }
     return null;
   }
+
+  /** The ids this account's runs are recorded under, whether or not the account still exists. */
+  idsOf(accountId: string): string[] {
+    return this.loaded.flatMap(({ def, cls, file }) =>
+      def.each
+        ? [fileScheduleId(cls, `${file}:${accountId}`)]
+        : def.account === accountId
+          ? [fileScheduleId(cls, file)]
+          : [],
+    );
+  }
+
+  /** Remove everything scheduled for an account. Its id need not resolve anymore. */
+  async eraseAccount(accountId: string): Promise<void> {
+    const { runtimeDir } = this.config;
+    const dir = join(standingSchedulesDir(runtimeDir), accountSlug(accountId));
+    const gone = (l: Loaded) => l.cls === 'standing' && l.def.account === accountId;
+    const there = existsSync(dir);
+    rmSync(dir, { recursive: true, force: true });
+    for (const { file } of this.loaded.filter(gone))
+      rmSync(join(standingSchedulesDir(runtimeDir), `${file}.md`), { force: true });
+    this.loaded = this.loaded.filter((l) => !gone(l));
+    if (there) await commitState(runtimeDir, 'schedule: erase an account', ['schedules/']);
+  }
 }
 
 /** Every standing file: directly in `schedules/` (older ones) and in each account's directory. */

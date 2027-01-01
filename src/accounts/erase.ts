@@ -1,0 +1,316 @@
+import { rmSync } from 'node:fs';
+import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { asAppGateway } from '../app-channel/gateway.js';
+import { appMediaPath, posterPath } from '../app-channel/media.js';
+import type { SunnyConfig } from '../config/index.js';
+import type { Db } from '../db/client.js';
+import {
+  accessRequests,
+  accountIdentities,
+  accounts,
+  appDevices,
+  appMedia,
+  appMessages,
+  apps,
+  appShares,
+  callbackEndpoints,
+  dreamState,
+  families,
+  familyInvites,
+  familyMembers,
+  messages,
+  modelCalls,
+  outboundDeliveries,
+  outboundStatusEvents,
+  scheduleRuns,
+  schedules,
+  subagentLinks,
+  tasks,
+  threadAccounts,
+  threadCompactions,
+} from '../db/schema.js';
+import { videoSheetPath } from '../gateway/media.js';
+import type { Gateway } from '../gateway/types.js';
+import { logger } from '../logger.js';
+import { eraseAccountMemory, eraseFamilyMemory } from '../memory/index.js';
+import type { FileScheduleRegistry } from '../scheduler/index.js';
+import { ERASED_PERSON } from '../spend/person.js';
+import { workflowHistory, type RunInput, type WorkflowHistory } from '../workflow/history.js';
+import { accountSlug } from './directory.js';
+import { refreshAccounts } from './index.js';
+import { appThreadId } from './threads.js';
+
+/**
+ * Deleting a member: everything that is theirs, everywhere this host keeps it. What stays is other
+ * people's (messages they passed on, what they told a family) and what one call cost.
+ *
+ * Access ends first, then the account is marked deleted, which every run checks before each step.
+ * From there each pass may be repeated or cut short at any point: `finishErasures` runs until the
+ * account row itself is gone. It goes last, a few minutes later, after one more pass for anything a
+ * run already in the middle of a step wrote on its way out.
+ */
+
+const log = logger('accounts:erase');
+
+const SETTLE_MS = 3 * 60_000;
+const CHECK_EVERY_MS = 5 * 60_000;
+
+export interface EraseDeps {
+  db: Db;
+  config: SunnyConfig;
+  gateway: Gateway;
+  fileSchedules: Pick<FileScheduleRegistry, 'eraseAccount' | 'idsOf'>;
+  history?: WorkflowHistory;
+}
+
+/**
+ * Delete a member. Once this returns they are signed out everywhere and nothing runs for them, and
+ * what is left to erase, if a step failed, is retried until it is gone. False: not a member.
+ */
+export async function deleteAccount(deps: EraseDeps, accountId: string): Promise<boolean> {
+  const { db, config } = deps;
+  const marked = await db.transaction(async (tx) => {
+    const [account] = await tx
+      .select({ role: accounts.role })
+      .from(accounts)
+      .where(eq(accounts.id, accountId))
+      .for('update');
+    if (account?.role !== 'member') return false;
+    await revokeDevices(tx as unknown as Db, accountId);
+    await tx
+      .update(accounts)
+      .set({ deletedAt: sql`coalesce(${accounts.deletedAt}, now())`, name: null })
+      .where(eq(accounts.id, accountId));
+    return true;
+  });
+  if (!marked) return false;
+  await refreshAccounts(db, config);
+  log.info('account deleted', { account: accountId });
+  await erase(deps, accountId).catch((err) =>
+    log.error('erasing did not finish; it will be tried again', {
+      account: accountId,
+      err: String(err),
+    }),
+  );
+  return true;
+}
+
+/** Carry on with every deletion that is not complete. */
+export async function finishErasures(deps: EraseDeps, settleMs = SETTLE_MS): Promise<void> {
+  const unfinished = await deps.db
+    .select({ id: accounts.id, deletedAt: accounts.deletedAt })
+    .from(accounts)
+    // Owners taken out of config.json keep their history, in case they are put back.
+    .where(and(eq(accounts.role, 'member'), isNotNull(accounts.deletedAt)));
+  for (const { id, deletedAt } of unfinished) {
+    try {
+      await erase(deps, id);
+      if (Date.now() - deletedAt!.getTime() < settleMs) continue;
+      await deps.db.delete(accounts).where(eq(accounts.id, id));
+      log.info('account erased', { account: id });
+    } catch (err) {
+      log.error('erasing did not finish; it will be tried again', {
+        account: id,
+        err: String(err),
+      });
+    }
+  }
+}
+
+export function startErasures(deps: EraseDeps): void {
+  const run = () =>
+    void finishErasures(deps).catch((err) =>
+      log.error('could not look for deleted accounts', { err: String(err) }),
+    );
+  run();
+  setInterval(run, CHECK_EVERY_MS).unref();
+}
+
+async function revokeDevices(db: Db, accountId: string): Promise<void> {
+  const numbers = db
+    .select({ identity: accountIdentities.identity })
+    .from(accountIdentities)
+    .where(eq(accountIdentities.accountId, accountId));
+  await db
+    .update(appDevices)
+    .set({ revoked: true, pushToken: null, deviceHint: null })
+    .where(or(eq(appDevices.identity, accountId), inArray(appDevices.identity, numbers)));
+}
+
+/**
+ * One pass. Whatever says where something else is goes after it, so that a pass cut short leaves
+ * nothing the next one can't find: files before their rows, and their phone number last.
+ */
+async function erase(deps: EraseDeps, accountId: string): Promise<void> {
+  const { db, config, gateway, fileSchedules, history = workflowHistory(db) } = deps;
+  const phones = (
+    await db
+      .select({ identity: accountIdentities.identity })
+      .from(accountIdentities)
+      .where(eq(accountIdentities.accountId, accountId))
+  ).map((r) => r.identity);
+  const threads = [
+    ...new Set([
+      appThreadId(accountId),
+      ...(
+        await db
+          .select({ threadId: threadAccounts.threadId })
+          .from(threadAccounts)
+          .where(and(eq(threadAccounts.accountId, accountId), eq(threadAccounts.shared, false)))
+      ).map((r) => r.threadId),
+    ]),
+  ];
+  asAppGateway(gateway)?.forget(threads);
+
+  // What would start something, then what is running.
+  const children = await db
+    .select({ threadId: subagentLinks.childThreadId })
+    .from(subagentLinks)
+    .where(inArray(subagentLinks.parentThreadId, threads));
+  const inboxes = [...threads, ...children.map((c) => c.threadId)];
+  const jobs = [
+    ...fileSchedules.idsOf(accountId),
+    ...(
+      await db
+        .select({ id: schedules.id })
+        .from(schedules)
+        .where(or(eq(schedules.accountId, accountId), inArray(schedules.threadId, threads)))
+    ).map((r) => r.id),
+  ];
+  await db
+    .delete(scheduleRuns)
+    .where(
+      or(
+        sql`${scheduleRuns.input}->>'accountId' = ${accountId}`,
+        jobs.length ? inArray(scheduleRuns.scheduleId, jobs) : sql`false`,
+      ),
+    );
+  await db
+    .delete(schedules)
+    .where(or(eq(schedules.accountId, accountId), inArray(schedules.threadId, threads)));
+  await fileSchedules.eraseAccount(accountId);
+  await db.delete(messages).where(inArray(messages.threadId, inboxes)); // nothing left to answer
+  const theirs = (input: RunInput) =>
+    input.accountId === accountId ||
+    [input.threadId, input.parentThreadId, input.childThreadId].some(
+      (t) => typeof t === 'string' && inboxes.includes(t),
+    );
+  // If the engine's records can't be reached, the rest is still erased now.
+  const failed = await history.erase(theirs).then(
+    () => null,
+    (err: unknown) => ({ err }),
+  );
+
+  // Conversation, and what was made from it.
+  await eraseMedia(db, config, accountId, threads);
+  await db.delete(threadCompactions).where(inArray(threadCompactions.threadId, inboxes));
+  await db.delete(subagentLinks).where(inArray(subagentLinks.parentThreadId, threads));
+  await db.delete(callbackEndpoints).where(inArray(callbackEndpoints.threadId, threads));
+  await db.delete(dreamState).where(eq(dreamState.id, accountId));
+  const sent = await db
+    .select({ handle: outboundDeliveries.messageHandle, more: outboundDeliveries.earlierHandles })
+    .from(outboundDeliveries)
+    .where(inArray(outboundDeliveries.threadId, threads));
+  const handles = sent.flatMap((s) => [s.handle, ...s.more]);
+  if (handles.length)
+    await db
+      .delete(outboundStatusEvents)
+      .where(inArray(outboundStatusEvents.messageHandle, handles));
+  await db.delete(outboundDeliveries).where(inArray(outboundDeliveries.threadId, threads));
+  await db.delete(tasks).where(eq(tasks.person, accountId));
+  await db.delete(appShares).where(eq(appShares.sharedBy, accountId));
+  await db.delete(apps).where(eq(apps.person, accountId));
+  await eraseAccountMemory(config, accountId);
+  rmSync(`${config.runtimeDir}/accounts/${accountSlug(accountId)}`, {
+    recursive: true,
+    force: true,
+  });
+
+  await leaveFamilies(db, config, accountId, phones);
+
+  // The cost of each call stays. Its id at OpenRouter is only needed until the price is known.
+  await db
+    .update(modelCalls)
+    .set({
+      person: ERASED_PERSON,
+      threadId: null,
+      taskId: null,
+      label: null,
+      generationId: sql`case when ${modelCalls.costUsd} is null then ${modelCalls.generationId} end`,
+    })
+    .where(
+      or(
+        inArray(modelCalls.person, [accountId, ...phones]),
+        inArray(modelCalls.threadId, inboxes),
+        jobs.length ? inArray(modelCalls.taskId, jobs) : sql`false`,
+      ),
+    );
+
+  const known = [accountId, ...phones];
+  await db.delete(accessRequests).where(inArray(accessRequests.appIdentity, known));
+  await db.delete(appDevices).where(inArray(appDevices.identity, known));
+  await db.delete(threadAccounts).where(eq(threadAccounts.accountId, accountId));
+  await db.delete(accountIdentities).where(eq(accountIdentities.accountId, accountId));
+  await refreshAccounts(db, config);
+  if (failed) throw failed.err;
+}
+
+async function eraseMedia(
+  db: Db,
+  config: SunnyConfig,
+  accountId: string,
+  threads: string[],
+): Promise<void> {
+  const uploads = await db
+    .select({ id: appMedia.id })
+    .from(appMedia)
+    .where(eq(appMedia.accountId, accountId));
+  const shown = await db
+    .select({ media: appMessages.media })
+    .from(appMessages)
+    .where(inArray(appMessages.threadId, threads));
+  const ids = new Set([
+    ...uploads.map((u) => u.id),
+    ...shown.flatMap((m) => (m.media as { id: string }[]).map(({ id }) => id)),
+  ]);
+  for (const id of ids) {
+    const path = appMediaPath(config.runtimeDir, id);
+    if (!path) continue;
+    for (const file of [posterPath(path), videoSheetPath(path), path])
+      rmSync(file, { force: true });
+  }
+  await db.delete(appMessages).where(inArray(appMessages.threadId, threads));
+  await db.delete(appMedia).where(eq(appMedia.accountId, accountId));
+}
+
+/** Leave every family. One with nobody left goes too, with what it shared. */
+async function leaveFamilies(
+  db: Db,
+  config: SunnyConfig,
+  accountId: string,
+  phones: string[],
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const left = await tx
+      .delete(familyMembers)
+      .where(eq(familyMembers.accountId, accountId))
+      .returning({ id: familyMembers.familyId });
+    for (const { id } of left) {
+      await tx.execute(sql`select 1 from ${families} where ${families.id} = ${id} for update`);
+      const [someone] = await tx
+        .select({ id: familyMembers.accountId })
+        .from(familyMembers)
+        .where(eq(familyMembers.familyId, id))
+        .limit(1);
+      if (someone) continue;
+      await eraseFamilyMemory(config, id);
+      await tx.delete(families).where(eq(families.id, id));
+    }
+    if (phones.length) await tx.delete(familyInvites).where(inArray(familyInvites.phone, phones));
+    await tx
+      .update(familyInvites)
+      .set({ invitedBy: null })
+      .where(eq(familyInvites.invitedBy, accountId));
+    await tx.update(families).set({ createdBy: null }).where(eq(families.createdBy, accountId));
+  });
+}

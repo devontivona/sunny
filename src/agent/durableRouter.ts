@@ -6,6 +6,7 @@ import type { ChannelEvent, Gateway } from '../gateway/types.js';
 import type { ConversationStore } from '../gateway/store.js';
 import { isGroupThreadId } from '../gateway/threadId.js';
 import { getLiveBus } from '../observability/live.js';
+import type { WelcomeDesk } from '../accounts/welcome.js';
 import { raceTurnWatchdog, TurnWatchdogTimeout } from './turnWatchdog.js';
 import { logger } from '../logger.js';
 
@@ -46,6 +47,21 @@ const WATCHDOG_NOTE_PARTIAL =
  *  (R7). */
 const RETRY_EXHAUSTED_NOTE =
   'Sorry — I kept hitting an error trying to answer that and had to stop. Mind trying again in a bit?';
+
+/** In front of either note when it would be the first thing someone new ever hears. */
+const WELCOME_NOTE_PREFIX = 'Hi, I’m Sunny. ';
+
+/** How long someone new may wait. The app stops showing Sunny as typing after 45 seconds, so two
+ *  tries at writing a hello, then the plain one, have to fit in that. */
+export interface WelcomeLimits {
+  attempts: number;
+  /** Per try at a hello. */
+  helloMs: number;
+  /** Silence allowed in a turn that answers their very first message. */
+  typedInactivityMs: number;
+}
+
+const DEFAULT_WELCOME: WelcomeLimits = { attempts: 2, helloMs: 18_000, typedInactivityMs: 90_000 };
 
 /** How the serial worker bounds a turn that keeps FAILING (throwing / failing to start), so a
  *  deterministically-broken turn can't spin the loop forever — each fresh run re-answers from
@@ -154,6 +170,9 @@ export class DurableTurnRouter {
     private readonly retry: TurnRetryPolicy = DEFAULT_RETRY,
     /** Quiet-period lengths (multipart-coalesce). Injectable so tests use tiny windows. */
     private readonly coalesce: CoalescePolicy = DEFAULT_COALESCE,
+    /** Says hello to someone new when a turn can't. */
+    private readonly desk: WelcomeDesk | null = null,
+    private readonly welcome: WelcomeLimits = DEFAULT_WELCOME,
   ) {}
 
   /** Record observable activity for a live run (the watchdog's signal, watchdog-activity
@@ -253,11 +272,18 @@ export class DurableTurnRouter {
         // BEFORE marking answered leaves the inbound unanswered, so this loop would otherwise spin
         // forever — each fresh run re-sends the already-delivered bubbles + burns model spend.
         let consecutiveFailures = 0;
+        let hellos = 0;
         while (await this.store.hasUnansweredInbound(threadId)) {
           // Multipart-coalesce: wait for the thread to go quiet before starting the turn, so
           // the split webhooks of one composer send land in ONE prompt window. Re-reads the
           // entry each pass — a part arriving during the wait extends it.
           await this.awaitQuiet(threadId);
+          if ((await this.desk?.waiting(threadId)) === 'alone') {
+            // Nothing to apologize for yet, so a hello that fails is simply said another way.
+            if (hellos++ < this.welcome.attempts) await this.runTurn(threadId);
+            else if (!(await this.sayHello(threadId))) break; // their next connection tries again
+            continue;
+          }
           const ok = await this.runTurn(threadId);
           if (ok) {
             consecutiveFailures = 0;
@@ -312,26 +338,45 @@ export class DurableTurnRouter {
     return this.driveTurn(threadId, run);
   }
 
+  private async sayHello(threadId: string): Promise<boolean> {
+    log.error('no turn could say hello to someone new; saying it without one', { threadId });
+    try {
+      await this.desk!.sayHello(threadId);
+      return (await this.desk!.waiting(threadId)) !== 'alone';
+    } catch (err) {
+      log.error('hello failed', { threadId, err: String(err) });
+      return false;
+    }
+  }
+
   /** Drive one (fresh or adopted) turn-run: stream bridge (live pane + typing), watchdog
    *  race, explicit abandon on timeout. Shared by `runTurn` and `adoptRun`. Returns `false`
    *  when the turn left the inbound unanswered (see {@link runTurn}). */
   private async driveTurn(threadId: string, run: TurnRunHandle): Promise<boolean> {
     const startedAt = Date.now();
+    const { turnInactivityMs, turnWatchdogMs } = this.meta;
+    const welcome = await this.desk?.waiting(threadId).catch(() => null);
     try {
+      const { helloMs, typedInactivityMs } = this.welcome;
       this.bridgeRunStream(run.runId, threadId);
       // Durable: resolves when the turn (incl. its delivery step) is done. Raced against the
       // activity-aware watchdog (watchdog-activity D2): a healthy tool-heavy turn keeps
       // running as long as its stream keeps moving; a stalled stream is caught at the
       // inactivity budget; the hard cap bounds runaway-but-active turns.
       await raceTurnWatchdog(run.returnValue, {
-        inactivityMs: this.meta.turnInactivityMs,
-        maxMs: this.meta.turnWatchdogMs,
+        inactivityMs:
+          welcome === 'alone'
+            ? helloMs
+            : welcome
+              ? Math.min(typedInactivityMs, turnInactivityMs)
+              : turnInactivityMs,
+        maxMs: welcome === 'alone' ? helloMs : turnWatchdogMs,
         lastActivityAt: () => this.runActivity.get(run.runId) ?? 0,
       });
       return true;
     } catch (err) {
       if (err instanceof TurnWatchdogTimeout) {
-        return this.abandonHungTurn(threadId, run, startedAt, err);
+        return this.abandonHungTurn(threadId, run, startedAt, err, welcome ?? null);
       }
       log.error('conversation turn-run failed', {
         threadId,
@@ -369,6 +414,7 @@ export class DurableTurnRouter {
     run: TurnRunHandle,
     startedAt: number,
     timeout: TurnWatchdogTimeout,
+    welcome: 'alone' | 'typed' | null,
   ): Promise<boolean> {
     const sentThisTurn = (this.gateway.lastSentAt?.(threadId) ?? 0) > startedAt;
     log.error('turn watchdog fired — abandoning turn-run', {
@@ -398,11 +444,15 @@ export class DurableTurnRouter {
     this.bridgeCancels.get(run.runId)?.();
     getLiveBus().finishTurn(run.runId, 'errored');
 
+    // Only a hello was lost, which the worker says again; or it was sent, and only needs recording.
+    if (welcome === 'alone') return false;
+    const prefix = welcome && !sentThisTurn ? WELCOME_NOTE_PREFIX : '';
+
     try {
       await this.gateway.stopTyping?.(threadId).catch(() => {});
       await this.gateway.send(
         threadId,
-        { text: sentThisTurn ? WATCHDOG_NOTE_PARTIAL : WATCHDOG_NOTE_NOTHING_SENT },
+        { text: prefix + (sentThisTurn ? WATCHDOG_NOTE_PARTIAL : WATCHDOG_NOTE_NOTHING_SENT) },
         { persist: true }, // history must show the loss — the next turn sees it, not a gap
       );
     } catch (err) {
@@ -453,7 +503,9 @@ export class DurableTurnRouter {
     });
     try {
       await this.gateway.stopTyping?.(threadId).catch(() => {});
-      await this.gateway.send(threadId, { text: RETRY_EXHAUSTED_NOTE }, { persist: true });
+      const first = !this.gateway.lastSentAt?.(threadId) && (await this.desk?.waiting(threadId));
+      const prefix = first ? WELCOME_NOTE_PREFIX : '';
+      await this.gateway.send(threadId, { text: prefix + RETRY_EXHAUSTED_NOTE }, { persist: true });
     } catch (err) {
       log.error('could not notify the user of the repeatedly-failing turn', {
         threadId,

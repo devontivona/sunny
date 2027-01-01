@@ -19,7 +19,7 @@ export type AppEvent =
   | { type: 'ready' };
 
 const ACTIVITY: [RegExp, string][] = [
-  [/^(recall|read_topic|memory)/, 'Checking memory'],
+  [/^(recall|read_topic|memory|set_name)/, 'Checking memory'],
   [/^task_/, 'Updating tasks'],
   [/^delegate/, 'Handing off to a helper'],
   [/^schedule|^cancel_run|^list_runs/, 'Checking schedules'],
@@ -88,6 +88,8 @@ export class LiveFolder {
         this.setTyping(true);
       }
     } else if (ev.type === 'done') {
+      // A run that failed can be reported after the one that replaces it has started.
+      if (this.runId && ev.run.runId !== this.runId) return;
       this.running = false;
       this.tasks.clear();
       this.clearDrafts();

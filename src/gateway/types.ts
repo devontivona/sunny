@@ -105,11 +105,12 @@ export interface Gateway {
    * conversation store (used by proactive/Tier-2 sends). The conversational loop
    * passes `{ persist: false }` because it rolls all of a turn's sends + scratch
    * into a single `UIMessage` turn record itself (D-MG9).
+   * `id` (the app only): send at most once under this id, whoever asks and however often.
    */
   send(
     threadId: string,
     message: OutboundMessage,
-    opts?: { persist?: boolean },
+    opts?: { persist?: boolean; id?: string },
   ): Promise<SendResult>;
 
   /** Show a typing indicator on a thread (no-op if unsupported). */

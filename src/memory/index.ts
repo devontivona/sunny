@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { readSeedFile, renderTemplate } from '../agentDir.js';
 import {
@@ -193,6 +193,21 @@ function serialize<T>(fn: () => T | Promise<T>): Promise<T> {
     () => undefined,
   );
   return next;
+}
+
+/** Erase what Sunny remembers for an account. Earlier versions stay in the state repo's history. */
+export const eraseAccountMemory = (config: SunnyConfig, accountId: string) =>
+  eraseDir(config, accountMemoryDir(config.runtimeDir, accountId));
+
+export const eraseFamilyMemory = (config: SunnyConfig, familyId: string) =>
+  eraseDir(config, familyMemoryDir(config.runtimeDir, familyId));
+
+function eraseDir(config: SunnyConfig, dir: string): Promise<void> {
+  return serialize(async () => {
+    if (!existsSync(dir)) return;
+    rmSync(dir, { recursive: true, force: true });
+    await commitState(config.runtimeDir, 'memory: erase', ['memory/']);
+  });
 }
 
 export type WriteAction = 'add' | 'replace' | 'remove';
