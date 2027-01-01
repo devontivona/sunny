@@ -92,6 +92,15 @@ export async function runScheduledJob(input: ScheduledJobInput): Promise<void> {
         sessionId: boundThreadId ?? `schedule:${input.scheduleId}`,
       },
       { trigger: 'schedule' },
+      {
+        kind: 'scheduled',
+        taskId: input.scheduleId,
+        ...(input.label ? { label: input.label } : {}),
+        ...(boundThreadId ? { threadId: boundThreadId } : {}),
+        ...(input.audience.kind !== 'nobody' && input.audience.mailbox.by === 'person'
+          ? { person: input.audience.mailbox.person }
+          : {}),
+      },
     ),
     instructions: setup.instructions,
     tools: {

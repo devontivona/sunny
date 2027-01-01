@@ -3,6 +3,7 @@ import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { openrouterModel, type OpenRouterTags } from './openrouterModel.js';
 import { mockSequenceModel, type MockResponseDescriptor } from './mockModel.js';
 import { ObservedLanguageModel, type ObserveMeta } from './observedModel.js';
+import type { SpendSource } from '../spend/record.js';
 
 export type { MockResponseDescriptor, ObserveMeta };
 
@@ -38,16 +39,22 @@ export function buildTurnModel(
   observe?: ObserveMeta,
   /** Extra OpenRouter spend tags (e.g. `trigger`); `feature` defaults to the observe functionId. */
   tags?: OpenRouterTags,
+  /** Whose work this is, for the spending record. */
+  spend?: SpendSource,
 ): LanguageModel {
   const inner =
     responses && responses.length > 0
       ? (mockSequenceModel(responses) as unknown as LanguageModelV4)
-      : openrouterModel(modelId, {
-          feature: observe?.functionId ?? 'agent-turn',
-          // Thread-scoped session: OpenRouter pins it to one provider so the prompt cache stays warm.
-          ...(observe ? { session_id: observe.sessionId } : {}),
-          ...tags,
-        });
+      : openrouterModel(
+          modelId,
+          {
+            feature: observe?.functionId ?? 'agent-turn',
+            // Thread-scoped session: OpenRouter pins it to one provider so the prompt cache stays warm.
+            ...(observe ? { session_id: observe.sessionId } : {}),
+            ...tags,
+          },
+          spend,
+        );
   return observe ? new ObservedLanguageModel(inner, observe) : inner;
 }
 

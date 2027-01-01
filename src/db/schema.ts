@@ -3,6 +3,7 @@ import {
   bigserial,
   boolean,
   date,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -452,3 +453,33 @@ export const apps = pgTable(
 );
 
 export type AppRow = typeof apps.$inferSelect;
+
+/** What each model call cost (`src/spend`). One row per call that got a response. */
+export const modelCalls = pgTable(
+  'model_calls',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    /** When the response finished, which is when it is billed. */
+    at: timestamp('at', { withTimezone: true }).notNull(),
+    /** US dollars. Null until known: a call cut off mid-answer is priced later by its id. */
+    costUsd: doublePrecision('cost_usd'),
+    generationId: text('generation_id'),
+    model: text('model').notNull(),
+    feature: text('feature').notNull(),
+    /** The rest is the `SpendSource`: 'chat' | 'subagent' | 'scheduled', or null if unknown. */
+    kind: text('kind'),
+    threadId: text('thread_id'),
+    person: text('person'),
+    taskId: text('task_id'),
+    label: text('label'),
+  },
+  (t) => [index('model_calls_at_idx').on(t.at)],
+);
+
+export type ModelCallRow = typeof modelCalls.$inferSelect;
+
+/** OpenRouter's running total for our key, read hourly: two readings say what it billed between. */
+export const spendReadings = pgTable('spend_readings', {
+  at: timestamp('at', { withTimezone: true }).primaryKey(),
+  totalUsd: doublePrecision('total_usd').notNull(),
+});

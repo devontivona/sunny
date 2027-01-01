@@ -141,6 +141,7 @@ export async function runConversation(input: ConversationInput): Promise<void> {
         sessionId: threadId,
       },
       { trigger: triggerForThread(threadId) },
+      { kind: 'chat', threadId },
     ),
     instructions: setup.instructions,
     tools: buildTools({
@@ -913,7 +914,12 @@ async function recoverDelivery(
     const { getUtilityModel } = await import('../src/agent/model.js');
     const { runBackstopPass } = await import('../src/agent/recovery.js');
     return await runBackstopPass({
-      model: getUtilityModel(rt.config, 'turn-backstop', { trigger: triggerForThread(threadId) }),
+      model: getUtilityModel(
+        rt.config,
+        'turn-backstop',
+        { trigger: triggerForThread(threadId) },
+        { kind: 'chat', threadId },
+      ),
       ownerName,
       messages,
       notes,
@@ -1057,9 +1063,12 @@ async function composeProgress(
   const { runTranslatorPass } = await import('../src/agent/translator.js');
   try {
     const update = await runTranslatorPass({
-      model: getUtilityModel(rt.config, 'progress-translator', {
-        trigger: triggerForThread(threadId),
-      }),
+      model: getUtilityModel(
+        rt.config,
+        'progress-translator',
+        { trigger: triggerForThread(threadId) },
+        { kind: 'chat', threadId },
+      ),
       subject,
       interim,
       recentUpdates,

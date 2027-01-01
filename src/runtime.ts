@@ -17,6 +17,7 @@ import { messages, scheduleRuns } from './db/schema.js';
 import { ConversationStore } from './gateway/store.js';
 import { cleanupOutbox, ensureMediaDirs } from './gateway/media.js';
 import { pruneWorkflowHistory } from './workflow/retention.js';
+import { startSpendTracking } from './spend/ledger.js';
 import { SendblueGateway } from './gateway/sendblue.js';
 import { ShortLinker } from './gateway/shortlinks.js';
 import { LoopbackGateway } from './gateway/loopback.js';
@@ -154,6 +155,7 @@ async function start(): Promise<Runtime> {
 
   const { db } = createDb(process.env.DATABASE_URL);
   await runMigrations(db);
+  startSpendTracking(db); // before anything below can resume a run that calls a model
   await initMemory(config);
   await initSkills(config);
   // The agent-data repo (runtime-home-data-split): init `~/.sunny/data/`, relocate any

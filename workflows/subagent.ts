@@ -94,6 +94,12 @@ export async function runSubagent(input: SubagentInput): Promise<void> {
         sessionId: input.parentThreadId,
       },
       { trigger: triggerForThread(input.parentThreadId) },
+      {
+        kind: 'subagent',
+        threadId: input.parentThreadId,
+        taskId: input.childThreadId,
+        ...(input.label ? { label: input.label } : {}),
+      },
     ),
     instructions: setup.instructions,
     // The child's whole toolset is its grants through the SHARED builder (D-DS5) — no
