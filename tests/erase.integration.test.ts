@@ -66,7 +66,10 @@ beforeAll(async () => {
     gateway: { driverFor: () => app } as unknown as EraseDeps['gateway'],
     fileSchedules: files,
     history: {
-      erase: async (matches) => void (runs = runs.filter((r) => !matches(r.input))),
+      erase: async (matches) => {
+        runs = runs.filter((r) => !matches(r.input));
+        return 0;
+      },
     },
   };
   (globalThis as Record<symbol, unknown>)[RUNTIME_KEY] = Promise.resolve({ ...deps, store });
@@ -434,6 +437,27 @@ describe('deleting an account', () => {
     erase: async () => {
       throw new Error('cut short');
     },
+  });
+
+  it('answers without waiting for a slow erase, which still finishes', async () => {
+    let release: ((running: number) => void) | undefined;
+    const slow = { erase: () => new Promise<number>((done) => (release = done)) };
+    expect(await deleteAccount({ ...deps, history: slow }, ada.account.id, 50)).toBe(true);
+    // Signed out already, with the erase still held up.
+    expect(await call(ada.bearer, 'GET', 'messages')).toBe(401);
+    expect(await call(ada.bearer, 'DELETE', 'account')).toBe(401);
+    expect(naming(await everything(), ada)).not.toEqual([]);
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    release!(0);
+    await vi.waitFor(async () => {
+      const left = await t.db
+        .select()
+        .from(schema.accountIdentities)
+        .where(eq(schema.accountIdentities.accountId, ada.account.id));
+      expect(left).toEqual([]);
+    });
+    await finishErasures(deps, 0);
+    expect(naming(await everything(), ada)).toEqual([]);
   });
 
   it('can be cut short anywhere, and finishes later', async () => {
