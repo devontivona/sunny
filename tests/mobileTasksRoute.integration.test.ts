@@ -23,7 +23,7 @@ it('a task written down in the app is saved and passed on to Sunny', async () =>
     config: makeConfig(),
     gateway: { driverFor: () => app },
   });
-  const token = await new AppAuth(t.db, 'test-session-secret').addDevice('iPhone', null);
+  const token = await new AppAuth(t.db, 'test-session-secret').addDevice('iPhone', 'owner');
   const reply: unknown = await handler(
     mockEvent('http://localhost/mobile/api/tasks', {
       method: 'POST',

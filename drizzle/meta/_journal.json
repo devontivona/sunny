@@ -190,6 +190,13 @@
       "when": 1798835999263,
       "tag": "0026_sign_in_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798844379643,
+      "tag": "0027_device_owner",
+      "breakpoints": true
     }
   ]
 }

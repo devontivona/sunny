@@ -225,6 +225,9 @@ export interface MemoryWriteInput {
   target?: string;
 }
 
+const MEMBER_TOPIC_MAX_CHARS = 50_000;
+const MEMBER_TOPICS_MAX = 200;
+
 export class MemoryOverflowError extends Error {
   constructor(
     public readonly file: string,
@@ -242,7 +245,7 @@ export class MemoryOverflowError extends Error {
 /**
  * Apply a memory write (add/replace/remove). No `read` action — the core is
  * already in context (D2). Capped core files error on overflow to force
- * consolidation; topic docs are unbounded.
+ * consolidation. Topic docs are unbounded for owners, and far larger than useful for members.
  */
 export function applyMemoryWrite(
   config: SunnyConfig,
@@ -257,6 +260,16 @@ export function applyMemoryWrite(
 
     const current = readIfExists(filePath);
     const next = computeNext(current, input);
+    const isMember = scope.kind === 'account' && scope.account.role === 'member';
+    if (topic && isMember) {
+      if (next.length > MEMBER_TOPIC_MAX_CHARS)
+        throw new MemoryOverflowError(label, next.length, MEMBER_TOPIC_MAX_CHARS);
+      const dir = dirname(filePath);
+      if (!existsSync(filePath) && existsSync(dir) && readdirSync(dir).length >= MEMBER_TOPICS_MAX)
+        throw new Error(
+          `there are ${MEMBER_TOPICS_MAX} topics, the most there can be. Use one of them`,
+        );
+    }
 
     if (cap !== null && next.length > cap) {
       throw new MemoryOverflowError(label, next.length, cap);

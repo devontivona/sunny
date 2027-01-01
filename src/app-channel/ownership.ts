@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { and, eq, sql } from 'drizzle-orm';
 import type { Account } from '../accounts/directory.js';
 import { scopeOf, type RunRef } from '../accounts/scope.js';
@@ -12,6 +13,34 @@ import { appMediaPath } from './media.js';
 /** Whose upload this is. What Sunny sends is theirs by being in their conversation. */
 export async function recordMedia(db: Db, accountId: string, id: string): Promise<void> {
   await db.insert(appMedia).values({ id, accountId }).onConflictDoNothing();
+}
+
+/** A member's share of the disk, in photos, videos and voice memos. Owners own the disk. */
+const MEMBER_MEDIA_BYTES = 5 * 1024 ** 3;
+
+/** Why this account can't store another file, or null if it can. */
+export async function noRoomFor(
+  db: Db,
+  config: SunnyConfig,
+  account: Account,
+): Promise<string | null> {
+  if (account.role === 'owner') return null;
+  const uploaded = await db
+    .select({ id: appMedia.id })
+    .from(appMedia)
+    .where(eq(appMedia.accountId, account.id));
+  const shown = await db
+    .select({ id: sql<string>`jsonb_array_elements(${appMessages.media})->>'id'` })
+    .from(appMessages)
+    .where(eq(appMessages.threadId, appThreadId(account.id)));
+  let bytes = 0;
+  for (const id of new Set([...uploaded, ...shown].map((m) => m.id))) {
+    const path = appMediaPath(config.runtimeDir, id);
+    if (path) bytes += statSync(path).size;
+  }
+  return bytes < MEMBER_MEDIA_BYTES
+    ? null
+    : 'There’s no room left for your photos and videos on Sunny.';
 }
 
 /**

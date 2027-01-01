@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DataUIPart } from 'ai';
 import { and, asc, desc, eq, gt, gte, isNotNull, lt } from 'drizzle-orm';
 import { accountsOf, OWNER_ACCOUNT_ID } from '../accounts/directory.js';
+import { accountOfThread } from '../accounts/threads.js';
 import { ARRIVED, claimWelcome, welcomeId, welcomeWaiting } from '../accounts/welcome.js';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
@@ -21,6 +22,7 @@ import { logger } from '../logger.js';
 import { getLiveBus } from '../observability/live.js';
 import { LiveFolder, type AppEvent } from './live.js';
 import { attachmentRef, appMediaPath, importOutbound, type AppMedia } from './media.js';
+import { noRoomFor } from './ownership.js';
 import { appPerson, appPersonOf, type AppPerson } from './people.js';
 import { sendPush } from './push.js';
 import { transcribe } from './transcribe.js';
@@ -441,6 +443,9 @@ export class AppGateway implements Gateway {
     let mediaError: string | undefined;
     if (message.attachment) {
       try {
+        const account = await accountOfThread(db, config, threadId);
+        const full = account && (await noRoomFor(db, config, account));
+        if (full) throw new Error(full);
         media = await importOutbound(config.runtimeDir, message.attachment.pathOrUrl);
       } catch (err) {
         mediaError = err instanceof Error ? err.message : String(err);

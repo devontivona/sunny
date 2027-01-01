@@ -44,7 +44,9 @@ describe('proactiveThread', () => {
   });
 
   it('uses the app only for the person who is signed in', async () => {
-    await phone({}); // paired before phones had an identity: the owner's
+    await phone({}); // says nobody's
+    expect(await route(devonText)).toBe(devonText);
+    await phone({ identity: 'owner' });
     expect(await route(devonText)).toBe(OWNER_THREAD);
     expect(await route(kateText)).toBe(kateText);
     await phone({ identity: '+15550000002' });

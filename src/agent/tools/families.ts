@@ -1,7 +1,8 @@
 import { and, desc, eq, gt, ne } from 'drizzle-orm';
 import { accountsOf, type Account, type Family } from '../../accounts/directory.js';
+import type { AppMedia } from '../../app-channel/media.js';
 import { parsePhone } from '../../app-channel/people.js';
-import { messages } from '../../db/schema.js';
+import { appMessages, messages } from '../../db/schema.js';
 import {
   createFamily,
   describeMe,
@@ -38,8 +39,17 @@ async function theyTyped(
   phone: string,
 ): Promise<boolean> {
   const rows = await db
-    .select({ senderId: messages.senderId, isOwner: messages.isOwner, text: messages.text })
+    .select({
+      senderId: messages.senderId,
+      isOwner: messages.isOwner,
+      text: messages.text,
+      app: { text: appMessages.text, media: appMessages.media },
+    })
     .from(messages)
+    .leftJoin(
+      appMessages,
+      and(eq(appMessages.id, messages.messageId), eq(appMessages.threadId, messages.threadId)),
+    )
     .where(
       and(
         eq(messages.threadId, threadId),
@@ -51,15 +61,23 @@ async function theyTyped(
     .orderBy(desc(messages.createdAt))
     .limit(50);
   const people = accountsOf(config);
-  return rows
-    .filter(
-      (r) =>
-        (people.byId(r.senderId) ?? people.byIdentity(r.senderId))?.id === account.id ||
-        // Devon's app messages carry no address of his.
-        (r.isOwner && account.id === 'owner'),
-    )
-    .flatMap((r) => r.text.match(/\+?\(?\d[\d\s().-]{6,}\d/g) ?? [])
-    .some((typed) => parsePhone(typed) === phone);
+  return (
+    rows
+      .filter(
+        (r) =>
+          (people.byId(r.senderId) ?? people.byIdentity(r.senderId))?.id === account.id ||
+          // Devon's app messages carry no address of his.
+          (r.isOwner && account.id === 'owner'),
+      )
+      // In the app, what Sunny gets can also quote a task, which Sunny may have written from anything.
+      .map((r) =>
+        r.app
+          ? [r.app.text, ...(r.app.media as AppMedia[]).map((m) => m.transcript ?? '')].join('\n')
+          : r.text,
+      )
+      .flatMap((text) => text.match(/\+?\(?\d[\d\s().-]{6,}\d/g) ?? [])
+      .some((typed) => parsePhone(typed) === phone)
+  );
 }
 
 export async function execFamily(

@@ -2,6 +2,7 @@ import { NoAccountError, signUp } from '../accounts/index.js';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
 import { logger } from '../logger.js';
+import { readJson } from '../net/jsonBody.js';
 import { AppAuth } from './auth.js';
 import { parsePhone } from './people.js';
 import { ipBucket, SignInLimits } from './signInLimits.js';
@@ -41,7 +42,10 @@ export async function signInRoute(
   try {
     const twilio = loadTwilioConfig();
     if (!twilio) return fail(503, 'Sunny can’t text codes yet: Twilio isn’t set up.');
-    const body = await readBody(req);
+    const body = ((await readJson(req, MAX_BODY_BYTES).catch(() => null)) ?? {}) as Record<
+      string,
+      unknown
+    >;
     const phone = typeof body.phone === 'string' ? parsePhone(body.phone.slice(0, 40)) : null;
     if (!phone) return fail(400, 'That doesn’t look like a phone number.');
     if (!canText(phone, deps.config.smsCountries)) return cannotText();
@@ -138,24 +142,6 @@ export function ianaTimezone(input: unknown): string | undefined {
 function deviceName(input: unknown): string {
   const name = typeof input === 'string' ? input.replace(/[^\w .,'()-]/g, '').slice(0, 40) : '';
   return name.trim() || 'iPhone';
-}
-
-/** The JSON object sent, or an empty one. Stops reading early, since anyone can send anything. */
-async function readBody(req: Request): Promise<Record<string, unknown>> {
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  if (req.body)
-    for await (const chunk of req.body as unknown as AsyncIterable<Uint8Array>) {
-      size += chunk.byteLength;
-      if (size > MAX_BODY_BYTES) return {};
-      chunks.push(chunk);
-    }
-  try {
-    const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    return body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
 }
 
 const lastTwo = (phone: string) => `…${phone.slice(-2)}`;

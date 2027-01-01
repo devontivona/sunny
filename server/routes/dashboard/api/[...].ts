@@ -33,6 +33,7 @@ import {
 import { AuthStore } from '../../../../src/dashboard/auth/store.js';
 import {
   constantTimeEqual,
+  SESSION_COOKIE,
   signSession,
   verifySession,
 } from '../../../../src/dashboard/auth/session.js';
@@ -56,7 +57,6 @@ import {
  */
 
 const log = logger('dashboard');
-const SESSION_COOKIE = 'dash_session';
 const PENDING_COOKIE = 'dash_pending';
 const STARTED_AT = Date.now();
 
