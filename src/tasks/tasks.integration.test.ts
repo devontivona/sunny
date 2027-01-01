@@ -69,6 +69,13 @@ describe('task_write', () => {
     expect(await execTaskWrite(deps, job, { title: 'Invoice due', sourceUrl })).toMatch(
       /dismissed it/,
     );
+    // One email can hold two jobs.
+    expect(
+      await execTaskWrite(deps, job, { title: 'Update the W-9', sourceUrl, separate: true }),
+    ).toMatch(/^Created/);
+    expect(
+      await execTaskWrite(deps, job, { title: 'Pay invoice', sourceUrl, separate: true }),
+    ).toMatch(/dismissed it/);
     // They can change their mind in conversation.
     expect(await execTaskWrite(deps, chat, { id, status: 'in_progress' })).toMatch(/^Updated/);
   });
@@ -88,7 +95,10 @@ describe('task_write', () => {
     expect(await getTask(tdb.db, 'owner', id)).toMatchObject({ status: 'in_progress', ask: null });
   });
 
-  it('refuses an impossible date and an empty title', async () => {
+  it('refuses an impossible date, an empty title and a source that is not a link', async () => {
+    expect(await execTaskWrite(deps, chat, { title: 'x', sourceUrl: 'email 812' })).toMatch(
+      /^ERROR/,
+    );
     expect(await execTaskWrite(deps, chat, { title: '  ' })).toMatch(/^ERROR/);
     expect(isDay('tomorrow')).toBe(false);
   });

@@ -70,6 +70,8 @@ export async function execTaskWrite(
     return 'ERROR: needs_you requires `ask`: the one thing you need them to do.';
   if (ask && status !== 'needs_you') return 'ERROR: `ask` only goes with status needs_you.';
   if (title !== undefined && !title.trim()) return 'ERROR: the title is empty.';
+  if (sourceUrl && !/^https:\/\/\S+$/.test(sourceUrl))
+    return 'ERROR: sourceUrl must be one https link.';
   const text = input.update?.trim();
   const update = text ? ({ by: 'sunny', text } as const) : undefined;
   const fields = {
@@ -100,13 +102,19 @@ export async function execTaskWrite(
     task = await updateTask(db, person.key, id, fields, update);
   } else {
     if (!title) return 'ERROR: a new task needs a title.';
-    const same = await findDuplicate(db, person.key, { title, sourceUrl });
+    const same = await findDuplicate(db, person.key, {
+      title,
+      sourceUrl: input.separate ? undefined : sourceUrl,
+    });
     if (same)
       return (
         `NOT CREATED: this is already a task: ${taskLine(same)}\n` +
         (same.status === 'dismissed'
           ? `${person.name} dismissed it, so don't suggest it again.`
-          : `Update that one by its id instead.`)
+          : `Update that one by its id instead.`) +
+        (sourceUrl && same.sourceUrl === sourceUrl && !input.separate
+          ? ` If yours is a different job from the same source, call again with separate: true.`
+          : '')
       );
     const forced = scope.unattended && status !== undefined && status !== 'suggested';
     if (forced) note = ' (as a suggestion: unattended runs can only suggest)';

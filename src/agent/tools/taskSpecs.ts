@@ -2,6 +2,11 @@ import { z } from 'zod';
 import { TASK_STATUSES } from '../../tasks/status.js';
 
 /** Task tool specs. Node-free (see `memorySpecs.ts`); the executes live in `tasks.ts`. */
+
+/** What the app can show (`FormattedText.tsx` in sunny-ios). Keep the two in step. */
+const FORMATTED =
+  'Formatted: short paragraphs with a blank line between, "- " bullets, "1. " steps, **bold** and ' +
+  '[links](https://…). Nothing else: no headings, tables, nested lists or code.';
 const list = z.object({
   id: z.string().optional().describe('One task, in full: description, source and every update.'),
   closed: z
@@ -17,7 +22,9 @@ const write = z.object({
     .optional()
     .describe(
       'The job as you understand it: the outcome, what you will do, and the facts needed. They ' +
-        'approve exactly this when they tap Start. Replaces the old one. Plain text.',
+        'approve exactly this when they tap Start. Replaces the old one. Lead with the point in one ' +
+        'or two sentences, put three or more facts or options in bullets, and end with what you ' +
+        `will do as its own paragraph. Leave out message ids and how you looked. ${FORMATTED}`,
     ),
   status: z.enum(TASK_STATUSES).optional(),
   ask: z
@@ -26,19 +33,36 @@ const write = z.object({
     .describe(
       'With status "needs_you" (required then): the ONE thing only they can do, as an ' +
         'instruction they can act on without opening anything else. "Call Dr. Lee, 555-0100, and ' +
-        'pick a morning slot", not "Scheduling".',
+        'pick a morning slot", not "Scheduling". One or two sentences; bullets only for choices. ' +
+        FORMATTED,
     ),
   source: z
     .string()
     .optional()
-    .describe('Where it came from, in a few words: "Email from Ricky", "Chat", "Heartbeat".'),
-  sourceUrl: z.string().optional().describe('A link to the source, if there is one.'),
+    .describe(
+      'Where it came from, so they recognize it. Email: sender and subject, ' +
+        '"Debbie Smith: Year-End Tax Planning". Otherwise a few words: "Chat", "Heartbeat". One ' +
+        'plain line; the app makes it a link to sourceUrl.',
+    ),
+  sourceUrl: z
+    .string()
+    .optional()
+    .describe(
+      'An https link that opens the source. An email in their mailbox always has one: get it as ' +
+        'skill:email says, never make one up.',
+    ),
+  separate: z
+    .boolean()
+    .optional()
+    .describe('Only after a refusal for having the same source: this really is a different job.'),
   update: z
     .string()
     .optional()
     .describe(
-      "Add one line to the task's log: progress, a finding, what it is waiting on. " +
-        'Say something new; never repeat an earlier line.',
+      "Add an entry to the task's log: progress, a finding, what it is waiting on. Usually one " +
+        'sentence, with the news first and no date (it is shown already). If there is more, one ' +
+        'sentence, a blank line, then bullets. Say something new; never repeat an earlier entry. ' +
+        FORMATTED,
     ),
 });
 const person = z.string().describe('Whose list: a roster name.');

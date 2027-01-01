@@ -61,8 +61,8 @@ const LIMITS = {
   description: 10_000,
   source: 120,
   sourceUrl: 2000,
-  update: 1000,
-  ask: 500,
+  update: 4000,
+  ask: 1000,
 };
 
 /** Resolve a roster name or identity (null = the owner) to whose list it is. */
@@ -129,7 +129,10 @@ export async function getTask(db: Db, person: string, id: string): Promise<Task 
   return row ? toTask(row) : null;
 }
 
-/** A task that is already this one, open or closed: same title, or the same source link. */
+/**
+ * A task that is already this one, open or closed: same title, or the same source link. One email
+ * can hold several jobs, so a caller sure this is another one leaves `sourceUrl` out.
+ */
 export async function findDuplicate(
   db: Db,
   person: string,
@@ -147,7 +150,11 @@ export async function findDuplicate(
         ),
       ),
     )
-    .orderBy(desc(tasks.updatedAt))
+    // A matching title is the surer sign.
+    .orderBy(
+      sql`lower(${tasks.title}) = lower(${clean(t.title, LIMITS.title)}) desc`,
+      desc(tasks.updatedAt),
+    )
     .limit(1);
   return row ? toTask(row) : null;
 }
