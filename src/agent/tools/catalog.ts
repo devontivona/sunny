@@ -16,6 +16,7 @@ import { createBashTools } from './bash.js';
 import { createMemoryTools } from './memory.js';
 import { TASK_TOOL_SPECS } from './taskSpecs.js';
 import { APP_TOOL_SPECS } from './appSpecs.js';
+import { WEB_TOOL_SPECS } from './webSpecs.js';
 
 /**
  * Read-only tool catalog for the dashboard (web-dashboard; the introspection
@@ -100,6 +101,7 @@ export function toolCatalog(config: SunnyConfig): ToolCatalogEntry[] {
   const broad: Record<string, ToolLike> = {
     send_image: SEND_IMAGE_SPEC,
     wait: WAIT_SPEC,
+    ...WEB_TOOL_SPECS,
     ...createMemoryTools(config, inertStore),
   };
   const ownerOnly: Record<string, ToolLike> = {

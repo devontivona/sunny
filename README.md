@@ -190,6 +190,7 @@ attenuation: a spawned run never exceeds its creator, and never holds the spawn 
 | `file_write` → file_write, file_edit | ❌ | ✅ | ✅ | ❌ | ✅ |
 | `credentials` → credential_manage | ❌ | ❌ | ✅ | ❌ | ✅ |
 | `mcp` → mcp_manage + live MCP tools | ❌ | ❌ | ✅ | ❌ | ✅ |
+| `web` → web_search, web_fetch ³ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | `schedule` → schedule_create, cancel_run | ❌ | ✅ | ✅ | never ² | never ² |
 | `delegate` → delegate_task | ❌ | ✅ | ✅ | never ² | never ² |
 
@@ -197,6 +198,9 @@ attenuation: a spawned run never exceeds its creator, and never holds the spawn 
 broadened.
 ² Anti-recursion: no preset contains the spawn grants, so no spawned run can schedule or
 delegate.
+³ For people without a shell; held by no root until roles land (`friends-and-families`). Public
+internet only. Any server-side fetch of an address that a member, a model or a page chose should go
+through `fetchPublic` in `src/net/publicFetch.ts`, never plain `fetch`.
 
 Internal callers may endow bespoke grant lists (e.g. the builtin dreaming schedule holds
 `memory_read, memory_write, bash, file_read, file_write`); rows store the resolved grants, so they stay
