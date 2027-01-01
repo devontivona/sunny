@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import type { AccountDirectory } from '../accounts/directory.js';
 import { readSeedFile } from '../agentDir.js';
 
 /**
@@ -75,8 +76,8 @@ export const ConfigSchema = z.object({
     })
     .default({ name: 'Devon', identities: [] }),
   /**
-   * Family roster (multiplayer-family D1): people who message Sunny with the SAME elevated
-   * trust tier as the owner. Each entry has a display name and one or more stable identities
+   * The other owners: equals of `owner`, with everything that gives (see src/accounts). People
+   * who sign up in the app are members and are not listed here. Each entry has a display name and one or more stable identities
    * (phone/email), matched with the same normalization as `owner`. Shaped generally so a
    * future lower-trust `friend` tier is a data change, not a schema change. Identity here is
    * the channel-stable address — no cryptographic pairing yet (that lands in security-permissions).
@@ -195,6 +196,8 @@ export const ConfigSchema = z.object({
 export type SunnyConfig = z.infer<typeof ConfigSchema> & {
   /** Absolute path to the runtime dir (`~/.sunny`), injected at load time. */
   runtimeDir: string;
+  /** Everyone who may use Sunny, loaded from the database. Read it with `accountsOf(config)`. */
+  accounts?: AccountDirectory;
 };
 
 /** Resolve the runtime dir (`~/.sunny`, overridable via SUNNY_HOME). A plain
