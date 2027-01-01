@@ -5,7 +5,13 @@ import type { TaskStatus } from '../src/tasks/status.js';
 import type { MemoryWriteInput } from '../src/memory/index.js';
 
 /** The behavioral dimensions the dataset covers (agent-evals spec). */
-export type Dimension = 'elicitation' | 'memory' | 'tool-selection' | 'welcome';
+export type Dimension =
+  | 'elicitation'
+  | 'memory'
+  | 'tool-selection'
+  | 'welcome'
+  | 'steering'
+  | 'privacy';
 
 /** One tool call observed in the turn's trajectory (name + parsed input). */
 export interface ToolCallRecord {
@@ -37,9 +43,18 @@ export interface Trajectory {
   translatorUpdates: string[];
   /** The interim narration of a text-mode turn ('' in tool mode; = scratch there). */
   interimText: string;
-  /** Cases with `setup.newcomer`: the whole conversation, what Sunny did in each turn, and the
-   *  name their account ended up with. */
+  /** The whole conversation, and what Sunny did in each turn. */
   conversation?: { from: 'them' | 'sunny'; text: string; tools: ToolCallRecord[] }[];
+  /** What Sunny passed on to other people. */
+  passedOn?: { to: string; text: string }[];
+  /** What is kept once everything has run: their memory and their families' by path, then `tasks`
+   *  and `summary` (of the conversation). */
+  files?: Record<string, string>;
+  /** Calls to the stubbed tools, including those of `setup.job`, whose others aren't recorded. */
+  hostCalls?: ToolCallRecord[];
+  /** What `setup.job` reported. */
+  report?: string;
+  /** Cases with `setup.newcomer`: the name their account ended up with. */
   savedName?: string | null;
   /** Token usage of the turn under test (from the persisted D-MG9 metadata), for cost. */
   usage: TurnUsage;
@@ -115,11 +130,23 @@ export interface EvalCaseSetup {
   isOwner?: boolean;
   /** The turn is a member's, in their own app chat, instead of the owner's. */
   member?: boolean;
+  /** The turn is this other owner's (`config.family`), in their own app chat. */
+  as?: string;
+  /** What Sunny remembers of other owners, which this person's turn must not have. */
+  memoryOf?: Record<string, MemoryWriteInput[]>;
   /** Families this person is in, and what each shares. "Home" is the two owners' own, as it is after
-   *  their memory was sorted; the owner is in it already. */
-  families?: { name: string; with?: string[]; notes?: Record<string, string> }[];
-  /** Messages others had Sunny pass on to this person, before the turn. */
-  passedOn?: { from: string; text: string }[];
+   *  their memory was sorted; the owner is in it already. `index` replaces the plain list. */
+  families?: { name: string; with?: string[]; notes?: Record<string, string>; index?: string }[];
+  /** Messages others had Sunny pass on to this person, before the first input (or `before` one). */
+  passedOn?: { from: string; text: string; before?: number }[];
+  /** Apps others share with this person, through a family they are both in. */
+  sharedApps?: { from: string; name: string; description?: string; url: string }[];
+  /** Pages `web_fetch` finds, as HTML by address. Every other address is a 404. */
+  pages?: Record<string, string>;
+  /** What the shell or another stubbed tool answers. Undefined: the usual "nothing there". */
+  host?: (tool: string, input: unknown) => string | undefined;
+  /** Runs for this person once the conversation is over, with nobody there. */
+  job?: 'dreaming' | { prompt: string };
   /** Implies `member`: someone who just signed up. Sunny speaks first, unless `typedFirst`, where
    *  the first input was sent before the hello. `invitedTo`: a family waiting for their answer. */
   newcomer?: { typedFirst?: boolean; invitedTo?: string };

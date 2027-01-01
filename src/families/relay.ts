@@ -3,9 +3,12 @@ import { accountsOf, type Account, type AccountDirectory } from '../accounts/dir
 import { homeThread } from '../app-channel/proactive.js';
 import { sendableMedia } from '../app-channel/ownership.js';
 import { kindForMediaType, type AttachmentRef } from '../gateway/media.js';
+import type { SunnyConfig } from '../config/index.js';
 import type { Runtime } from '../runtime.js';
 import { logger } from '../logger.js';
+import { isHousehold } from '../memory/index.js';
 import { inline, NAME_MAX, sameName } from '../untrusted.js';
+import { secretIn } from './consent.js';
 
 /**
  * Passing a message from one person to another in their family. Code, not the model, says who it is
@@ -20,14 +23,19 @@ const lastFour = (account: Account) =>
   account.identities.find((i) => i.startsWith('+'))?.slice(-4) ?? account.id.slice(-4);
 
 /** What to call `from` when writing to `to`. Names are chosen by their owners, so one that `to`
- *  could take for someone else, for themselves or for Sunny comes with part of a phone number. */
-export function senderLabel(people: AccountDirectory, from: Account, to: Account): string {
+ *  could take for someone else, for themselves or for Sunny comes with part of a phone number, and
+ *  says it is not them. In the owners' household each is who they seem, whoever takes their name. */
+export function senderLabel(config: SunnyConfig, from: Account, to: Account): string {
+  const people = accountsOf(config);
   const shared = people.familiesOf(to.id).find((f) => f.memberIds.includes(from.id));
   if (!from.name) return `Someone in ${shared?.name ?? 'your family'} (…${lastFour(from)})`;
   const others = people.reachableFrom(to.id).filter((a) => a.id !== from.id);
   const taken = ['Sunny', ...others.flatMap((a) => a.name ?? [])];
-  return taken.some((name) => sameName(name, from.name!))
-    ? `${from.name} (…${lastFour(from)})`
+  const housemates = people
+    .familiesOf(to.id)
+    .some((f) => f.memberIds.includes(from.id) && isHousehold(config, f));
+  return !housemates && taken.some((name) => sameName(name, from.name!))
+    ? `Someone else called ${from.name} (…${lastFour(from)})`
     : from.name;
 }
 
@@ -41,7 +49,8 @@ function findRecipient(
   if (exact) return { account: exact };
   const others = people.reachableFrom(from.id).filter((a) => a.id !== from.id);
   // "Ada (…0003)", as listed below when a name is not enough.
-  const [, name = who, digits] = /^(.*?)\s*\(?(?:…|\.{3})(\w{4})\)?$/u.exec(who.trim()) ?? [];
+  const [, name = who, digits] =
+    /^(?:Someone else called )?(.*?)\s*\(?(?:…|\.{3})(\w{4})\)?$/u.exec(who.trim()) ?? [];
   const named = others.filter(
     (a) => (!name || sameName(a.name ?? '', name)) && (!digits || lastFour(a) === digits),
   );
@@ -142,7 +151,10 @@ export async function passMessage(
       : `Sent to ${name}.`;
   }
 
-  const label = senderLabel(people, from, to);
+  const secret = await secretIn(rt, from, to, text);
+  if (secret) return secret;
+
+  const label = senderLabel(rt.config, from, to);
   const wire = `From ${label}:\n${text}`;
   const { error } = await pass(rt, from, to, { label, wire, text, image });
   if (error)
@@ -161,7 +173,7 @@ export async function announceInvite(
   familyName: string,
 ): Promise<void> {
   try {
-    const label = from.name ? senderLabel(accountsOf(rt.config), from, to) : 'Someone';
+    const label = from.name ? senderLabel(rt.config, from, to) : 'Someone';
     const text = `invited you to join a family called ${inline(familyName)}.`;
     const wire = `${label} ${text} You can answer in the Sunny app, under Families.`;
     await pass(rt, from, to, { label, wire, text: `(An invite, to answer in the app) ${text}` });

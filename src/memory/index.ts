@@ -274,6 +274,7 @@ export function applyMemoryWrite(
     if (cap !== null && next.length > cap) {
       throw new MemoryOverflowError(label, next.length, cap);
     }
+    if (filePath === paths.SUNNY) refuseOwnersNames(config, scope, current, next);
 
     mkdirSync(join(filePath, '..'), { recursive: true });
     writeFileSync(filePath, next, { mode: 0o644 });
@@ -290,6 +291,29 @@ export function applyMemoryWrite(
     const reminder = also ? `; ${also} exists too, and is where household facts go` : '';
     return `ok: ${input.action} on ${label} (${next.length} chars)${indexNote}${reminder}`;
   });
+}
+
+/**
+ * Every owner's Sunny reads the one SUNNY file, so a rule about one of them there tells the others
+ * ("when Devon plans a surprise…"). What it names already stays.
+ */
+function refuseOwnersNames(config: SunnyConfig, scope: Scope, current: string, next: string) {
+  if (scope.kind === 'account' && scope.account.role !== 'owner') return;
+  const owners = accountsOf(config)
+    .all()
+    .filter((a) => a.role === 'owner' && a.name);
+  if (owners.length < 2) return;
+  const before = new Set(current.split('\n'));
+  const added = next.split('\n').filter((line) => !before.has(line));
+  const words = (line: string): string[] => line.toLowerCase().match(/\p{L}+/gu) ?? [];
+  const named = owners.find((a) =>
+    added.some((line) => words(line).includes(words(a.name!)[0] ?? '')),
+  );
+  if (named)
+    throw new Error(
+      `SUNNY is read for every owner, so it can't say anything about ${named.name}. Put how to ` +
+        `work with them in USER, or write a rule that fits everyone and gives nothing away`,
+    );
 }
 
 /** Whether INDEX already carries a routing line for a topic slug — a token-boundary match,
