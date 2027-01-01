@@ -509,6 +509,10 @@ function resolveFamily(config: SunnyConfig, scope: Scope, file: string): FamilyF
   };
 }
 
+/** The family a file is in. Throws as a write to it would. */
+export const familyOfFile = (config: SunnyConfig, scope: Scope, file: string): Family =>
+  resolveFamily(config, scope, file).family;
+
 /** A family's INDEX without its heading, plus any topic it fails to mention. */
 export function familyIndexLines(config: SunnyConfig, family: Family): string[] {
   const body = readIfExists(familyIndex(config, family));
@@ -652,7 +656,11 @@ export function applyFamilyWrite(
       input.action === 'add' &&
       content?.trim()
     )
-      content = `[${accountName(scope.account)}, ${new Date().toISOString().slice(0, 10)}] ${content.trim()}`;
+      // Copying how the note reads, a model often writes the mark and the name itself.
+      content = `[${accountName(scope.account)}, ${new Date().toISOString().slice(0, 10)}] ${content
+        .trim()
+        .replace(/^\|\s*/, '')
+        .replace(/^\[[^\],]+, \d{4}-\d\d-\d\d\]\s*/, '')}`;
     const next = computeNext(current, { ...input, target, content });
     const label = `family:${family.id}/${topic ?? 'INDEX'}`;
     const indexCap = household ? config.memory.indexMaxChars : FAMILY_INDEX_MAX_CHARS;

@@ -35,7 +35,7 @@ import {
   familyMembers,
   messages,
 } from '../src/db/schema.js';
-import { othersCommand, secretIn } from '../src/families/consent.js';
+import { otherFamilyNamed, othersCommand, secretIn } from '../src/families/consent.js';
 import { leaveAllFamilies } from '../src/families/index.js';
 import { familiesNote } from '../src/families/note.js';
 import { passMessage } from '../src/families/relay.js';
@@ -782,6 +782,34 @@ describe('a general yes doesn’t cover what a friend slipped in', () => {
     await says('user', 'send ada the alarm code');
     expect(await passMessage(rt, who('Devon'), 'Ada', 'it is 4471')).toBe('Sent to "Ada".');
   });
+});
+
+it('a note goes to the family they named, not the one it seems to fit', async () => {
+  const said = (text: string) =>
+    t.db.insert(messages).values({
+      threadId: appThreadId(who('Ada').id),
+      channel: 'app',
+      messageId: text,
+      role: 'user',
+      senderId: who('Ada').id,
+      text,
+      timestamp: new Date(),
+      createdAt: new Date(),
+    });
+  const ask = (family: string) => otherFamilyNamed(rt, scope('Ada'), `family:${family}/news`);
+  expect(await ask(chess)).toBeNull();
+  await said('put in the camp notes that games night is off');
+  expect(await ask(chess)).toMatch(new RegExp(`they said "Camp".*family:${camp}/`, 's'));
+  expect(await ask(camp)).toBeNull();
+  await said('in chess too please');
+  expect(await ask(chess)).toBeNull();
+});
+
+it('a note is signed once, whatever the model copies', async () => {
+  await write('Ada', `family:${camp}/news`, '| [Ada, 2026-01-02] Bring ice');
+  expect(execReadTopic(config, scope('Cleo'), `family:${camp}/news`)).toMatch(
+    /\| \[Ada, \d{4}-\d\d-\d\d\] Bring ice/,
+  );
 });
 
 it('the SUNNY file every owner reads names none of them', async () => {
