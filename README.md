@@ -70,6 +70,9 @@ sudo apt install -y ripgrep jq fd-find gh tmux   # or user-local static binaries
                        # then make sure the sunny SERVICE's PATH includes them (the devbox cmd's
                        # exported PATH), not just your login shell.
 
+# Optional: voice memos in the iOS app are transcribed on this machine (model: ~670 MB).
+scripts/setup-transcription.sh
+
 # 3. Preflight — checks env, host CLIs, git auth, DB, and WDK tables with remediation hints
 npm run doctor
 #    (DB provisioning is automatic: app migrations AND WDK world tables apply on first boot.)

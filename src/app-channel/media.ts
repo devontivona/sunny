@@ -28,26 +28,33 @@ import {
 const run = promisify(execFile);
 
 /**
- * Photos and videos for the Sunny app. Every file (either direction) lives under `media/app/` as
- * `<32-hex>.<ext>` with a JPEG `<id>.poster.jpg` beside it. The file name IS the media id, so the
+ * Photos, videos and voice memos for the Sunny app. Every file (either direction) lives under `media/app/` as
+ * `<32-hex>.<ext>`, with a JPEG `<id>.poster.jpg` beside it unless it is audio. The file name IS the media id, so the
  * authenticated media route needs no lookup table, and a strict pattern rules out traversal.
  */
 export interface AppMedia {
   id: string;
-  kind: 'image' | 'video';
+  kind: 'image' | 'video' | 'audio';
   mediaType: string;
   name: string;
   width: number;
   height: number;
-  /** Seconds (video only). */
+  /** Seconds (video and audio). */
   duration?: number;
+  /** Audio: how loud it is over time, 0 to 1, for drawing it. */
+  levels?: number[];
+  /** Audio: what is said in it ('' = no words). Missing until it has been worked out. */
+  transcript?: string;
+  /** Audio: working that out failed. Sending the message again retries. */
+  untranscribed?: true;
 }
 
 /** Cloudflare rejects bodies over 100 MB; stop just short with a readable error. */
 export const MAX_UPLOAD_BYTES = 95 * 1024 * 1024;
 
 const ID = /^[a-f0-9]{32}\.[a-z0-9]{1,8}$/;
-const SUPPORTED = /^(image\/(jpeg|png|gif|webp|heic|heif)|video\/(mp4|quicktime|x-m4v))$/;
+const SUPPORTED =
+  /^(image\/(jpeg|png|gif|webp|heic|heif)|video\/(mp4|quicktime|x-m4v)|audio\/(mp4|x-m4a))$/;
 
 export class UnsupportedMediaError extends Error {}
 
@@ -94,9 +101,14 @@ export function newMediaPath(runtimeDir: string, mediaType: string): string {
 export async function finishMedia(stored: string, name: string): Promise<AppMedia> {
   const path = trustContents(stored);
   const mediaType = contentTypeForName(path);
-  const kind = kindForMediaType(mediaType) === 'video' ? 'video' : 'image';
+  const kind = kindForMediaType(mediaType) as AppMedia['kind'];
+  const id = path.split('/').pop()!;
   const poster = posterPath(path);
   try {
+    if (kind === 'audio') {
+      const { duration } = await probe(path, 'a');
+      return { id, kind, mediaType, name, width: 0, height: 0, duration };
+    }
     let duration: number | undefined;
     if (kind === 'video') {
       duration = (await probe(path)).duration;
@@ -128,7 +140,7 @@ export async function finishMedia(stored: string, name: string): Promise<AppMedi
     const [width, height] = stdout.trim().split(' ').map(Number);
     if (!width || !height) throw new Error('no dimensions');
     return {
-      id: path.split('/').pop()!,
+      id,
       kind,
       mediaType,
       name,
@@ -161,14 +173,17 @@ function trustContents(path: string): string {
 
 const SCALE = "scale='min(1280,iw)':-2";
 
-async function probe(path: string): Promise<{ duration: number; codec: string }> {
+async function probe(
+  path: string,
+  stream: 'v' | 'a' = 'v',
+): Promise<{ duration: number; codec: string }> {
   const { stdout } = await run(
     'ffprobe',
     [
       '-v',
       'error',
       '-select_streams',
-      'v:0',
+      `${stream}:0`,
       '-show_entries',
       'stream=codec_name:format=duration',
       '-of',
@@ -182,7 +197,7 @@ async function probe(path: string): Promise<{ duration: number; codec: string }>
     format?: { duration?: string };
   };
   const codec = out.streams?.[0]?.codec_name;
-  if (!codec) throw new Error('no video stream');
+  if (!codec) throw new Error(`no ${stream} stream`);
   return { codec, duration: Number(out.format?.duration) || 0 };
 }
 

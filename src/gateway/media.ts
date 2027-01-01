@@ -104,6 +104,8 @@ const EXT_BY_TYPE: Record<string, string> = {
   'video/mp4': 'mp4',
   'video/quicktime': 'mov',
   'video/x-m4v': 'm4v',
+  'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a',
 };
 
 const TYPE_BY_EXT: Record<string, string> = {
@@ -121,6 +123,7 @@ const TYPE_BY_EXT: Record<string, string> = {
   m4v: 'video/x-m4v',
   webm: 'video/webm',
   mkv: 'video/x-matroska',
+  m4a: 'audio/mp4',
 };
 
 /**

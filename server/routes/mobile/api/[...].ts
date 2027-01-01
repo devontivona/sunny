@@ -31,7 +31,7 @@ import {
 } from '../../../../src/tasks/index.js';
 import { isDay, isTaskAction, type TaskAction } from '../../../../src/tasks/status.js';
 import { listApps } from '../../../../src/apps/index.js';
-import { contentTypeForName } from '../../../../src/gateway/media.js';
+import { contentTypeForName, kindForMediaType } from '../../../../src/gateway/media.js';
 import { sendblueDmThreadId } from '../../../../src/gateway/threadId.js';
 import { logger } from '../../../../src/logger.js';
 import { getRuntime } from '../../../../src/runtime.js';
@@ -311,15 +311,19 @@ function taskInput(body: unknown): { id?: string; fields: TaskFields } | string 
 /** Keep only known fields, with safe types: this is client input that gets stored and re-served. */
 function cleanMedia(m: AppMedia): AppMedia {
   const mediaType = contentTypeForName(m.id);
+  const kind = kindForMediaType(mediaType) as AppMedia['kind'];
   const size = (n: unknown) => Math.min(Math.max(Math.round(Number(n)) || 1, 1), 20_000);
   return {
     id: m.id,
-    kind: mediaType.startsWith('video/') ? 'video' : 'image',
+    kind,
     mediaType,
     name: String(m.name ?? 'attachment').slice(0, 120),
-    width: size(m.width),
-    height: size(m.height),
+    width: kind === 'audio' ? 0 : size(m.width),
+    height: kind === 'audio' ? 0 : size(m.height),
     ...(Number(m.duration) > 0 ? { duration: Number(m.duration) } : {}),
+    ...(kind === 'audio' && Array.isArray(m.levels)
+      ? { levels: m.levels.slice(0, 100).map((n) => Math.min(Math.max(Number(n) || 0, 0), 1)) }
+      : {}),
   };
 }
 

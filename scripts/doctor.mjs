@@ -49,6 +49,9 @@ if (process.env.SHORT_LINK_BASE_URL) {
   check(`snny: ${process.env.SHORT_LINK_BASE_URL}/health reachable`, false, healthOk, 'public route is dark — check the tunnel unit, Cloudflare DNS, and that the service is up');
 }
 
+// --- voice memos (Sunny app) ---------------------------------------------------
+check('voice memos: speech model', false, existsSync(join(runtimeDir, 'models/parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx')), 'voice memos from the app cannot be transcribed; run scripts/setup-transcription.sh');
+
 // --- owner identity ----------------------------------------------------------
 let ownerOk = false;
 try {
