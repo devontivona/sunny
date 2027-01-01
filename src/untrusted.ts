@@ -68,7 +68,7 @@ export const RELAY_SENDER = 'relay';
 
 /** The stored part. `text` is exactly what they wrote; who it is from was decided by code. */
 export interface Relay {
-  from: { id: string; name: string };
+  from: { name: string };
   text: string;
 }
 

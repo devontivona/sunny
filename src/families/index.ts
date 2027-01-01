@@ -235,7 +235,7 @@ export async function invite(
   return { tell: told ? null : account, familyName: family.name };
 }
 
-/** Take back an invite nobody has accepted: by whoever sent it, or an owner in that family. */
+/** Take back an invite nobody has accepted. Anyone in the family may. */
 export async function cancelInvite(
   deps: FamilyDeps,
   actor: Account,
@@ -251,12 +251,10 @@ export async function cancelInvite(
     if (!(await lockFamily(tx, found.familyId)) || !(await isMember(tx, found.familyId, actor.id)))
       throw missing;
     const [row] = await tx
-      .select({ status: familyInvites.status, invitedBy: familyInvites.invitedBy })
+      .select({ status: familyInvites.status })
       .from(familyInvites)
       .where(eq(familyInvites.id, inviteId))
       .for('update');
-    if (row?.invitedBy !== actor.id && actor.role !== 'owner')
-      throw new FamilyError(403, 'Only the person who sent it can cancel it.');
     if (row?.status === 'cancelled') return; // a second tap
     // A no still looks like it is waiting, and can be taken back like one that is.
     if (row?.status !== 'pending' && row?.status !== 'declined') throw missing;

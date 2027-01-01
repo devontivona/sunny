@@ -124,7 +124,7 @@ export async function runEvalCase(
   const sender = member
     ? { channel: 'app' as const, senderId: member.id, senderName: member.name ?? undefined }
     : {};
-  const people = await seedFamilies(tdb.db, config, member?.id ?? OWNER_ACCOUNT_ID, c.setup);
+  await seedFamilies(tdb.db, config, member?.id ?? OWNER_ACCOUNT_ID, c.setup);
   const store = new ConversationStore(tdb.db, config.recentWindowSize);
   const gateway = new FakeGateway();
   if (newcomer) {
@@ -205,7 +205,7 @@ export async function runEvalCase(
       await store.appendRelay(threadId, {
         messageId: `passed-on-${i}`,
         channel: threadId.startsWith('app:') ? 'app' : 'imessage',
-        relay: { from: { id: people.get(from) ?? from, name: from }, text },
+        relay: { from: { name: from }, text },
         wire: `From ${from}:\n${text}`,
         files: [],
       });
@@ -278,13 +278,13 @@ export async function runEvalCase(
   }
 }
 
-/** Put the case's families in place. Returns everyone made for them, by name. */
+/** Put the case's families in place, with everyone in them. */
 async function seedFamilies(
   db: TestDb['db'],
   config: SunnyConfig,
   personId: string,
   setup: EvalCase['setup'],
-): Promise<Map<string, string>> {
+): Promise<void> {
   const ids = new Map<string, string>();
   for (const [n, family] of (setup?.families ?? []).entries()) {
     const isHome = family.name === HOME_FAMILY.name;
@@ -314,7 +314,6 @@ async function seedFamilies(
     }
   }
   await refreshAccounts(db, config);
-  return ids;
 }
 
 /** Render the full stored window + graded-turn verdict to EVAL_DUMP_DIR (one md per run). */

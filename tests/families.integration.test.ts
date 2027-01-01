@@ -415,16 +415,12 @@ describe('taking an invite back', () => {
   const waiting = async (name: Name, family = camp) =>
     (await me(name)).families.find((f: { id: string }) => f.id === family).invites;
 
-  it('is for whoever sent it, or an owner in that family', async () => {
+  it('is for anyone in the family, and nobody else', async () => {
     const [dans] = await waiting('Ada');
     expect(dans).toEqual({ id: expect.any(String), phone: PHONES.Dan });
-    expect(await cancel('Cleo', dans.id)).toEqual({
-      status: 403,
-      body: { error: 'Only the person who sent it can cancel it.' },
-    });
     for (const name of NOT_IN_CAMP) expect((await cancel(name, dans.id)).status).toBe(404);
     expect((await me('Dan')).invites).toHaveLength(1);
-    expect((await cancel('Ada', dans.id)).status).toBe(200);
+    expect((await cancel('Cleo', dans.id)).status).toBe(200);
     expect((await cancel('Ada', dans.id)).status).toBe(200); // a second tap
     expect(await waiting('Ada')).toEqual([]);
     expect((await me('Dan')).invites).toEqual([]);

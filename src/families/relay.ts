@@ -97,7 +97,7 @@ async function pass(
     .appendRelay(threadId, {
       messageId: sent?.messageId || randomUUID(),
       channel: threadId.startsWith('app:') ? 'app' : 'imessage',
-      relay: { from: { id: from.id, name: message.label }, text: message.text },
+      relay: { from: { name: message.label }, text: message.text },
       wire: message.wire,
       files,
     })
