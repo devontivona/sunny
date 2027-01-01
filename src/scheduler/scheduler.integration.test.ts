@@ -217,12 +217,31 @@ describe('scheduler ticker (integration)', () => {
     expect(dream!.prompt).toContain('dreaming skill');
   });
 
-  it('the repo spending builtin reports to the owner and holds only bash', () => {
+  it('the repo spending builtin is a daily code job, which only a builtin can be', () => {
     const spending = loadBuiltinSchedules().find((d) => d.name === 'spending');
-    expect(spending!.cron).toBe('30 8 * * *');
-    expect(spending!.audience).toBeUndefined(); // absent = the owner's own conversation
-    expect(spending!.authority).toEqual(['bash']);
-    expect(spending!.prompt).toContain('src/cli/index.ts spend report');
+    expect(spending).toMatchObject({ cron: '30 8 * * *', audience: undefined, run: 'spending' });
+    expect(spending!.authority).toBeUndefined();
+
+    const dir = standingSchedulesDir(runtimeDir);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'mine.md'), '---\ncron: "0 9 * * *"\nrun: spending\n---\nMine.');
+    const registry = FileScheduleRegistry.load({ runtimeDir, threadId: OWNER_THREAD, timezone: TZ });
+    expect(registry.list().map((s) => s.label)).toEqual(['dreaming', 'spending']);
+  });
+
+  it('hands a code job to its runner every tick, never to a model', async () => {
+    const registry = FileScheduleRegistry.load({ runtimeDir, threadId: OWNER_THREAD, timezone: TZ });
+    const dispatched: ScheduleRow[] = [];
+    const checked: string[] = [];
+    startScheduler({
+      db: tdb.db,
+      files: { list: () => registry.list().filter((s) => s.run) },
+      dispatch: async (s) => void dispatched.push(s),
+      codeJobs: { check: async (s) => void checked.push(s.label!) },
+    });
+    await advanceTimersByTimeAsync(120_000);
+    expect(checked).toEqual(['spending', 'spending', 'spending']);
+    expect(dispatched).toEqual([]);
   });
 
   it('file schedule ids are deterministic per (class, name); resolution fills machine fields', () => {

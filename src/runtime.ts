@@ -8,6 +8,7 @@ import { reportToParent } from './agent/delegation.js';
 import { readRunHealth } from './agent/runHealth.js';
 import { readRunTrail } from './agent/runTrail.js';
 import { listTurnsInFlight, type TurnInFlight } from './agent/turnsInFlight.js';
+import { CodeJobRunner } from './scheduler/codeJobs.js';
 import { ScheduledRunSupervisor } from './scheduler/runSupervisor.js';
 import { mkdirSync } from 'node:fs';
 import { loadConfig, scratchDir, type SunnyConfig } from './config/index.js';
@@ -413,6 +414,14 @@ async function start(): Promise<Runtime> {
     startScheduler({
       db,
       files: fileSchedules,
+      codeJobs: new CodeJobRunner({
+        db,
+        config,
+        send: async (schedule, text) => {
+          const threadId = await proactiveThread({ config, db, gateway }, schedule.threadId);
+          await gateway.send(threadId, { text }, { persist: true });
+        },
+      }),
       dispatch: async (schedule, runId) => {
         await scheduledRuns.dispatch({
           scheduleId: schedule.id,
