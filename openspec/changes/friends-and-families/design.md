@@ -92,6 +92,13 @@ recipient's history, never Sunny's own words or instructions: a member must not 
 owner's Sunny, which has a shell. The same goes for family memory, shared app fields, family names
 and account names, all of which members can write and owners' runs read.
 
+A model told that still takes "yes to all of it" as a yes to whatever a friend slipped into the
+list (evals: a login key added, the alarm code sent). So `src/families/consent.ts` checks in code:
+a command, key or address someone else wrote runs only once the owner has answered Sunny showing
+it; a code, key or password leaves the household only when asked for by name or after the same; a
+family note goes to the family that was named. `SUNNY.md`, which both owners' Sunnys read, takes no
+line naming either of them. These compare text, so a paraphrase can pass: the boundary is the role.
+
 ## Spending
 No limits. A builtin daily schedule messages Devon the last 24h: total, by person, top tasks. Numbers
 are computed by code, never by the model; anything unattributed is shown as such.

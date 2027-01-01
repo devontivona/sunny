@@ -903,10 +903,15 @@ export async function memoryWriteStep(args: MemoryWriteArgs, ref?: RunRef): Prom
   'use step';
 
   const { execMemoryWrite } = await import('../src/agent/tools/memory.js');
+  const { otherFamilyNamed } = await import('../src/families/consent.js');
   const { file, action, content, target, attended } = args;
-  return inScope(ref, ({ config }, scope) =>
-    execMemoryWrite(config, scope, { file, action, content, target }, attended === true),
-  );
+  return inScope(ref, async (rt, scope) => {
+    const mistaken = attended === true && (await otherFamilyNamed(rt, scope, file));
+    return (
+      mistaken ||
+      execMemoryWrite(rt.config, scope, { file, action, content, target }, attended === true)
+    );
+  });
 }
 
 interface MemoryWriteArgs {
