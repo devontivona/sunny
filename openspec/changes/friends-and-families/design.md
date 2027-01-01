@@ -72,6 +72,12 @@ name; answers go to memory and `accounts.name`. Skippable. Never for Devon or Ka
 `POST families {name}`; `POST families/:id {name}`; `POST families/:id/invites {phone}`;
 `POST invites/:id {accept}`; `POST families/:id/leave`; `POST apps/:id/share {familyId, shared}`.
 
+`GET apps`: each app also has `familyIds: string[]` (families it is shared with that the viewer is in)
+and, when it is someone else's, `owner: {id, name}`. Sunny's notes on an app are never returned.
+
+`POST auth/verify` errors, all `{error}` text shown as is: 410 code expired, 429 too many tries, 503
+service down, other 4xx wrong code.
+
 ## Spending
 No limits. A builtin daily schedule messages Devon the last 24h: total, by person, top tasks. Numbers
 are computed by code, never by the model; anything unattributed is shown as such.
