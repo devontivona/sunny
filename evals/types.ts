@@ -109,6 +109,8 @@ export interface EvalCaseSetup {
   /** Config overrides (e.g. a small `recentWindowSize` to push an archive out of window). */
   config?: Partial<SunnyConfig>;
   isOwner?: boolean;
+  /** The turn is a member's, in their own app chat, instead of the owner's. */
+  member?: boolean;
   isGroup?: boolean;
 }
 

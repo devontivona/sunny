@@ -1,5 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
@@ -261,6 +264,32 @@ describe('media', () => {
       attachment: { pathOrUrl: bad, required: true },
     });
     expect(r.mediaError).toBeTruthy();
+    expect(await app.history(OWNER_THREAD, 10)).toEqual([]);
+  });
+
+  it('never lets what is being sent make this host open something else', async () => {
+    const hits: string[] = [];
+    const server = createServer((req, res) => {
+      hits.push(req.url!);
+      res.end('private');
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const here = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const real = join(dir, 'real.mp4');
+    makeVideo(real);
+    const playlist = join(dir, 'list.mp4');
+    writeFileSync(playlist, `#EXTM3U\n#EXTINF:2,\n${here}/segment\n#EXTINF:2,\n${real}\n`);
+    const concat = join(dir, 'concat.mp4');
+    writeFileSync(concat, `ffconcat version 1.0\nfile ${real}\n`);
+    for (const pathOrUrl of [`${here}/a.png`, 'http://[::1]/a.png', playlist, concat]) {
+      const r = await app.send(OWNER_THREAD, {
+        text: '',
+        attachment: { pathOrUrl, required: true },
+      });
+      expect(r.mediaError, pathOrUrl).toBeTruthy();
+    }
+    server.close();
+    expect(hits).toEqual([]);
     expect(await app.history(OWNER_THREAD, 10)).toEqual([]);
   });
 

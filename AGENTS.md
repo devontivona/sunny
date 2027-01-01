@@ -189,12 +189,15 @@ per-profile exceptions.
   schedule/runs, delegation, credentials/MCP registries), authority model (`audience.ts`),
   model + prompt.
 - `src/gateway/` — normalized `Gateway` seam, Sendblue driver, conversation store, auth.
+- `src/accounts/` — whose everything is: accounts, roles, and the scope every private query or path
+  takes. Read README "Accounts" before adding anything that stores or reads a person's data.
 - `src/memory/` — files-first memory soul (`~/.sunny/state/memory/`, inside the state repo);
   starter templates live in `agent/seeds/memory/`.
 - `src/cli/` — the `sunny` self-interaction CLI (`npx tsx src/cli/index.ts …`), the composable
   surface for capabilities that don't warrant native tools (context-lifecycle). First
-  subcommands: `dream digest|compact|advance` (the dreaming job's deterministic half; the
-  procedure lives in `skill:dreaming`). Subcommand logic is importable + integration-tested;
+  subcommands: `dream digest|compact|advance --account <id>` (the dreaming job's deterministic
+  half, which the job itself calls as tools; the procedure is the body of
+  `agent/builtin/schedules/dreaming.md`). Subcommand logic is importable + integration-tested;
   the entry stays a thin parser. Gotcha: watermark/boundary tuples are copied and compared
   IN SQL — Postgres timestamps carry microseconds, a JS `Date` truncates to milliseconds.
 - `src/scheduler/` — the `schedules` table holds ONE-SHOT REMINDERS only; recurring
