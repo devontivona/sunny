@@ -267,6 +267,7 @@ function resolveFileSchedule(
     spec: def.cron,
     prompt: def.prompt,
     threadId,
+    accountId: null,
     audience: def.audience ?? null,
     authority: def.authority ?? null,
     timezone,

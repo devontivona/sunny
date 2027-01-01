@@ -169,6 +169,13 @@
       "when": 1798772744742,
       "tag": "0023_apps",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798833026466,
+      "tag": "0024_accounts",
+      "breakpoints": true
     }
   ]
 }
