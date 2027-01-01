@@ -15,7 +15,7 @@ agent. The agent core speaks only the normalized `Gateway` seam, with the iMessa
 ### Components
 
 - **Server** — one process from `vite.config.unified.ts` (`[nitro(), react(), tailwindcss(),
-  workflow()]`): Vite serves the SPA (`app/`) with HMR, and **Nitro**, hosted inside it, serves
+workflow()]`): Vite serves the SPA (`app/`) with HMR, and **Nitro**, hosted inside it, serves
   the read-only JSON API (`/dashboard/api/*`), the Sendblue webhook + `/health` (routes in
   `server/`), and the durable runtime (agent/gateway/memory/scheduler in `src/`, durable
   workflows in `workflows/`). WDK's `"use workflow"` / `"use step"` transform is applied by the
@@ -32,7 +32,7 @@ agent. The agent core speaks only the normalized `Gateway` seam, with the iMessa
   deliberate egress exception (the UI is password-protected; trace data still lives only on this
   host, no Langfuse Cloud). Sunny exports to `localhost:3010` locally. `devbox rm langfuse` +
   SSH tunnel for a stricter, off-internet posture.
-- **Supervisor (home server)** — the unified app runs as the **`sunny`** systemd *user*
+- **Supervisor (home server)** — the unified app runs as the **`sunny`** systemd _user_
   service (`scripts/setup-sunny-service.sh`; `Restart=always`, linger enabled → starts at
   boot, survives reboot). The public URL is **`https://snny.ai`**, served by the
   project-owned `snny` Cloudflare tunnel (`scripts/setup-snny-tunnel.sh` →
@@ -81,7 +81,8 @@ npm run doctor
 # 4. Owners: add your iMessage phone/email to ~/.sunny/config.json → owner.identities
 #    "family" (optional) lists further owners, equal to you in every way, including the shell:
 #      "family": [{ "name": "Kate", "identities": ["+17195551234"] }]
-#    Each owner has their own chats, memory, tasks, schedules, credentials and MCP servers.
+#    Each owner has their own chats, memory, tasks and schedules; owners share credentials
+#    and MCP servers.
 #    Everyone else is a member: they use the app, and nothing they do reaches this host.
 #    See "Accounts" below. A group thread is answered only when EVERYONE in it is an owner.
 
@@ -188,8 +189,8 @@ and the design history (proposals, design decisions, rejected alternatives) unde
 Everyone who uses Sunny has an account (`src/accounts/`, tables `accounts`, `account_identities`,
 `thread_accounts`) and a role. **Owners** are the people in `config.json`; **members** sign up in the
 app. Chats, history search, compaction, memory, tasks, apps, schedules, runs, media, push devices,
-time zone, credentials and MCP servers are private to one account, and that holds between two owners
-too.
+and time zone are private to one account, and that holds between two owners too. Owners share one
+credential registry and one set of MCP servers (`configFor`); members have neither.
 
 - Every run names its account. `scopeOf` / `accountOf` turn that into the account or throw
   `NoAccountError`; nothing falls back to the owner. Every tool step looks it up again.
@@ -197,8 +198,10 @@ too.
   `listSchedules(db, accountId)`. Add a private thing the same way, and add it to
   `tests/isolation.integration.test.ts`.
 - Memory is `state/memory/accounts/<slug>/`. Owners also share `state/memory/owners/` (how Sunny
-  operates, and notes about this host). Until `sortMemory` (`src/memory/migrate.ts`) has run with an
-  approved list, both owners still read the older shared INDEX and topics.
+  operates, and notes about this host). Until `sunny memory sort` has run with
+  an approved list, both owners still read the older shared INDEX and topics. It runs once, with
+  Sunny stopped; try `--dry-run` first. It backs `state/` up to `~/.sunny/backups/` and changes no
+  original, and `sunny memory unsort` undoes it.
 - A schedule with no account is refused. The first start with accounts names one for each older
   schedule, so none stops.
 
@@ -215,20 +218,20 @@ attenuation: a spawned run never exceeds its creator, and never holds the spawn 
 
 ### Authority: what a run may do
 
-| Grant → tools | Group root (owners) | Member root | Owner root | `readonly` preset | `host` preset |
-|---|---|---|---|---|---|
-| `memory_read` → read_topic, recall_history | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `memory_write` → memory_write ¹ | ✅ | ✅ | ✅ | ❌ | ✅ |
-| `file_read` → file_read, view_image | ❌ | ❌ | ✅ | ✅ | ✅ |
-| `runs_read` → list_runs | ❌ | ✅ | ✅ | ✅ | ✅ |
-| `bash` → bash (+ credential injection) | ❌ | ❌ | ✅ | ❌ | ✅ |
-| `file_write` → file_write, file_edit | ❌ | ❌ | ✅ | ❌ | ✅ |
-| `credentials` → credential_manage | ❌ | ❌ | ✅ | ❌ | ✅ |
-| `mcp` → mcp_manage + live MCP tools | ❌ | ❌ | ✅ | ❌ | ✅ |
-| `web` → web_search, web_fetch ³ | ❌ | ✅ | ✅ | ❌ | ✅ |
-| `schedule` → schedule_create, cancel_run | ❌ | ✅ | ✅ | never ² | never ² |
-| `dream` → dream_digest, dream_compact, dream_advance ⁴ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| `delegate` → delegate_task | ❌ | ❌ | ✅ | never ² | never ² |
+| Grant → tools                                          | Group root (owners) | Member root | Owner root | `readonly` preset | `host` preset |
+| ------------------------------------------------------ | ------------------- | ----------- | ---------- | ----------------- | ------------- |
+| `memory_read` → read_topic, recall_history             | ✅                  | ✅          | ✅         | ✅                | ✅            |
+| `memory_write` → memory_write ¹                        | ✅                  | ✅          | ✅         | ❌                | ✅            |
+| `file_read` → file_read, view_image                    | ❌                  | ❌          | ✅         | ✅                | ✅            |
+| `runs_read` → list_runs                                | ❌                  | ✅          | ✅         | ✅                | ✅            |
+| `bash` → bash (+ credential injection)                 | ❌                  | ❌          | ✅         | ❌                | ✅            |
+| `file_write` → file_write, file_edit                   | ❌                  | ❌          | ✅         | ❌                | ✅            |
+| `credentials` → credential_manage                      | ❌                  | ❌          | ✅         | ❌                | ✅            |
+| `mcp` → mcp_manage + live MCP tools                    | ❌                  | ❌          | ✅         | ❌                | ✅            |
+| `web` → web_search, web_fetch ³                        | ❌                  | ✅          | ✅         | ❌                | ✅            |
+| `schedule` → schedule_create, cancel_run               | ❌                  | ✅          | ✅         | never ²           | never ²       |
+| `dream` → dream_digest, dream_compact, dream_advance ⁴ | ❌                  | ❌          | ❌         | ❌                | ❌            |
+| `delegate` → delegate_task                             | ❌                  | ❌          | ✅         | never ²           | never ²       |
 
 ¹ Only to the run's own account, and for owners also what owners share. Tasks and the apps list ride
 the memory grants in private runs.
@@ -253,7 +256,7 @@ Every model call's billed cost is saved to `model_calls` as its response ends, w
 cost are looked up later by generation id. OpenRouter's running total for the key is read hourly
 (`spend_readings`); what it billed beyond what we recorded is shown as "Unattributed".
 
-The builtin **spending** schedule (8:30am, owner's time zone, to the owner only) is a *code job*: its
+The builtin **spending** schedule (8:30am, owner's time zone, to the owner only) is a _code job_: its
 file names one with `run:` and no model is involved (`src/scheduler/codeJobs.ts`). Each day's run is
 claimed in `schedule_runs`, so a restart neither repeats nor loses it, and one more than two hours
 late is skipped. `sunny spend report` prints the same message. It covers model calls only: not SMS,
@@ -282,16 +285,16 @@ One concept, three values (unified-voice-layer): a run's **audience** says who r
 it ends on, and everything else — its speech-contract prompt block, its silence sentinel, its
 delivery routing — derives from it. **Only a `chat`-audience run (a conversational turn, minted
 solely by the router) ever speaks to a human through the gateway**; every autonomous run is a
-*reporter* whose terminal text is an attributed report (`<label> (subagent|scheduled): …`)
+_reporter_ whose terminal text is an attributed report (`<label> (subagent|scheduled): …`)
 mediated by the audience's conversation loop. A mailbox is named logically (`byPerson` — a
 person's own conversation, resolved at delivery) or physically (`byThread` — a group or specific
 conversation). All delivery rides ONE bus (`deliver` in `workflows/runShell.ts`).
 
-| Audience | Who reads it | Typical run | Silence | Mid-run channel | `message` | send_image |
-|---|---|---|---|---|---|---|
-| **chat(mailbox)** | the thread's people (gateway) | conversation turn | `<no-reply/>` | text sent as it is written (`speechMode: direct`) | ✅ (people in their families; never groups) | ✅ |
-| **agent(mailbox)** | the mailbox's conversation loop (report + wake) | subagent → parent thread; scheduled run → its person/thread | `<no-report/>` | `<report>…</report>` blocks | scheduled: ✅ (own subject refused); subagent: ❌ | ❌ — media by path in the report; the relay turn sends |
-| **nobody** | no one — recorded in run history only | maintenance/pipeline schedule (e.g. dreaming) | n/a (structural) | — | ✅ (its only voice; people in its account's families) | ❌ |
+| Audience           | Who reads it                                    | Typical run                                                 | Silence          | Mid-run channel                                   | `message`                                             | send_image                                             |
+| ------------------ | ----------------------------------------------- | ----------------------------------------------------------- | ---------------- | ------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------ |
+| **chat(mailbox)**  | the thread's people (gateway)                   | conversation turn                                           | `<no-reply/>`    | text sent as it is written (`speechMode: direct`) | ✅ (people in their families; never groups)           | ✅                                                     |
+| **agent(mailbox)** | the mailbox's conversation loop (report + wake) | subagent → parent thread; scheduled run → its person/thread | `<no-report/>`   | `<report>…</report>` blocks                       | scheduled: ✅ (own subject refused); subagent: ❌     | ❌ — media by path in the report; the relay turn sends |
+| **nobody**         | no one — recorded in run history only           | maintenance/pipeline schedule (e.g. dreaming)               | n/a (structural) | —                                                 | ✅ (its only voice; people in its account's families) | ❌                                                     |
 
 All run profiles carry their account's memory core in their prompt, and owners' the skills index, and every prompt
 is capability-gated so a run is never told to use a tool it doesn't hold. Normative statements
@@ -310,14 +313,14 @@ changes what a run may do or say.
 Nobody watches a delegated job or a fired schedule, so the server does (`src/agent/babysitter.ts`,
 rules in `runHealth.ts`, limits in `limits.ts`). Every minute it checks each running job:
 
-| What it finds | What it does |
-|---|---|
-| The run failed | Starts it again, briefed with what it already did. Twice at most, then Sunny is told. |
-| The queue lost the run | Puts it back; it resumes from its last finished step. If that changes nothing, restarts it. |
-| A step hung for 15 minutes | Cancels the run and restarts it. |
-| A shell command has run for 20 minutes | Leaves it alone and tells Sunny, who can cancel it (delegated jobs). |
-| A delegated job has worked for 30 minutes | Asks it to report progress, change approach or wrap up. Repeats every 30 minutes. |
-| 4 hours in total | Cancels it and says so. |
+| What it finds                             | What it does                                                                                |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------- |
+| The run failed                            | Starts it again, briefed with what it already did. Twice at most, then Sunny is told.       |
+| The queue lost the run                    | Puts it back; it resumes from its last finished step. If that changes nothing, restarts it. |
+| A step hung for 15 minutes                | Cancels the run and restarts it.                                                            |
+| A shell command has run for 20 minutes    | Leaves it alone and tells Sunny, who can cancel it (delegated jobs).                        |
+| A delegated job has worked for 30 minutes | Asks it to report progress, change approach or wrap up. Repeats every 30 minutes.           |
+| 4 hours in total                          | Cancels it and says so.                                                                     |
 
 A model call that goes silent for 4 minutes fails and retries by itself, in conversations too.
 Conversation turns have their own watchdog (`turnWatchdog.ts`).
@@ -332,18 +335,18 @@ and the owner is told once. A late delivery of any copy cancels the resend and c
 
 ## Capabilities
 
-| Capability | What it covers |
-|---|---|
-| `agent-memory` | Files-first memory soul (git-able markdown) + Postgres recall + date-tagged temporal facts |
-| `messaging-gateway` | Normalized channel abstraction; iMessage first (Chat SDK + Sendblue), behind a swappable seam |
-| `durable-execution` | Two-tier execution on Workflow DevKit; survives restarts |
-| `scheduling` | Self-scheduling cron/one-shot jobs with anti-recursion + cost caps |
-| `security-permissions` | Assume-compromise → gate consequences; approval tiers, blocklist, isolation |
-| `credentials` | 1Password Service Account; the LLM never sees secret values, only `op://` references |
-| `tool-access` | Tool catalog with per-tool risk tiers + credential-reference whitelists |
-| `agent-skills` | `SKILL.md` standard; self-authoring + gated installs (`npx skills`) |
-| `observability` | OpenTelemetry (self-hosted), trajectories, budget metering, audit log |
-| `subagents` | Bounded, least-privilege delegation for context preservation |
+| Capability             | What it covers                                                                                |
+| ---------------------- | --------------------------------------------------------------------------------------------- |
+| `agent-memory`         | Files-first memory soul (git-able markdown) + Postgres recall + date-tagged temporal facts    |
+| `messaging-gateway`    | Normalized channel abstraction; iMessage first (Chat SDK + Sendblue), behind a swappable seam |
+| `durable-execution`    | Two-tier execution on Workflow DevKit; survives restarts                                      |
+| `scheduling`           | Self-scheduling cron/one-shot jobs with anti-recursion + cost caps                            |
+| `security-permissions` | Assume-compromise → gate consequences; approval tiers, blocklist, isolation                   |
+| `credentials`          | 1Password Service Account; the LLM never sees secret values, only `op://` references          |
+| `tool-access`          | Tool catalog with per-tool risk tiers + credential-reference whitelists                       |
+| `agent-skills`         | `SKILL.md` standard; self-authoring + gated installs (`npx skills`)                           |
+| `observability`        | OpenTelemetry (self-hosted), trajectories, budget metering, audit log                         |
+| `subagents`            | Bounded, least-privilege delegation for context preservation                                  |
 
 ## Stack
 
@@ -351,4 +354,4 @@ TypeScript · Node LTS · Vercel AI SDK v7 (`claude-sonnet-5`) · Vercel Chat SD
 
 ---
 
-*Design developed in OpenSpec explore mode. See the `bootstrap-sunny` change for the complete picture.*
+_Design developed in OpenSpec explore mode. See the `bootstrap-sunny` change for the complete picture._

@@ -7,13 +7,7 @@ import { messages, scheduleRuns, schedules } from '../db/schema.js';
 import type { SunnyConfig } from '../config/index.js';
 import { loadCore, memoryPaths, readTopic, sanitizeTopic } from '../memory/index.js';
 import type { Role } from '../gateway/auth.js';
-import {
-  accountName,
-  accountsOf,
-  configFor,
-  OWNER_ACCOUNT_ID,
-  type Account,
-} from '../accounts/directory.js';
+import { accountName, accountsOf, OWNER_ACCOUNT_ID } from '../accounts/directory.js';
 import { listCredentials } from '../credentials/index.js';
 import { listMcpServers, serverHost } from '../mcp/registry.js';
 import { computeNextRun, type FileScheduleRegistry } from '../scheduler/index.js';
@@ -120,18 +114,6 @@ export class DashboardData {
     };
   }
 
-  /** What each owner has registered, labelled with whose it is when it isn't Devon's. */
-  private registered<T extends { name: string }>(read: (runtimeDir: string) => T[]): T[] {
-    const label = (a: Account, name: string) =>
-      a.id === OWNER_ACCOUNT_ID ? name : `${name} (${accountName(a)})`;
-    return accountsOf(this.config)
-      .all()
-      .filter((a) => a.role === 'owner')
-      .flatMap((a) =>
-        read(configFor(this.config, a).runtimeDir).map((x) => ({ ...x, name: label(a, x.name) })),
-      );
-  }
-
   // --- Capabilities (tools / credentials / skills) -------------------------
   // Observe-only directories (web-dashboard agent-tooling delta). Data-driven
   // from the live tool catalog, credential registry, and skill loader — no
@@ -146,7 +128,7 @@ export class DashboardData {
    *  are pointers, never values (D-CR2/D-CR5) — no secret is ever served. */
   credentials(): { credentials: { name: string; reference: string; purpose: string | null }[] } {
     return {
-      credentials: this.registered(listCredentials).map((c) => ({
+      credentials: listCredentials(this.config.runtimeDir).map((c) => ({
         name: c.name,
         reference: c.reference,
         purpose: c.purpose ?? null,
@@ -171,7 +153,7 @@ export class DashboardData {
     }[];
   } {
     return {
-      servers: this.registered(listMcpServers).map((s) => ({
+      servers: listMcpServers(this.config.runtimeDir).map((s) => ({
         name: s.name,
         host: serverHost(s.url),
         transport: s.transport,

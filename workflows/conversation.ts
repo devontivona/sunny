@@ -646,7 +646,7 @@ async function setupTurn(threadId: string, isGroup: boolean): Promise<TurnSetup>
   const inputs = await promptInputs(db, config, scope);
   const role = inputs.who.role;
 
-  // Live MCP tool discovery (mcp D-MCP6/7), from this account's own servers.
+  // Live MCP tool discovery (mcp D-MCP6/7), from the servers this account may use.
   // Runs INSIDE this journaled step, so the defs are plain data the body rebuilds tools
   // from identically on every replay. Connect failures degrade to a notice (once
   // per server) and never fail the turn.
