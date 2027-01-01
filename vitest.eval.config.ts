@@ -12,7 +12,8 @@ import { workflow } from '@workflow/vitest';
  * the CLI args, so the old `--flag`s are env vars now (`npm run eval`).
  */
 export default defineConfig({
-  plugins: [workflow()],
+  // EVAL_WORK_DIR: a directory of its own for each of two runs going at once.
+  plugins: [workflow(process.env.EVAL_WORK_DIR ? { rootDir: process.env.EVAL_WORK_DIR } : {})],
   test: {
     include: ['evals/**/*.eval.test.ts'],
     setupFiles: ['./tests/setup/env.ts'], // OPENROUTER_API_KEY etc.

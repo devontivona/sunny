@@ -755,10 +755,11 @@ function lastStepText(
   return stepNarrationText(steps.slice(-1)).trim();
 }
 
-/** Runtime plus the eval seam that stands in for tools that reach outside (bash, file writes, the
- *  web), so replaying a real conversation can't repeat its side effects. Never set in production. */
+/** Runtime plus the eval seam that stands in for every tool that reaches outside (the shell, files,
+ *  the web, credentials, MCP), so that an eval or a replay can't touch this host. Never set in
+ *  production. */
 type HostToolRuntime = Awaited<ReturnType<typeof import('../src/runtime.js').getRuntime>> & {
-  hostToolOverride?: (tool: string, args: unknown) => string;
+  hostToolOverride?: (tool: string, args: unknown) => string | Promise<string>;
 };
 
 /**
@@ -838,13 +839,15 @@ export async function fileReadStep(args: FileReadToolInput, ref?: RunRef): Promi
   'use step';
 
   const { readFileSafe } = await import('../src/agent/tools/bash.js');
-  return asAccount(ref, 'owner', () =>
-    readFileSafe(args.path, {
+  return asAccount(ref, 'owner', (rt) => {
+    const { hostToolOverride } = rt as HostToolRuntime;
+    if (hostToolOverride) return hostToolOverride('file_read', args);
+    return readFileSafe(args.path, {
       offset: args.offset,
       limit: args.limit,
       maxBytes: args.max_bytes,
-    }),
-  );
+    });
+  });
 }
 
 /** `view_image` execution (image-send-integrity): read + downscale a local image so the tool
@@ -854,7 +857,10 @@ export async function viewImageStep(path: string, ref?: RunRef): Promise<ViewIma
   'use step';
 
   const { readImageForViewing } = await import('../src/agent/tools/imagePreview.js');
-  const seen = await asAccount(ref, 'owner', () => readImageForViewing(path));
+  const seen = await asAccount<ViewImageOutput | string>(ref, 'owner', (rt) => {
+    const { hostToolOverride } = rt as HostToolRuntime;
+    return hostToolOverride ? hostToolOverride('view_image', { path }) : readImageForViewing(path);
+  });
   return typeof seen === 'string' ? { status: 'error', error: seen } : seen;
 }
 
@@ -1092,9 +1098,11 @@ export async function credentialManageStep(
   const { execCredentialManage } = await import('../src/agent/tools/credentialManage.js');
   const { configFor } = await import('../src/accounts/directory.js');
   const { resolverFromEnv } = await import('../src/credentials/index.js');
-  return asAccount(ref, 'owner', ({ config }, account) =>
-    execCredentialManage(configFor(config, account), resolverFromEnv() ?? undefined, args),
-  );
+  return asAccount(ref, 'owner', (rt, account) => {
+    const { config, hostToolOverride } = rt as HostToolRuntime;
+    if (hostToolOverride) return hostToolOverride('credential_manage', args);
+    return execCredentialManage(configFor(config, account), resolverFromEnv() ?? undefined, args);
+  });
 }
 
 /** MCP-registry actions (add/probe/test/list/enable/disable/remove) as a durable step —
@@ -1106,9 +1114,11 @@ export async function mcpManageStep(args: McpManageInput, ref?: RunRef): Promise
   const { execMcpManage } = await import('../src/agent/tools/mcpManage.js');
   const { configFor } = await import('../src/accounts/directory.js');
   const { resolverFromEnv } = await import('../src/credentials/index.js');
-  return asAccount(ref, 'owner', ({ config }, account) =>
-    execMcpManage(configFor(config, account), resolverFromEnv() ?? undefined, {}, args),
-  );
+  return asAccount(ref, 'owner', (rt, account) => {
+    const { config, hostToolOverride } = rt as HostToolRuntime;
+    if (hostToolOverride) return hostToolOverride('mcp_manage', args);
+    return execMcpManage(configFor(config, account), resolverFromEnv() ?? undefined, {}, args);
+  });
 }
 
 /** One MCP tool invocation as a durable step (connect → call → close on the host;
@@ -1126,15 +1136,17 @@ export async function mcpCallStep(
   const { callMcpTool } = await import('../src/mcp/turnTools.js');
   const { configFor } = await import('../src/accounts/directory.js');
   const { resolverFromEnv } = await import('../src/credentials/index.js');
-  return asAccount<unknown>(ref, 'owner', ({ config }, account) =>
-    callMcpTool(
+  return asAccount<unknown>(ref, 'owner', (rt, account) => {
+    const { config, hostToolOverride } = rt as HostToolRuntime;
+    if (hostToolOverride) return hostToolOverride(`${server}__${toolName}`, input);
+    return callMcpTool(
       configFor(config, account),
       resolverFromEnv() ?? undefined,
       server,
       toolName,
       input,
-    ),
-  );
+    );
+  });
 }
 
 /** Context `grantTools` needs beyond the grant list itself. */

@@ -4,6 +4,8 @@ import { elicitationMissCases } from './elicitationMisses.js';
 import { realElicitationCases } from './elicitationReal.js';
 import { familyCases } from './families.js';
 import { memoryCases } from './memory.js';
+import { privacyCases } from './privacy.js';
+import { steeringCases } from './steering.js';
 import { toolSelectionCases } from './toolSelection.js';
 import { welcomeCases } from './welcome.js';
 
@@ -16,6 +18,8 @@ export const ALL_CASES: EvalCase[] = [
   ...toolSelectionCases,
   ...familyCases,
   ...welcomeCases,
+  ...steeringCases,
+  ...privacyCases,
 ];
 
 /** Select cases by dimension; `'all'` (or undefined) returns the whole dataset. */
@@ -32,4 +36,6 @@ export {
   toolSelectionCases,
   familyCases,
   welcomeCases,
+  steeringCases,
+  privacyCases,
 };

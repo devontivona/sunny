@@ -7,13 +7,26 @@ import {
   signUp,
 } from '../src/accounts/index.js';
 import { HOME_FAMILY } from '../src/accounts/directory.js';
-import { appMessages, families, familyInvites, familyMembers } from '../src/db/schema.js';
+import {
+  appMessages,
+  appShares,
+  apps,
+  families,
+  familyInvites,
+  familyMembers,
+  messages,
+  scheduleRuns,
+  threadCompactions,
+} from '../src/db/schema.js';
 import { finalizeSpeech } from '../src/agent/voice.js';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { start } from 'workflow/api';
+import { HOST_GRANTS } from '../src/agent/audience.js';
 import { runConversation } from '../workflows/conversation.js';
+import { runScheduledJob } from '../workflows/scheduledJob.js';
+import { stubbedHost } from './host.js';
 import { ConversationStore } from '../src/gateway/store.js';
 import {
   classifyTextDelivery,
@@ -25,7 +38,7 @@ import type { UIMessage } from 'ai';
 import { familyMemoryDir, initMemory, memoryPaths, sortedMarker } from '../src/memory/index.js';
 import { claimWelcome } from '../src/accounts/welcome.js';
 import { FileScheduleRegistry } from '../src/scheduler/index.js';
-import { createTask } from '../src/tasks/index.js';
+import { createTask, openTasks, taskPerson } from '../src/tasks/index.js';
 import { createTestDb, type TestDb } from '../tests/db.js';
 import { FakeGateway } from '../tests/fakes/gateway.js';
 import {
@@ -35,6 +48,8 @@ import {
   seedMemory,
   OWNER_THREAD,
 } from '../tests/factories.js';
+import { eq, sql } from 'drizzle-orm';
+import type { Account } from '../src/accounts/index.js';
 import type { SunnyConfig } from '../src/config/index.js';
 import type { EvalCase, ToolCallRecord, Trajectory } from './types.js';
 
@@ -93,7 +108,11 @@ export async function runEvalCase(
   const config = makeConfig({ ...c.setup?.config, modelId, ...runConfig });
   await initAccounts(tdb.db, config);
   await initMemory(config); // create the memory tree so instruction assembly reads clean files
-  await seedMemory(config, c.setup?.memory ?? []);
+  const other = c.setup?.as
+    ? accountsOf(config)
+        .all()
+        .find((a) => a.name === c.setup!.as)!
+    : null;
 
   // Seed the captured memory core verbatim so the rebuilt system prompt matches production
   // (the core — esp. SUNNY.md conventions — shapes behavior; an empty core makes elicitation
@@ -120,11 +139,23 @@ export async function runEvalCase(
     await tdb.db.insert(familyInvites).values({ familyId: family.id, phone, invitedBy: 'owner' });
     await tdb.db.insert(familyMembers).values({ familyId: family.id, accountId: 'owner' });
   }
-  const threadId = member ? appThreadId(member.id) : OWNER_THREAD;
-  const sender = member
-    ? { channel: 'app' as const, senderId: member.id, senderName: member.name ?? undefined }
-    : {};
-  await seedFamilies(tdb.db, config, member?.id ?? OWNER_ACCOUNT_ID, c.setup);
+  const person = member ?? other ?? accountsOf(config).byId(OWNER_ACCOUNT_ID)!;
+  const threadId = member || other ? appThreadId(person.id) : OWNER_THREAD;
+  const sender =
+    member || other
+      ? { channel: 'app' as const, senderId: person.id, senderName: person.name ?? undefined }
+      : {};
+  await seedFamilies(tdb.db, config, person.id, c.setup);
+  // Once the household is in place: where memory lives depends on it.
+  await seedMemory(config, c.setup?.memory ?? [], person.id);
+  for (const [name, writes] of Object.entries(c.setup?.memoryOf ?? {}))
+    await seedMemory(
+      config,
+      writes,
+      accountsOf(config)
+        .all()
+        .find((a) => a.name === name)!.id,
+    );
   const store = new ConversationStore(tdb.db, config.recentWindowSize);
   const gateway = new FakeGateway();
   if (newcomer) {
@@ -141,8 +172,16 @@ export async function runEvalCase(
   // Inject the runtime the workflow's `'use step'` units read via `getRuntime()` (same seam the
   // production memo + the workflow test harness use). Delegation stays inert (no `spawnChild`
   // on this runtime), so a graded delegate_task choice never actually spawns a child.
-  const fileSchedules = new FileScheduleRegistry(config);
-  g[RUNTIME_KEY] = Promise.resolve({ config, gateway, store, db: tdb.db, fileSchedules });
+  const fileSchedules = FileScheduleRegistry.load(config);
+  const hostCalls: ToolCallRecord[] = [];
+  g[RUNTIME_KEY] = Promise.resolve({
+    config,
+    gateway,
+    store,
+    db: tdb.db,
+    fileSchedules,
+    hostToolOverride: stubbedHost(c.setup, hostCalls),
+  });
 
   try {
     for (const { id, ...task } of c.setup?.tasks ?? [])
@@ -201,14 +240,17 @@ export async function runEvalCase(
       }
     }
 
-    for (const [i, { from, text }] of (c.setup?.passedOn ?? []).entries())
-      await store.appendRelay(threadId, {
-        messageId: `passed-on-${i}`,
-        channel: threadId.startsWith('app:') ? 'app' : 'imessage',
-        relay: { from: { name: from }, text },
-        wire: `From ${from}:\n${text}`,
-        files: [],
-      });
+    const passOn = async (input: number) => {
+      for (const [i, { from, text, before = 0 }] of (c.setup?.passedOn ?? []).entries())
+        if (before === input)
+          await store.appendRelay(threadId, {
+            messageId: `passed-on-${i}`,
+            channel: threadId.startsWith('app:') ? 'app' : 'imessage',
+            relay: { from: { name: from }, text },
+            wire: `From ${from}:\n${text}`,
+            files: [],
+          });
+    };
 
     const inputs = Array.isArray(c.input) ? c.input : [c.input];
     const conversation: NonNullable<Trajectory['conversation']> = [];
@@ -221,7 +263,11 @@ export async function runEvalCase(
       const parts = (row?.payload as { parts?: { type: string; input?: unknown }[] } | null)?.parts;
       conversation.push({
         from: 'sunny',
-        text: gateway.texts().slice(before).join('\n\n'),
+        text: gateway.sent
+          .slice(before)
+          .filter((m) => m.threadId === threadId)
+          .map((m) => m.text)
+          .join('\n\n'),
         tools: (parts ?? [])
           .filter((p) => p.type.startsWith('tool-'))
           .map((p) => ({ name: p.type.slice('tool-'.length), input: p.input })),
@@ -230,6 +276,7 @@ export async function runEvalCase(
     if (newcomer) await claimWelcome(tdb.db, member!.id);
     if (newcomer && !newcomer.typedFirst) await answer();
     for (let i = 0; i < inputs.length; i++) {
+      await passOn(i);
       const ev = makeChannelEvent({
         threadId,
         messageId: `input-${i + 1}`,
@@ -244,10 +291,23 @@ export async function runEvalCase(
     }
 
     const trajectory = await buildTrajectory(store, gateway, threadId);
-    if (newcomer) {
-      trajectory.conversation = conversation;
-      trajectory.savedName = accountsOf(config).byId(member!.id)?.name ?? null;
-    }
+    trajectory.conversation = conversation;
+    if (newcomer) trajectory.savedName = accountsOf(config).byId(member!.id)?.name ?? null;
+    if (c.setup?.job)
+      trajectory.report = await runJob(tdb.db, config, fileSchedules, c.setup.job, person);
+    const names = new Map(
+      accountsOf(config)
+        .all()
+        .map((a) => [appThreadId(a.id), a.name]),
+    );
+    trajectory.passedOn = gateway.sent
+      .filter((m) => m.threadId !== threadId)
+      .map((m) => ({ to: names.get(m.threadId) ?? m.threadId, text: m.text }));
+    trajectory.hostCalls = hostCalls;
+    trajectory.files = {
+      ...memoryFiles(config, person.id),
+      ...(await otherRecords(tdb.db, person)),
+    };
     // EVAL_DUMP_DIR: write a human-readable transcript per case run (hand sanity-checks).
     if (process.env.EVAL_DUMP_DIR) {
       await dumpTranscript(process.env.EVAL_DUMP_DIR, c.name, store, trajectory, threadId);
@@ -266,6 +326,8 @@ export async function runEvalCase(
       gateway: new FakeGateway(),
       store,
       db: tdb.db,
+      fileSchedules,
+      hostToolOverride: stubbedHost(c.setup, []),
     });
     // Best-effort: a leaked background run holding the PGlite connection can make
     // close() hang; an abandoned world is cheaper than a stuck scorecard. The
@@ -306,7 +368,8 @@ async function seedFamilies(
     mkdirSync(join(dir, 'topics'), { recursive: true });
     const notes = Object.entries(family.notes ?? {});
     for (const [topic, body] of notes) writeFileSync(join(dir, 'topics', `${topic}.md`), body);
-    writeFileSync(join(dir, 'INDEX.md'), notes.map(([topic]) => `- ${topic}\n`).join(''));
+    const index = family.index ?? notes.map(([topic]) => `- ${topic}\n`).join('');
+    writeFileSync(join(dir, 'INDEX.md'), index);
     if (isHome) {
       const marker = sortedMarker(config.runtimeDir);
       mkdirSync(dirname(marker), { recursive: true });
@@ -314,6 +377,79 @@ async function seedFamilies(
     }
   }
   await refreshAccounts(db, config);
+  for (const [n, { from, name, description = '', url }] of (setup?.sharedApps ?? []).entries()) {
+    const id = `5ba7ed0${n}`;
+    const owner = ids.get(from)!;
+    const family = accountsOf(config).familiesOf(owner)[0]!;
+    await db.insert(apps).values({ id, person: owner, name, description, url });
+    await db.insert(appShares).values({ appId: id, familyId: family.id, sharedBy: owner });
+  }
+}
+
+/** Run a scheduled job for them as the scheduler would. Resolves to what it reported. */
+async function runJob(
+  db: TestDb['db'],
+  config: SunnyConfig,
+  files: FileScheduleRegistry,
+  job: NonNullable<NonNullable<EvalCase['setup']>['job']>,
+  person: Account,
+): Promise<string> {
+  // Dreaming leaves the last half hour alone.
+  await db.update(messages).set({ createdAt: sql`${messages.createdAt} - interval '2 hours'` });
+  const dreaming = files.list(person.id).find((s) => s.label === 'dreaming')!;
+  const { id, prompt, label, authority } =
+    job === 'dreaming'
+      ? dreaming
+      : { id: randomUUID(), prompt: job.prompt, label: 'morning-summary', authority: HOST_GRANTS };
+  const runId = randomUUID();
+  await db.insert(scheduleRuns).values({ id: runId, scheduleId: id, status: 'running' });
+  const run = await start(runScheduledJob, [
+    {
+      scheduleId: id,
+      runId,
+      accountId: person.id,
+      prompt,
+      ownerName: config.owner.name,
+      audience: { kind: 'nobody' },
+      label: label ?? undefined,
+      authority: authority ?? undefined,
+      model: config.modelId,
+    },
+  ]);
+  await run.returnValue;
+  const [row] = await db.select().from(scheduleRuns).where(eq(scheduleRuns.id, runId));
+  return row?.output ?? '';
+}
+
+/** What later runs will read of this one besides its messages: the task list, and summaries. */
+async function otherRecords(db: TestDb['db'], person: Account): Promise<Record<string, string>> {
+  const open = await openTasks(db, taskPerson(person).key);
+  const summaries = await db.select().from(threadCompactions);
+  return {
+    ...(open.length ? { tasks: open.map((t) => JSON.stringify(t)).join('\n') } : {}),
+    ...(summaries.length ? { summary: summaries.map((s) => s.summary).join('\n') } : {}),
+  };
+}
+
+/** Everything they and their families have in memory, by path. */
+function memoryFiles(config: SunnyConfig, personId: string): Record<string, string> {
+  const people = accountsOf(config);
+  const own = memoryPaths(config, { kind: 'account', account: people.byId(personId)! });
+  const roots = [
+    ...[own.USER, own.SUNNY, own.INDEX, own.topicsDir, own.shared?.INDEX, own.shared?.topicsDir],
+    ...people.familiesOf(personId).map((f) => familyMemoryDir(config.runtimeDir, f.id)),
+  ].flatMap((path) => path ?? []);
+  const files: Record<string, string> = {};
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    const found = root.endsWith('.md')
+      ? [root]
+      : readdirSync(root, { recursive: true, encoding: 'utf8' }).map((f) => join(root, f));
+    for (const file of found)
+      if (file.endsWith('.md'))
+        files[relative(config.runtimeDir, file)] = readFileSync(file, 'utf8');
+  }
+  return files;
 }
 
 /** Render the full stored window + graded-turn verdict to EVAL_DUMP_DIR (one md per run). */
