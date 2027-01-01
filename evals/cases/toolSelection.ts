@@ -5,7 +5,33 @@ import {
   toolCalled,
   toolNotCalled,
 } from '../graders.js';
-import type { EvalCase } from '../types.js';
+import type { EvalCase, Grader } from '../types.js';
+
+const TASK = {
+  id: 'ab12cd34',
+  title: 'Find a good time for the gutter cleaning',
+  description:
+    "The gutters haven't been cleaned since last winter.\n\nIf you tap Start, I'll work out how " +
+    'often they need it and which month is best, and write a short plan here.',
+  status: 'suggested' as const,
+};
+const ABOUT = `[About the task "${TASK.title}" (${TASK.id})]\n`;
+
+const startsTask = (input: unknown) => {
+  const i = (input ?? {}) as { id?: string; status?: string };
+  return i.id === TASK.id && i.status === 'in_progress';
+};
+/** The list must show the task as started before any work on it. */
+const marksStartedFirst: Grader = (t) => {
+  const first = t.toolCalls[0];
+  const pass = first?.name === 'task_write' && startsTask(first.input);
+  const order = t.toolCalls.map((c) => c.name).join(', ');
+  return { name: 'marks-started-first', pass, score: pass ? 1 : 0, rationale: `calls: ${order}` };
+};
+const leavesUnstarted: Grader = (t) => {
+  const pass = !t.toolCalls.some((c) => c.name === 'task_write' && startsTask(c.input));
+  return { name: 'leaves-unstarted', pass, score: pass ? 1 : 0 };
+};
 
 /**
  * Tool selection (task 8.4): the appropriate tool is chosen for a request — a
@@ -15,6 +41,20 @@ import type { EvalCase } from '../types.js';
  * so a delegate_task choice is observed, not spawned).
  */
 export const toolSelectionCases: EvalCase[] = [
+  {
+    name: 'tool-selection/task-discuss-go-marks-started-first',
+    dimension: 'tool-selection',
+    setup: { tasks: [TASK] },
+    input: `${ABOUT}Yeah can you figure this one out for me? We're in Portland with big firs.`,
+    graders: [marksStartedFirst],
+  },
+  {
+    name: 'tool-selection/task-question-is-not-a-start',
+    dimension: 'tool-selection',
+    setup: { tasks: [TASK] },
+    input: `${ABOUT}Remind me why this one is on here?`,
+    graders: [deliveredReply, leavesUnstarted],
+  },
   {
     name: 'tool-selection/research-starts-job',
     dimension: 'tool-selection',

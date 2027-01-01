@@ -11,6 +11,7 @@ import {
 } from '../src/agent/turn.js';
 import type { UIMessage } from 'ai';
 import { initMemory, memoryPaths } from '../src/memory/index.js';
+import { createTask } from '../src/tasks/index.js';
 import { createTestDb } from '../tests/db.js';
 import { FakeGateway } from '../tests/fakes/gateway.js';
 import {
@@ -98,6 +99,9 @@ export async function runEvalCase(
   g[RUNTIME_KEY] = Promise.resolve({ config, gateway, store, db: tdb.db });
 
   try {
+    for (const { id, ...task } of c.setup?.tasks ?? [])
+      await createTask(tdb.db, 'owner', task, { id });
+
     // Seed prior conversation through the real store (so format drift is caught).
     let n = 0;
     for (const seed of c.setup?.conversation ?? []) {
