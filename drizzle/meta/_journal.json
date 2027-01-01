@@ -183,6 +183,13 @@
       "when": 1798834470215,
       "tag": "0025_spend",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798835999263,
+      "tag": "0026_sign_in_limits",
+      "breakpoints": true
     }
   ]
 }
