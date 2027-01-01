@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import type { Scope } from '../accounts/scope.js';
 import type { SunnyConfig } from '../config/index.js';
-import { indexHasTopicLine, memoryPaths } from '../memory/index.js';
+import { householdOf, householdPaths, indexHasTopicLine, memoryPaths } from '../memory/index.js';
 
 /**
  * The `sunny memory` subcommands (context-lifecycle): deterministic checks over the
@@ -60,11 +60,14 @@ export function renderLintReport(lint: IndexLint): string {
 export function lintIndexFromDisk(config: SunnyConfig, scope: Scope): IndexLint {
   const paths = memoryPaths(config, scope);
   const own = lintDir(paths.INDEX, paths.topicsDir);
-  if (!paths.shared) return own;
-  const shared = lintDir(paths.shared.INDEX, paths.shared.topicsDir);
+  const shared = paths.shared && lintDir(paths.shared.INDEX, paths.shared.topicsDir);
+  const home = householdOf(config, scope);
+  const homePaths = home && householdPaths(config, home);
+  const homes = homePaths && lintDir(homePaths.INDEX, homePaths.topicsDir);
   const all = (kind: keyof IndexLint) => [
     ...own[kind],
-    ...shared[kind].map((slug) => `owners:${slug}`),
+    ...(shared?.[kind] ?? []).map((slug) => `owners:${slug}`),
+    ...(homes?.[kind] ?? []).map((slug) => `family:${home!.id}/${slug}`),
   ];
   return {
     missingFromIndex: all('missingFromIndex'),

@@ -130,6 +130,7 @@ export async function runSubagent(input: SubagentInput): Promise<void> {
     // (tools + system + task, the ~123k-token baseline) from the first generation; the loop's
     // moving breakpoint (stepHistory) covers the growing tail from step 1 on.
     messages: [
+      ...(setup.familiesNote ? [{ role: 'user' as const, content: setup.familiesNote }] : []),
       {
         role: 'user',
         content: input.task,
@@ -200,6 +201,7 @@ async function linkRunningStep(childThreadId: string): Promise<boolean> {
 
 interface ChildSetup {
   instructions: string;
+  familiesNote?: string | null;
   modelId: string;
   accountId?: string;
   role?: AccountRole;
@@ -231,6 +233,7 @@ async function buildSetup(
   const { configFor } = await import('../src/accounts/directory.js');
   const { buildSubagentPrompt } = await import('../src/agent/prompt.js');
   const { testModelResponses } = await import('../src/agent/turnModel.js');
+  const { familiesNote } = await import('../src/families/note.js');
   const rt = await getRuntime();
   const { config, db } = rt;
   // Throws when the conversation is nobody's: the child fails without doing anything.
@@ -251,6 +254,7 @@ async function buildSetup(
 
   return {
     instructions: buildSubagentPrompt(core, who, label, skillsIndex),
+    familiesNote: familiesNote(config, { kind: 'account', account }),
     modelId,
     accountId: account.id,
     role: account.role,

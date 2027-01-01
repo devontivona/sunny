@@ -9,6 +9,8 @@ import {
   type SendImageOutput,
 } from '../src/agent/tools/sendImageSpec.js';
 import { MEMBER_SEND_VIDEO_SPEC, SEND_VIDEO_SPEC } from '../src/agent/tools/sendVideoSpec.js';
+import { FAMILY_SPEC, type FamilyInput } from '../src/agent/tools/familySpecs.js';
+import { inline } from '../src/untrusted.js';
 import { WAIT_SPEC } from '../src/agent/tools/waitSpec.js';
 import { SET_NAME_SPEC } from '../src/agent/tools/setNameSpec.js';
 import { MEMBER_MESSAGE_SPEC, MESSAGE_SPEC } from '../src/agent/tools/messageSpec.js';
@@ -608,7 +610,11 @@ export function buildTools(ctx: {
               recipient: string;
               text: string;
               image?: string;
-            }) => relayToPerson(threadId, recipient, text, image, ref),
+            }) => messageStep(threadId, recipient, text, image, ref),
+          }),
+          family: tool({
+            ...FAMILY_SPEC,
+            execute: (input: FamilyInput) => familyStep(threadId, input, ref),
           }),
         }),
     // Public OAuth-redirect hosting (callback-hosting spec): mints live endpoints on Sunny's
@@ -730,6 +736,8 @@ async function loadPending(
   const { openTasks, openTasksNote, taskPerson } = await import('../src/tasks/index.js');
   const { accountOfThread } = await import('../src/accounts/threads.js');
   const { fileNamer } = await import('../src/app-channel/ownership.js');
+  const { familiesNote } = await import('../src/families/note.js');
+  const { scopeOf } = await import('../src/accounts/scope.js');
   const { clockNote } = await import('../src/agent/instructions.js');
   const { settleHello, welcomeContext } = await import('../src/accounts/welcome.js');
   const runtime = await getRuntime();
@@ -761,6 +769,9 @@ async function loadPending(
     if (compaction) {
       messages = [summaryMessage(compaction.summary, compaction.boundaryCreatedAt), ...messages];
     }
+    // First, so it is cached with the history. It changes only when a family does.
+    const shared = familiesNote(config, await scopeOf(runtime, { threadId }));
+    if (shared) messages = [{ role: 'user', content: shared }, ...messages];
     messages = markHistoryBreakpoints(messages);
     // After the breakpoints: this note is never stored, so next turn's prefix still matches.
     const person = account && taskPerson(account);
@@ -1227,90 +1238,53 @@ async function delegateStep(
 /**
  * One addressed message over the delivery bus (D-RA15). Dispatches on the recipient: a subagent id
  * (a `subagent:` inbox that is a running child of THIS conversation) → steer it (detached mailbox,
- * append + wake via `loadSteers`); anything else → relay to someone in a family with this account (their own conversation via the
- * gateway). Memoized as a `'use step'` so a durable replay never double-sends. Unifies the former
- * `steerChildStep` (message_subagent) + `messagePersonStep` (message_person).
+ * append + wake via `loadSteers`); anything else → someone in a family with this account
+ * (`passMessage`: labelled by code, and stored as their words rather than Sunny's). Sending and
+ * recording are ONE step, memoized, so a durable replay never double-sends.
  */
 async function messageStep(
   parentThreadId: string,
   recipient: string,
   text: string,
+  image?: string,
   ref?: RunRef,
-): Promise<string | { refusal: string } | { threadId: string; name: string }> {
+): Promise<string> {
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
   const { isChildThread, getLinkByChildThread } = await import('../src/agent/delegation.js');
-  const { accountsOf } = await import('../src/accounts/directory.js');
   const { accountOf } = await import('../src/accounts/scope.js');
+  const { passMessage } = await import('../src/families/relay.js');
   const rt = await getRuntime();
   const account = await accountOf(rt, ref).catch(() => null);
-  if (!account) return { refusal: 'ERROR: this run has no account, so nothing was sent.' };
+  if (!account) return 'ERROR: this run has no account, so nothing was sent.';
+  if (!isChildThread(recipient)) return passMessage(rt, account, recipient, text, { image });
 
   // Subagent recipient — steer one of THIS conversation's running children.
-  if (isChildThread(recipient)) {
-    if (!rt.steerChild) return 'Subagent steering is unavailable in this runtime.';
-    const link = await getLinkByChildThread(rt.db, recipient);
-    if (!link || link.parentThreadId !== parentThreadId) {
-      return `No subagent ${recipient} belongs to this conversation.`;
-    }
-    const delivered = await rt.steerChild(recipient, text);
-    return delivered
-      ? `Sent to subagent ${recipient}; it will fold your message into its work.`
-      : `Subagent ${recipient} has already finished, so it did not receive that. If you need ` +
-          `more from it, delegate a fresh task (include the prior result in the brief).`;
+  if (!rt.steerChild) return 'Subagent steering is unavailable in this runtime.';
+  const link = await getLinkByChildThread(rt.db, recipient);
+  if (!link || link.parentThreadId !== parentThreadId) {
+    return `No subagent ${recipient} belongs to this conversation.`;
   }
-
-  // Person recipient: resolve here (model-facing refusals — better than the bus's
-  // owner-notify for a tool call); the SEND itself rides the bus below, outside this step.
-  const people = accountsOf(rt.config);
-  const member = people.resolveFrom(account.id, recipient);
-  if (!member) {
-    const known = people
-      .reachableFrom(account.id)
-      .flatMap((a) => (a.name && a.id !== account.id ? [a.name] : []));
-    return {
-      refusal:
-        `I can only message people in a family with ${account.name ?? 'this person'} (right now: ` +
-        `${known.join(', ') || 'nobody'}). "${recipient}" isn't one of them, so I didn't send anything.`,
-    };
-  }
-  const { homeThread } = await import('../src/app-channel/proactive.js');
-  return { threadId: await homeThread(rt, member), name: member.name ?? 'them' };
+  const delivered = await rt.steerChild(recipient, text);
+  return delivered
+    ? `Sent to subagent ${recipient}; it will fold your message into its work.`
+    : `Subagent ${recipient} has already finished, so it did not receive that. If you need ` +
+        `more from it, delegate a fresh task (include the prior result in the brief).`;
 }
 
-/**
- * Relay to a person via the bus (multiplayer-family cross-thread sends; audience collapse):
- * deliberate ADDRESSED chat speech to the member's own DM — `deliver(chat(byThread(dm)))`,
- * persisted (a relay is real conversation content in the recipient's thread), with an
- * optional REQUIRED image exactly like send_image (image-send-integrity: an unready file
- * aborts the whole send, never degrades to caption-only). Resolution happens in
- * `messageStep` (model-facing refusals); this composes the two journaled steps + pure
- * formatting, so a durable replay never double-texts.
- */
-async function relayToPerson(
-  parentThreadId: string,
-  recipient: string,
-  text: string,
-  image: string | undefined,
-  ref: RunRef,
-): Promise<string> {
-  const target = await messageStep(parentThreadId, recipient, text, ref);
-  if (typeof target === 'string') return target; // child-steer outcome
-  if ('refusal' in target) return target.refusal;
-  const result = await deliver(
-    chatAudience(target.threadId),
-    { text, ...(image ? { attachment: { pathOrUrl: image, required: true } } : {}) },
-    undefined,
-    { persist: true, actor: ref },
-  );
-  if (image && (result?.mediaError || !result?.media)) {
-    return (
-      `NOT sent to ${target.name}: ${result?.mediaError ?? 'the channel could not attach the image'}. ` +
-      `Nothing was delivered (not even the text). Fix the image and retry, or resend without it.`
-    );
-  }
-  return image ? `Sent to ${target.name} (with image).` : `Sent to ${target.name}.`;
+/** The families this person is in, for the person in this conversation. Each change is a journaled
+ *  step, so a replay never invites twice. */
+async function familyStep(threadId: string, input: FamilyInput, ref?: RunRef): Promise<string> {
+  'use step';
+
+  const { getRuntime } = await import('../src/runtime.js');
+  const { accountOf } = await import('../src/accounts/scope.js');
+  const { execFamily } = await import('../src/agent/tools/families.js');
+  const rt = await getRuntime();
+  const account = await accountOf(rt, ref).catch(() => null);
+  if (!account) return 'ERROR: this run has no account, so nothing was done.';
+  return execFamily(rt, account, threadId, input);
 }
 
 /**
@@ -1425,10 +1399,12 @@ async function scheduleCreateStep(
           `someone else, leave deliver_to out and have the prompt message them.`
         );
       if (!person) {
-        const known = people.reachableFrom(account.id).flatMap((a) => a.name ?? []);
+        const known = people
+          .reachableFrom(account.id)
+          .flatMap((a) => (a.name ? [inline(a.name)] : []));
         return (
           `I can only schedule for people in a family with ${account.name} (${known.join(', ')}) ` +
-          `or "nobody"; "${deliverTo}" isn't one.`
+          `or "nobody"; ${inline(deliverTo, 60)} isn't one.`
         );
       }
       audience = `person:${person.id}`;
@@ -1485,7 +1461,7 @@ function describeAudience(audience: string | undefined, reader: string | undefin
   if (!audience) return '';
   const parsed = parseAudienceRef(audience);
   if (parsed?.kind === 'nobody') return ' (silent — outcomes recorded, nobody woken)';
-  return reader ? ` for ${reader}` : '';
+  return reader ? ` for ${inline(reader)}` : '';
 }
 
 /**

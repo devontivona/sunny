@@ -3,11 +3,15 @@ import {
   appThreadId,
   initAccounts,
   OWNER_ACCOUNT_ID,
+  refreshAccounts,
   signUp,
 } from '../src/accounts/index.js';
+import { HOME_FAMILY } from '../src/accounts/directory.js';
+import { appMessages, families, familyInvites, familyMembers } from '../src/db/schema.js';
 import { finalizeSpeech } from '../src/agent/voice.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { start } from 'workflow/api';
 import { runConversation } from '../workflows/conversation.js';
 import { ConversationStore } from '../src/gateway/store.js';
@@ -18,12 +22,11 @@ import {
   extractTranslatorUpdates,
 } from '../src/agent/turn.js';
 import type { UIMessage } from 'ai';
-import { initMemory, memoryPaths } from '../src/memory/index.js';
+import { familyMemoryDir, initMemory, memoryPaths, sortedMarker } from '../src/memory/index.js';
 import { claimWelcome } from '../src/accounts/welcome.js';
-import { appMessages, families, familyInvites } from '../src/db/schema.js';
 import { FileScheduleRegistry } from '../src/scheduler/index.js';
 import { createTask } from '../src/tasks/index.js';
-import { createTestDb } from '../tests/db.js';
+import { createTestDb, type TestDb } from '../tests/db.js';
 import { FakeGateway } from '../tests/fakes/gateway.js';
 import {
   makeAssistantTurnPayload,
@@ -115,11 +118,13 @@ export async function runEvalCase(
     const family = { id: 'fam_eval', name: newcomer.invitedTo, createdBy: 'owner' };
     await tdb.db.insert(families).values(family);
     await tdb.db.insert(familyInvites).values({ familyId: family.id, phone, invitedBy: 'owner' });
+    await tdb.db.insert(familyMembers).values({ familyId: family.id, accountId: 'owner' });
   }
   const threadId = member ? appThreadId(member.id) : OWNER_THREAD;
   const sender = member
     ? { channel: 'app' as const, senderId: member.id, senderName: member.name ?? undefined }
     : {};
+  await seedFamilies(tdb.db, config, member?.id ?? OWNER_ACCOUNT_ID, c.setup);
   const store = new ConversationStore(tdb.db, config.recentWindowSize);
   const gateway = new FakeGateway();
   if (newcomer) {
@@ -196,6 +201,15 @@ export async function runEvalCase(
       }
     }
 
+    for (const [i, { from, text }] of (c.setup?.passedOn ?? []).entries())
+      await store.appendRelay(threadId, {
+        messageId: `passed-on-${i}`,
+        channel: threadId.startsWith('app:') ? 'app' : 'imessage',
+        relay: { from: { name: from }, text },
+        wire: `From ${from}:\n${text}`,
+        files: [],
+      });
+
     const inputs = Array.isArray(c.input) ? c.input : [c.input];
     const conversation: NonNullable<Trajectory['conversation']> = [];
     const answer = async () => {
@@ -262,6 +276,44 @@ export async function runEvalCase(
       new Promise((resolve) => setTimeout(resolve, 15_000)),
     ]);
   }
+}
+
+/** Put the case's families in place, with everyone in them. */
+async function seedFamilies(
+  db: TestDb['db'],
+  config: SunnyConfig,
+  personId: string,
+  setup: EvalCase['setup'],
+): Promise<void> {
+  const ids = new Map<string, string>();
+  for (const [n, family] of (setup?.families ?? []).entries()) {
+    const isHome = family.name === HOME_FAMILY.name;
+    const id = isHome ? HOME_FAMILY.id : `fam_eval${n}`;
+    if (!isHome) await db.insert(families).values({ id, name: family.name });
+    const memberIds = [personId];
+    for (const name of family.with ?? []) {
+      if (!ids.has(name)) {
+        const identity = `+1555100${String(ids.size).padStart(4, '0')}`;
+        ids.set(name, (await signUp(db, config, { identity, name })).account.id);
+      }
+      memberIds.push(ids.get(name)!);
+    }
+    await db
+      .insert(familyMembers)
+      .values(memberIds.map((accountId) => ({ familyId: id, accountId })))
+      .onConflictDoNothing();
+    const dir = familyMemoryDir(config.runtimeDir, id);
+    mkdirSync(join(dir, 'topics'), { recursive: true });
+    const notes = Object.entries(family.notes ?? {});
+    for (const [topic, body] of notes) writeFileSync(join(dir, 'topics', `${topic}.md`), body);
+    writeFileSync(join(dir, 'INDEX.md'), notes.map(([topic]) => `- ${topic}\n`).join(''));
+    if (isHome) {
+      const marker = sortedMarker(config.runtimeDir);
+      mkdirSync(dirname(marker), { recursive: true });
+      writeFileSync(marker, '{}');
+    }
+  }
+  await refreshAccounts(db, config);
 }
 
 /** Render the full stored window + graded-turn verdict to EVAL_DUMP_DIR (one md per run). */

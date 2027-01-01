@@ -108,12 +108,11 @@ describe('buildSystemPrompt', () => {
   });
 
   it('speaks to each owner in their own right', () => {
-    const p = buildSystemPrompt(config, core(), { name: 'Kate', role: 'owner', reach: ['Devon'] });
+    const p = buildSystemPrompt(config, core(), { name: 'Kate', role: 'owner' });
     expect(p).toContain("Kate's personal AI assistant");
     expect(p).toContain('ALL text you write is sent to Kate');
-    expect(p).toContain('pass something on to Devon');
     expect(p).toContain('Where files go');
-    expect(p.replaceAll('pass something on to Devon', '')).not.toContain('Devon');
+    expect(p).not.toContain('Devon');
   });
 
   it('a member is never told about the host, skills, subagents or owners', () => {

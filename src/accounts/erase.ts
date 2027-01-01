@@ -17,7 +17,6 @@ import {
   dreamState,
   families,
   familyInvites,
-  familyMembers,
   messages,
   modelCalls,
   outboundDeliveries,
@@ -29,10 +28,11 @@ import {
   threadAccounts,
   threadCompactions,
 } from '../db/schema.js';
+import { leaveAllFamilies } from '../families/index.js';
 import { videoSheetPath } from '../gateway/media.js';
 import type { Gateway } from '../gateway/types.js';
 import { logger } from '../logger.js';
-import { eraseAccountMemory, eraseFamilyMemory } from '../memory/index.js';
+import { eraseAccountMemory } from '../memory/index.js';
 import type { FileScheduleRegistry } from '../scheduler/index.js';
 import { ERASED_PERSON } from '../spend/person.js';
 import { workflowHistory, type RunInput, type WorkflowHistory } from '../workflow/history.js';
@@ -237,7 +237,7 @@ async function erase(deps: EraseDeps, accountId: string): Promise<number> {
     force: true,
   });
 
-  await leaveFamilies(db, config, accountId, phones);
+  await leaveFamilies(deps, accountId, phones);
 
   // The cost of each call stays. Its id at OpenRouter is only needed until the price is known.
   await db
@@ -295,34 +295,14 @@ async function eraseMedia(
   await db.delete(appMedia).where(eq(appMedia.accountId, accountId));
 }
 
-/** Leave every family. One with nobody left goes too, with what it shared. */
-async function leaveFamilies(
-  db: Db,
-  config: SunnyConfig,
-  accountId: string,
-  phones: string[],
-): Promise<void> {
-  await db.transaction(async (tx) => {
-    const left = await tx
-      .delete(familyMembers)
-      .where(eq(familyMembers.accountId, accountId))
-      .returning({ id: familyMembers.familyId });
-    for (const { id } of left) {
-      await tx.execute(sql`select 1 from ${families} where ${families.id} = ${id} for update`);
-      const [someone] = await tx
-        .select({ id: familyMembers.accountId })
-        .from(familyMembers)
-        .where(eq(familyMembers.familyId, id))
-        .limit(1);
-      if (someone) continue;
-      await eraseFamilyMemory(config, id);
-      await tx.delete(families).where(eq(families.id, id));
-    }
-    if (phones.length) await tx.delete(familyInvites).where(inArray(familyInvites.phone, phones));
-    await tx
-      .update(familyInvites)
-      .set({ invitedBy: null })
-      .where(eq(familyInvites.invitedBy, accountId));
-    await tx.update(families).set({ createdBy: null }).where(eq(families.createdBy, accountId));
-  });
+/** Leave every family, then forget their number in invites and their name on what they started. */
+async function leaveFamilies(deps: EraseDeps, accountId: string, phones: string[]): Promise<void> {
+  const { db } = deps;
+  await leaveAllFamilies(deps, accountId);
+  if (phones.length) await db.delete(familyInvites).where(inArray(familyInvites.phone, phones));
+  await db
+    .update(familyInvites)
+    .set({ invitedBy: null })
+    .where(eq(familyInvites.invitedBy, accountId));
+  await db.update(families).set({ createdBy: null }).where(eq(families.createdBy, accountId));
 }

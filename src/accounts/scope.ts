@@ -13,7 +13,7 @@ import { accountsOfThread } from './threads.js';
 export type Scope =
   | { kind: 'account'; account: Account }
   /** A group chat of owners. It reaches that chat and what owners share, and nothing private. */
-  | { kind: 'group'; threadId: string };
+  | { kind: 'group'; threadId: string; accountIds?: string[] };
 
 /** How a durable run names its account: plain data, looked up again in every step that needs it. */
 export interface RunRef {
@@ -50,7 +50,7 @@ export async function scopeOf(rt: Deps, ref: RunRef | undefined): Promise<Scope>
       .where(eq(threadAccounts.threadId, ref.threadId));
     if (all.length === 0 || all.some((r) => directory.byId(r.id)?.role !== 'owner'))
       throw new NoAccountError(`group ${ref.threadId}`);
-    return { kind: 'group', threadId: ref.threadId };
+    return { kind: 'group', threadId: ref.threadId, accountIds: all.map((r) => r.id) };
   }
   if (ref?.scheduleId) {
     const file = rt.fileSchedules?.get(ref.scheduleId);

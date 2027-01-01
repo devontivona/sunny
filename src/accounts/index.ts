@@ -11,6 +11,7 @@ import {
 } from '../db/schema.js';
 import { normalize } from '../gateway/auth.js';
 import { logger } from '../logger.js';
+import { cleanName } from '../untrusted.js';
 import {
   accountsOf,
   configOwners,
@@ -99,8 +100,16 @@ export async function initAccounts(db: Db, config: SunnyConfig): Promise<Account
   return refreshAccounts(db, config);
 }
 
-/** Reload the in-memory directory. Call after any write to the accounts or families tables. */
-export async function refreshAccounts(db: Db, config: SunnyConfig): Promise<AccountDirectory> {
+/**
+ * Reload the in-memory directory. Call after any write to the accounts or families tables. One at a
+ * time, so a reload that started before someone left a family can't finish after theirs and let
+ * them back in.
+ */
+export function refreshAccounts(db: Db, config: SunnyConfig): Promise<AccountDirectory> {
+  return accountsOf(config).inTurn(() => reload(db, config));
+}
+
+async function reload(db: Db, config: SunnyConfig): Promise<AccountDirectory> {
   const people = await db
     .select()
     .from(accounts)
@@ -117,7 +126,7 @@ export async function refreshAccounts(db: Db, config: SunnyConfig): Promise<Acco
   directory.replace(
     people.map((a) => ({
       id: a.id,
-      name: a.name,
+      name: cleanName(a.name ?? '') || null,
       role: a.role === 'owner' ? 'owner' : 'member',
       timezone: a.timezone,
       identities: identities
@@ -127,7 +136,7 @@ export async function refreshAccounts(db: Db, config: SunnyConfig): Promise<Acco
     })),
     groups.map((f) => ({
       id: f.id,
-      name: f.name,
+      name: cleanName(f.name) || 'Family',
       memberIds: members.filter((m) => m.familyId === f.id).map((m) => m.accountId),
     })),
   );
@@ -157,9 +166,12 @@ export async function signUp(
     // A former owner's number still points at their history, which only config.json can reopen.
     if (known?.role === 'owner') throw new NoAccountError('a number the host removed');
     const id = `acc_${randomBytes(8).toString('hex')}`;
-    await tx
-      .insert(accounts)
-      .values({ id, name: input.name ?? null, role: 'member' satisfies AccountRole, timezone });
+    await tx.insert(accounts).values({
+      id,
+      name: cleanName(input.name ?? '') || null,
+      role: 'member' satisfies AccountRole,
+      timezone,
+    });
     await tx
       .insert(accountIdentities)
       .values({ identity, accountId: id })
@@ -181,8 +193,9 @@ export async function updateAccount(
   fields: { name?: string; timezone?: string },
 ): Promise<Account | null> {
   const timezone = validTimezone(fields.timezone);
+  const name = cleanName(fields.name ?? '');
   const set = {
-    ...(fields.name?.trim() ? { name: fields.name.trim().slice(0, 80) } : {}),
+    ...(name ? { name } : {}),
     ...(timezone ? { timezone } : {}),
   };
   if (Object.keys(set).length > 0) await db.update(accounts).set(set).where(eq(accounts.id, id));

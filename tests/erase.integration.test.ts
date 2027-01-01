@@ -6,19 +6,33 @@ import { mockEvent } from 'nitro/h3';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '../server/routes/mobile/api/[...].js';
 import { deleteAccount, finishErasures, type EraseDeps } from '../src/accounts/erase.js';
-import { accountsOf, initAccounts, signUp, type Account } from '../src/accounts/index.js';
+import {
+  accountsOf,
+  initAccounts,
+  signUp,
+  updateAccount,
+  type Account,
+} from '../src/accounts/index.js';
 import { createApp } from '../src/apps/index.js';
 import { AppGateway } from '../src/app-channel/gateway.js';
 import type { AppEvent } from '../src/app-channel/live.js';
-import { newMediaPath, posterPath } from '../src/app-channel/media.js';
+import { appMediaPath, newMediaPath, posterPath } from '../src/app-channel/media.js';
 import { recordMedia } from '../src/app-channel/ownership.js';
 import { appPersonOf } from '../src/app-channel/people.js';
 import { signSession } from '../src/dashboard/auth/session.js';
 import type { Db } from '../src/db/client.js';
 import * as schema from '../src/db/schema.js';
-import { videoSheetPath } from '../src/gateway/media.js';
+import { passMessage } from '../src/families/relay.js';
+import { attachmentRefsOf, videoSheetPath } from '../src/gateway/media.js';
 import { ConversationStore } from '../src/gateway/store.js';
-import { applyMemoryWrite, familyMemoryDir, initMemory } from '../src/memory/index.js';
+import {
+  applyFamilyWrite,
+  applyMemoryWrite,
+  familyMemoryDir,
+  initMemory,
+  readFamilyTopic,
+} from '../src/memory/index.js';
+import type { Runtime } from '../src/runtime.js';
 import { createSchedule, fileScheduleId, FileScheduleRegistry } from '../src/scheduler/index.js';
 import { buildSpendReport } from '../src/spend/report.js';
 import { createTask } from '../src/tasks/index.js';
@@ -362,6 +376,47 @@ describe('deleting an account', () => {
     );
     const others = before.filter((x) => !naming([x], ada).length);
     expect(others.filter((x) => !after.includes(x))).toEqual([]);
+  });
+
+  it('leaves others what they were sent or told, without saying whose it was by id or number', async () => {
+    const id = ada.account.id;
+    await updateAccount(t.db, config, id, { name: 'Ada' });
+    const inShared = (f: { memberIds: string[] }) => f.memberIds.length > 1;
+    const family = accountsOf(config).familiesOf(id).find(inShared)!;
+    const [photo] = await t.db
+      .select()
+      .from(schema.appMedia)
+      .where(eq(schema.appMedia.accountId, id));
+    const png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    writeFileSync(appMediaPath(config.runtimeDir, photo!.id)!, Buffer.from(png, 'base64'));
+    const gateway = { driverFor: () => app, send: app.send.bind(app) };
+    const rt = { ...deps, store, gateway } as unknown as Runtime;
+    const sent = await passMessage(rt, accountsOf(config).byId(id)!, 'Bo', 'see you there', {
+      image: `media:${photo!.id}`,
+    });
+    expect(sent).toBe('Sent to "Bo" (with image).');
+    const scope = { kind: 'account', account: accountsOf(config).byId(id)! } as const;
+    const note = {
+      file: `family:${family.id}/trip`,
+      action: 'add',
+      content: 'bring rope',
+    } as const;
+    await applyFamilyWrite(config, scope, note, true);
+
+    await deleteAccount(deps, id);
+    await finishErasures(deps, 0);
+    const after = await everything();
+    for (const mark of [id, id.replace('_', '-'), ada.phone])
+      expect(after.filter((x) => x.includes(mark))).toEqual([]);
+    const bo = accountsOf(config).byIdentity(BO)!;
+    const kept = (await store.recentWindow(appPersonOf(bo).threadId)).at(-1)!;
+    expect(kept.text).toBe('From Ada:\nsee you there');
+    const [file] = attachmentRefsOf(kept.payload);
+    expect(existsSync(file!.path!)).toBe(true); // Bo's own copy
+    const left = accountsOf(config).family(family.id)!;
+    expect(left.memberIds).toContain(bo.id);
+    expect(readFamilyTopic(config, { kind: 'account', account: bo }, note.file)).toContain('rope');
   });
 
   it('keeps what they cost, as nobody’s', async () => {

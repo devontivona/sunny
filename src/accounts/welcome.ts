@@ -1,10 +1,12 @@
-import { and, asc, count, eq, gt, inArray, isNull, ne } from 'drizzle-orm';
+import { and, asc, count, eq, gt, isNull, ne } from 'drizzle-orm';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
-import { accounts, appMessages, families, familyInvites, messages } from '../db/schema.js';
+import { accounts, appMessages, messages } from '../db/schema.js';
+import { openInvites } from '../families/index.js';
 import type { ConversationStore } from '../gateway/store.js';
 import type { Gateway } from '../gateway/types.js';
 import { applyMemoryWrite, loadCore, memoryPaths } from '../memory/index.js';
+import { cleanName, inline, RELAY_SENDER } from '../untrusted.js';
 import { accountsOf, OWNER_ACCOUNT_ID, type Account } from './directory.js';
 import { updateAccount } from './index.js';
 import { accountOfThread, appThreadId } from './threads.js';
@@ -137,6 +139,7 @@ export async function welcomeContext(
         eq(messages.threadId, threadId),
         eq(messages.role, 'user'),
         ne(messages.messageId, welcomeId(account.id)),
+        ne(messages.senderId, RELAY_SENDER),
         gt(messages.createdAt, arrival.createdAt),
       ),
     );
@@ -152,7 +155,9 @@ export async function welcomeContext(
       host,
       name: account.name,
       said: said.map((m) => m.text),
-      invites: await invitesFor(db, config, account),
+      invites: (await openInvites({ db, config }, account))
+        .slice(0, 3)
+        .map(({ family, from }) => ({ family: family.name, from: from.name })),
       last: since!.n >= GUIDED_MESSAGES,
     }),
   };
@@ -197,7 +202,7 @@ function talkNote(about: {
     `They are new and you are getting to know each other.`,
     ...(greeted
       ? [
-          `You already said hello, with: ${said.map((t) => quoted(t, 500)).join(' then ')}. Do not`,
+          `You already said hello, with: ${said.map((t) => inline(t, 500)).join(' then ')}. Do not`,
           `greet them or introduce yourself again.`,
         ]
       : [
@@ -230,7 +235,7 @@ function talkNote(about: {
           `They have been invited to ${invites
             .map(
               (i) =>
-                `the family ${quoted(i.family, 60)}${i.from ? ` by ${quoted(i.from, 40)}` : ''}`,
+                `the family ${inline(i.family, 60)}${i.from ? ` by ${inline(i.from, 40)}` : ''}`,
             )
             .join(
               ' and ',
@@ -241,41 +246,6 @@ function talkNote(about: {
       : []),
     `${STYLE}]`,
   ].join('\n');
-}
-
-/** Words someone chose, safe to put inside a note. */
-const quoted = (text: string, max: number) =>
-  JSON.stringify(
-    text
-      .replace(/[\s[\]]+/g, ' ')
-      .trim()
-      .slice(0, max),
-  );
-
-async function invitesFor(db: Db, config: SunnyConfig, account: Account) {
-  if (account.identities.length === 0) return [];
-  const rows = await db
-    .select({ family: families.name, by: familyInvites.invitedBy })
-    .from(familyInvites)
-    .innerJoin(families, eq(families.id, familyInvites.familyId))
-    .where(
-      and(inArray(familyInvites.phone, account.identities), eq(familyInvites.status, 'pending')),
-    )
-    .orderBy(asc(familyInvites.createdAt))
-    .limit(3);
-  const people = accountsOf(config);
-  return rows.map((r) => ({ family: r.family, from: people.byId(r.by)?.name ?? null }));
-}
-
-/** A name as it may be stored: other people's prompts show it, so it can only look like a name. */
-export function cleanName(name: string): string {
-  return name
-    .normalize('NFC')
-    .replace(/[^\p{L}\p{M}\p{N} .'’-]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 40)
-    .trim();
 }
 
 /** Save what to call someone, on their account and at the top of their profile. */

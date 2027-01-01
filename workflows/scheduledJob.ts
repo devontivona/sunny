@@ -6,6 +6,7 @@ import type { RunRef } from '../src/accounts/scope.js';
 import type { Audience, RunIdentity } from '../src/agent/audience.js';
 import { finalizeSpeech } from '../src/agent/voice.js';
 import type { McpToolDef } from '../src/mcp/turnTools.js';
+import { inline } from '../src/untrusted.js';
 import { deliver, grantTools, incompleteReport, streamReporter } from './runShell.js';
 
 /**
@@ -132,13 +133,16 @@ export async function runScheduledJob(input: ScheduledJobInput): Promise<void> {
       message: tool({
         ...(role === 'owner' ? MESSAGE_SPEC : MEMBER_MESSAGE_SPEC),
         execute: ({ recipient, text }: { recipient: string; text: string }) =>
-          scheduledMessage(input.audience, recipient, text, ref),
+          scheduledMessageStep(input.audience, recipient, text, ref),
       }),
     },
     providerOptions: {
       anthropic: { thinking: { type: 'adaptive', display: 'omitted' }, effort: 'high' },
     },
-    messages: [{ role: 'user', content: input.prompt }],
+    messages: [
+      ...(setup.familiesNote ? [{ role: 'user' as const, content: setup.familiesNote }] : []),
+      { role: 'user', content: input.prompt },
+    ],
     // Mid-task <report> blocks deliver as they complete (the reporter voice block PROMISES
     // immediate delivery — code-review 2026-07-15: the prompt contract without this wiring
     // silently dropped blocker reports written before a later tool step).
@@ -163,6 +167,8 @@ export async function runScheduledJob(input: ScheduledJobInput): Promise<void> {
 
 interface ScheduledSetup {
   instructions: string;
+  /** Who is in this person's families, as of now. */
+  familiesNote?: string | null;
   modelId: string;
   accountId?: string;
   role?: AccountRole;
@@ -200,6 +206,7 @@ async function buildSetup(
   const { accountName, configFor } = await import('../src/accounts/directory.js');
   const { buildJobPrompt } = await import('../src/agent/prompt.js');
   const { testModelResponses } = await import('../src/agent/turnModel.js');
+  const { familiesNote } = await import('../src/families/note.js');
   const rt = await getRuntime();
   const { config, db } = rt;
   // Throws for a schedule whose account is missing or gone: the run fails without doing anything.
@@ -230,8 +237,14 @@ async function buildSetup(
       memoryTools: grants.includes('memory_read') || grants.includes('memory_write'),
       hostTools: grants.includes('bash'),
       web: grants.includes('web'),
-      ...(reader && reader.id !== account.id ? { reader: accountName(reader) } : {}),
+      // A member chose their own name; owners' are in config.json.
+      ...(reader && reader.id !== account.id
+        ? {
+            reader: reader.role === 'owner' ? accountName(reader) : inline(accountName(reader)),
+          }
+        : {}),
     }),
+    familiesNote: familiesNote(config, { kind: 'account', account }),
     modelId,
     accountId: account.id,
     role: account.role,
@@ -256,60 +269,27 @@ async function readerOf(
 }
 
 /**
- * Resolve a recipient for a scheduled run's deliberate fan-out (run-audiences D-RA10, Phase 3.1),
- * among the people its account can reach. A DELIVERING run is refused its own reader — that person
- * is reached by the terminal report, so messaging them would double-send. A nobody-audience
- * run has no terminal delivery, so it may message anyone it can reach (fan-out is its only voice).
- * The SEND itself rides the bus (`scheduledMessage` composes this step + `deliver`) — this step
- * only resolves + refuses with model-facing strings.
+ * A scheduled run's deliberate fan-out (run-audiences D-RA10), to people its account can reach. A
+ * DELIVERING run is refused its own reader: the terminal report reaches them, so messaging them
+ * would double-send. For a nobody-audience run this is its only voice. Sent and recorded in one
+ * step, as its account's words (`passMessage`).
  */
-async function scheduledResolveRecipientStep(
+async function scheduledMessageStep(
   audience: Audience,
   recipient: string,
+  text: string,
   ref?: RunRef,
-): Promise<string | { threadId: string; name: string }> {
+): Promise<string> {
   'use step';
 
   const { getRuntime } = await import('../src/runtime.js');
   const { accountOf } = await import('../src/accounts/scope.js');
-  const { accountName, accountsOf } = await import('../src/accounts/directory.js');
-  const { homeThread } = await import('../src/app-channel/proactive.js');
+  const { passMessage } = await import('../src/families/relay.js');
   const rt = await getRuntime();
   const account = await accountOf(rt, ref).catch(() => null);
   if (!account) return 'ERROR: this run has no account, so I sent nothing.';
-  const people = accountsOf(rt.config);
-
-  const member = people.resolveFrom(account.id, recipient);
-  if (!member) {
-    const known = people.reachableFrom(account.id).map(accountName).join(', ');
-    return `I can only message ${known}; "${recipient}" isn't one of them, so I sent nothing.`;
-  }
-  const name = accountName(member);
-  if ((await readerOf(rt, audience, account.id))?.id === member.id) {
-    return `${name}'s conversation already receives this run's report — put it in your final report instead of messaging them.`;
-  }
-  return { threadId: await homeThread(rt, member), name };
-}
-
-/** Deliberate addressed fan-out through the bus: chat speech to the resolved member's DM,
- *  persisted (it is real conversation content in their thread). The message tool is the one
- *  sanctioned chat construction outside the conversation profile — deliberate + limited to people it can reach
- *  (the one-speaker gate governs TERMINAL audiences, which stay nobody/agent for workers). */
-async function scheduledMessage(
-  audience: Audience,
-  recipient: string,
-  text: string,
-  ref: RunRef,
-): Promise<string> {
-  const target = await scheduledResolveRecipientStep(audience, recipient, ref);
-  if (typeof target === 'string') return target;
-  await deliver(
-    { kind: 'chat', mailbox: { by: 'thread', threadId: target.threadId } },
-    text,
-    undefined,
-    { persist: true, actor: ref },
-  );
-  return `Sent to ${target.name}.`;
+  const reader = await readerOf(rt, audience, account.id);
+  return passMessage(rt, account, recipient, text, { readerId: reader?.id });
 }
 
 async function recordRun(runId: string, output: string): Promise<void> {

@@ -448,7 +448,11 @@ describe('without an account there is nothing', () => {
 
     const group = 'sendblue:test:g:mixed';
     await claimThread(t.db, group, 'owner');
-    expect(await scopeOf(rt(), { threadId: group })).toEqual({ kind: 'group', threadId: group });
+    expect(await scopeOf(rt(), { threadId: group })).toEqual({
+      kind: 'group',
+      threadId: group,
+      accountIds: ['owner'],
+    });
     await expect(accountOf(rt(), { threadId: group })).rejects.toThrow(NoAccountError);
     await claimThread(t.db, group, all.Ada!.account.id);
     await refused({ threadId: group });

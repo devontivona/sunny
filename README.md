@@ -213,6 +213,28 @@ credential registry and one set of MCP servers (`configFor`); members have neith
   workflow packages, run `tests/workflow/erasePostgres.workflow.test.ts` too (its header says how). Git history of the state repo,
   backups and Langfuse traces keep what they already have.
 
+### Families
+
+A family (`src/families/`) is the one way anything passes between accounts. Its members share notes
+and the apps they choose, and can message each other through Sunny. Everything else stays private.
+Membership is looked up at every use, so leaving ends access at once, even for a run in progress.
+
+- **Joining.** People invite a phone number. The invite waits if it has no account, and the person
+  inviting is never told whether it does. Anyone in the family can take it back. In chat, Sunny invites only a number that person typed.
+- **Leaving** unshares that person's apps and cancels invites they sent. The last one out deletes the
+  family and its notes (the state repo's history keeps them).
+- **Notes** are `state/memory/families/<id>/`, an INDEX and topics like private memory. Runs get each
+  family's INDEX in a note ahead of the conversation (`familiesNote`), and read topics with
+  `read_topic`, which returns every copy of a name, labelled. Sunny writes there only when the person
+  asks it to share something.
+- **Home** (`fam_home`) is the owners' household, where `sunny memory sort` puts what was both of
+  theirs. While only owners are in it, Sunny and its dreams keep household facts there unasked. Only
+  an owner can invite to it, and only in the app. If anyone else joins, it becomes an ordinary family.
+- **Others' words are data.** Messages passed on, family notes, app fields, and the names of people and
+  families are quoted wherever a model reads them (`src/untrusted.ts`), and none are in the system
+  prompt. A passed-on message is stored as its sender's (`store.appendRelay`), never as Sunny's. Use
+  the same helpers for anything new that one person writes and another's Sunny reads.
+
 ## Capability model — authority × audience
 
 Every agent run (a conversation turn, a delegated subagent, a fired schedule) is governed by two
@@ -241,7 +263,8 @@ attenuation: a spawned run never exceeds its creator, and never holds the spawn 
 | `dream` → dream_digest, dream_compact, dream_advance ⁴ | ❌                  | ❌          | ❌         | ❌                | ❌            |
 | `delegate` → delegate_task                             | ❌                  | ❌          | ✅         | never ²           | never ²       |
 
-¹ Only to the run's own account, and for owners also what owners share. Tasks and the apps list ride
+¹ Only to the run's own account and, by the rules under "Families", its families; for owners also what
+owners share. Tasks and the apps list ride
 the memory grants in private runs.
 ² Anti-recursion: no preset contains the spawn grants, so no spawned run can schedule or
 delegate.
