@@ -34,6 +34,9 @@ export const SECRET_ENV_KEYS = [
   'WORKFLOW_POSTGRES_URL',
   'DASHBOARD_SESSION_SECRET',
   'LANGFUSE_SECRET_KEY',
+  'TWILIO_ACCOUNT_SID',
+  'TWILIO_AUTH_TOKEN',
+  'TWILIO_VERIFY_SERVICE_SID',
 ] as const;
 
 /** A defensive value pattern plus the replacement it rewrites matches to. */

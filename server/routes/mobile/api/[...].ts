@@ -7,6 +7,7 @@ import { createEventStream, defineEventHandler, getRequestIP, type H3Event } fro
 import { AppAuth } from '../../../../src/app-channel/auth.js';
 import { asAppGateway } from '../../../../src/app-channel/gateway.js';
 import { appPerson, parsePhone } from '../../../../src/app-channel/people.js';
+import { signInRoute } from '../../../../src/app-channel/signIn.js';
 import {
   MAX_UPLOAD_BYTES,
   UnsupportedMediaError,
@@ -37,7 +38,7 @@ import { logger } from '../../../../src/logger.js';
 import { getRuntime } from '../../../../src/runtime.js';
 
 /**
- * The Sunny iOS app's API (app-channel). Everything except pairing needs a device token. The app
+ * The Sunny iOS app's API (app-channel). Everything except signing in needs a device token. The app
  * acts as the owner or a family member, so this fails closed: no session secret, no channel.
  */
 
@@ -46,11 +47,15 @@ const json = (status: number, body: unknown) => Response.json(body, { status });
 const MESSAGE_ID = /^[A-Za-z0-9-]{8,64}$/;
 const HEARTBEAT_MS = 15_000;
 
-// Pairing texts someone, so cap how often a stranger can trigger it. CF-Connecting-IP is set by
-// our own Cloudflare edge; X-Forwarded-For is forgeable (see the dashboard's clientIp).
+// CF-Connecting-IP is set by our own Cloudflare edge; X-Forwarded-For is forgeable (see the
+// dashboard's clientIp).
+const clientIp = (event: H3Event) =>
+  event.req.headers.get('cf-connecting-ip') ?? getRequestIP(event) ?? 'unknown';
+
+// Pairing texts someone, so cap how often a stranger can trigger it.
 const pairHits = new Map<string, number[]>();
 function pairingLimited(event: H3Event): boolean {
-  const ip = event.req.headers.get('cf-connecting-ip') ?? getRequestIP(event) ?? 'unknown';
+  const ip = clientIp(event);
   const now = Date.now();
   const recent = (key: string) => (pairHits.get(key) ?? []).filter((t) => now - t < 600_000);
   const mine = [...recent(ip), now];
@@ -70,6 +75,13 @@ export default defineEventHandler(async (event) => {
   const { sessionSecret, publicUrl } = loadDashboardConfig();
   if (!app || !sessionSecret) return json(503, { error: 'the app channel is not configured' });
   const auth = new AppAuth(db, sessionSecret);
+  const signedIn = await signInRoute(route, req, {
+    db,
+    config,
+    secret: sessionSecret,
+    ip: clientIp(event),
+  });
+  if (signedIn) return signedIn;
 
   try {
     if (route === 'POST pair') {
@@ -204,7 +216,7 @@ export default defineEventHandler(async (event) => {
       await app.tap(person, `task-${task.id}-created`, {
         task: { id: task.id, title: task.title },
         part: { type: 'data-task-action', data: { action: 'create' } },
-        text: tapText('start', task, ''),
+        text: tapText('start', task, '', task),
       });
       app.tasksChanged(person.threadId);
       return { task };
