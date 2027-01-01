@@ -830,8 +830,8 @@ describe('runConversation (workflow integration — real Local World)', () => {
     vi.spyOn(ctx.store, 'recentWindow').mockImplementation(async (threadId: string) => {
       const win = await realRW(threadId);
       calls += 1;
-      // Inject B AFTER loadPending's window read (the 2nd recentWindow call: setupTurn is the 1st).
-      if (calls === 2) await ctx.store.appendInbound(b);
+      // Inject B AFTER loadPending's window read (the 1st: whose chat it is comes from the thread).
+      if (calls === 1) await ctx.store.appendInbound(b);
       return win;
     });
 

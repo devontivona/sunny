@@ -155,7 +155,7 @@ export async function ensureAccountMemory(config: SunnyConfig, account: Account)
   const missing = [paths.USER!, paths.SUNNY, paths.INDEX].filter((f) => !existsSync(f));
   if (missing.length === 0) return;
   mkdirSync(paths.topicsDir, { recursive: true });
-  mkdirSync(dirname(paths.USER!), { recursive: true });
+  for (const file of missing) mkdirSync(dirname(file), { recursive: true });
   seedIfAbsent(
     paths.USER!,
     renderTemplate(readSeedFile('memory', 'USER.md'), { name: accountName(account) }),

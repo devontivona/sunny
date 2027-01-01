@@ -211,7 +211,7 @@ export default defineEventHandler(async (event) => {
       await app.tap(person, `task-${task.id}-created`, {
         task: { id: task.id, title: task.title },
         part: { type: 'data-task-action', data: { action: 'create' } },
-        text: tapText('start', task, ''),
+        text: tapText('start', task, '', task),
       });
       app.tasksChanged(person.threadId);
       return { task };

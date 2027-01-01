@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { start } from 'workflow/api';
 import { runScheduledJob } from '../../workflows/scheduledJob.js';
 import { runConversation } from '../../workflows/conversation.js';
+import { FileScheduleRegistry } from '../../src/scheduler/index.js';
 import { schedules, scheduleRuns } from '../../src/db/schema.js';
 import {
   capturedPrompts,
@@ -400,6 +401,13 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
     );
     await claimThread(ctx.db.db, kateThread, '+17193146820');
     const { runId } = await seedScheduleRun('nobody');
+    // Only the builtin may dream, so this has to be it.
+    const runtime = (await (globalThis as Record<symbol, unknown>)[
+      Symbol.for('sunny.runtime')
+    ]) as Record<string, unknown>;
+    const files = FileScheduleRegistry.load(ctx.config);
+    runtime.fileSchedules = files;
+    const dreaming = files.list('+17193146820').find((f) => f.label === 'dreaming')!;
     setTurnModel([
       { type: 'tool-call', toolName: 'dream_digest', input: '{}' },
       {
@@ -412,7 +420,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
     ]);
     const run = await start(runScheduledJob, [
       {
-        scheduleId: 's',
+        scheduleId: dreaming.id,
         runId,
         accountId: '+17193146820',
         prompt: 'Dream.',

@@ -163,7 +163,8 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
     expect(rows).toHaveLength(1);
     // The schedule is stored as a person: audience for Kate — the fired run reports to Kate's
     // conversation loop, NOT Devon's thread.
-    expect(rows[0]?.audience).toBe('person:Kate');
+    expect(rows[0]?.audience).toBe('person:+17193146820');
+    expect(rows[0]?.accountId).toBe('owner'); // it is still Devon's job, with his data
   });
 
   it('silent pipeline (D-VL6): deliver_to "nobody" stores a nobody audience', async () => {
@@ -283,9 +284,8 @@ describe('self-scheduling on a trusted-DM turn (run-audiences Phase 1a)', () => 
     expect(standing).toHaveLength(1);
     expect(standing[0]?.authority).toEqual(expect.arrayContaining(['bash', 'credentials', 'mcp']));
     expect(standing[0]?.accountId).toBe(KATE);
-    // Her standing schedule captures its subject as an explicit audience —
-    // the file carries no machine thread id, so this keeps it delivering to Kate.
-    expect(standing[0]?.audience).toBe('person:Kate');
+    // Left to report to its own account, which is her.
+    expect(standing[0]?.audience).toBeNull();
   });
 
   it('authority: readonly preset stores only the read-side grants', async () => {
