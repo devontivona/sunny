@@ -12,13 +12,14 @@ import {
   migrateCronRowsToStanding,
   parseScheduleFile,
   removeLegacySeededSchedules,
+  scheduledJobInput,
   startScheduler,
   standingSchedulesDir,
 } from './index.js';
 import { schedules, scheduleRuns, type ScheduleRow } from '../db/schema.js';
 import { createTestDb, type TestDb } from '../../tests/db.js';
 import { advanceTimersByTimeAsync, freezeTime, unfreezeTime } from '../../tests/time.js';
-import { initAccounts } from '../accounts/index.js';
+import { accountsOf, initAccounts } from '../accounts/index.js';
 import type { SunnyConfig } from '../config/index.js';
 import { makeConfig, OWNER_THREAD } from '../../tests/factories.js';
 
@@ -348,6 +349,51 @@ describe('scheduler ticker (integration)', () => {
     expect(rewritten).toContain('audience: nobody');
     // The canonical file is byte-untouched despite its body.
     expect(readFileSync(join(dir, 'canonical.md'), 'utf8')).toBe(canonical);
+  });
+
+  it('all seven standing schedules Sunny has today get an account, and still run', async () => {
+    const family = [{ name: 'Kate', identities: ['+15550000002'] }];
+    config = makeConfig({ runtimeDir, timezone: TZ, family });
+    await initAccounts(tdb.db, config);
+    const dir = standingSchedulesDir(runtimeDir);
+    mkdirSync(dir, { recursive: true });
+    const hers = 'leo-sleep-summary-8am';
+    const names = [
+      'artipoppe-reddit-dm-check',
+      'grill-cover-rain-check',
+      'heartbeat',
+      'leo-sleep-summary-8am-devon',
+      'news-newsletter-processing',
+      'task-assistant',
+      hers,
+    ];
+    for (const name of names) {
+      const audience = name === hers ? 'audience: person:Kate\n' : '';
+      const silent = name === 'task-assistant' ? 'audience: nobody\n' : '';
+      writeFileSync(
+        join(dir, `${name}.md`),
+        `---\ncron: "0 8 * * *"\n${audience}${silent}authority: memory_read, bash\n---\nDo ${name}.\n`,
+      );
+    }
+    const standing = () =>
+      FileScheduleRegistry.load(config)
+        .list()
+        .filter((s) => s.fileClass === 'standing');
+    await assignScheduleAccounts(tdb.db, config);
+
+    const kate = accountsOf(config).resolveFrom('owner', 'Kate')!.id;
+    expect(Object.fromEntries(standing().map((s) => [s.label, s.accountId]))).toEqual(
+      Object.fromEntries(names.map((n) => [n, n === hers ? kate : 'owner'])),
+    );
+    for (const s of standing()) {
+      // Same id, so the same history; and it can be dispatched.
+      expect(s.id).toBe(fileScheduleId('standing', s.label!));
+      expect(scheduledJobInput(config, s, 'run')).toMatchObject({
+        accountId: s.accountId,
+        prompt: `Do ${s.label}.`,
+        authority: ['memory_read', 'bash'],
+      });
+    }
   });
 
   it('a standing schedule created live fires through dispatch under its stable id, and stops when deleted', async () => {
