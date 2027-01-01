@@ -12,6 +12,7 @@ import { schedules, scheduleRuns, type ScheduleRow } from '../db/schema.js';
 import { logger } from '../logger.js';
 import { sanitizeSlug } from '../slug.js';
 import { parseSkill } from '../skills/index.js';
+import type { CodeJobRunner } from './codeJobs.js';
 import { commitState } from '../state/index.js';
 
 const log = logger('scheduler');
@@ -131,6 +132,9 @@ export interface FileScheduleDef {
   prompt: string;
   audience?: string;
   authority?: string[];
+  /** Builtin only: the code job (./codeJobs.ts) to run instead of a model. The body then only
+   *  describes it. */
+  run?: string;
 }
 
 /** Fixed namespace for deterministic file-schedule ids (RFC 4122 v5). */
@@ -141,9 +145,14 @@ const FILE_SCHEDULE_NAMESPACE = 'b7fb0cbe-93c8-4f31-a3f5-0d1a1c1f5c4d';
  *  per-(class, name) id — same across machines and restarts, no schema migration, and
  *  no practical collision with the `defaultRandom()` v4 ids of reminder rows. */
 export function fileScheduleId(cls: FileScheduleClass, name: string): string {
+  return stableUuid(`${cls}:${name}`);
+}
+
+/** The same UUID every time for the same key. */
+export function stableUuid(key: string): string {
   const ns = FILE_SCHEDULE_NAMESPACE.replace(/-/g, '');
   const nsBytes = Buffer.from(ns, 'hex');
-  const hash = createHash('sha1').update(nsBytes).update(`${cls}:${name}`, 'utf8').digest();
+  const hash = createHash('sha1').update(nsBytes).update(key, 'utf8').digest();
   hash[6] = (hash[6]! & 0x0f) | 0x50; // version 5
   hash[8] = (hash[8]! & 0x3f) | 0x80; // RFC 4122 variant
   const hex = hash.subarray(0, 16).toString('hex');
@@ -213,8 +222,12 @@ export function parseScheduleFile(name: string, raw: string): FileScheduleDef {
     ?.split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+  if (frontmatter.run && (audience || authority?.length)) {
+    throw new Error(`schedule file ${name}: a code job takes no audience or authority`);
+  }
   return {
     name,
+    run: frontmatter.run || undefined,
     cron,
     prompt: body.trim(),
     audience,
@@ -251,7 +264,7 @@ export function loadBuiltinSchedules(): FileScheduleDef[] {
 /** A file schedule resolved against this machine's config: a `ScheduleRow`-shaped
  *  object (deterministic id, owner-DM thread, timezone filled in) so the existing
  *  dispatch/audience path treats it exactly like a persisted schedule. */
-export type FileSchedule = ScheduleRow & { fileClass: FileScheduleClass };
+export type FileSchedule = ScheduleRow & { fileClass: FileScheduleClass; run?: string };
 
 function resolveFileSchedule(
   def: FileScheduleDef,
@@ -262,6 +275,7 @@ function resolveFileSchedule(
   const now = new Date();
   return {
     fileClass: cls,
+    run: def.run,
     id: fileScheduleId(cls, def.name),
     kind: 'cron',
     spec: def.cron,
@@ -329,6 +343,7 @@ export class FileScheduleRegistry {
           const path = join(dir, entry);
           const raw = readFileSync(path, 'utf8');
           const def = parseScheduleFile(entry.slice(0, -3), raw);
+          if (def.run) throw new Error('only a builtin schedule can run code');
           // One-shot legacy migration (D-VL5/D-VL10): a file still carrying `outputTarget:`
           // or the pre-collapse `audience: household` spelling in its FRONTMATTER (e.g. one
           // restored from an older state-repo clone) is rewritten canonically the moment it
@@ -504,6 +519,8 @@ export interface SchedulerDeps {
    *  deterministic ids. Due-state is in-memory (cron + no-backfill → a restart just
    *  fires forward). */
   files?: Pick<FileScheduleRegistry, 'list'>;
+  /** Runs the builtin schedules that are code, not a model. */
+  codeJobs?: Pick<CodeJobRunner, 'check'>;
 }
 
 /** Start the ~60s ticker. Fires due schedules, advances next-run, records history. */
@@ -551,6 +568,10 @@ export function startScheduler(deps: SchedulerDeps): void {
       for (const id of fileNext.keys()) if (!liveIds.has(id)) fileNext.delete(id); // deleted mid-flight
       let fired = 0;
       for (const b of fileSchedules) {
+        if (b.run) {
+          void deps.codeJobs?.check(b, now); // not awaited: a slow one must not hold up reminders
+          continue;
+        }
         if (fired >= MAX_PER_TICK) break;
         if (!fileNext.has(b.id)) {
           fileNext.set(b.id, b.nextRunAt); // first sighting (boot or live create)

@@ -1,14 +1,15 @@
-import { and, asc, gte, lte } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, isNull, lte } from 'drizzle-orm';
+import { accountsOf } from '../accounts/directory.js';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
-import { modelCalls, spendReadings, type ModelCallRow } from '../db/schema.js';
+import { accounts, modelCalls, spendReadings, type ModelCallRow } from '../db/schema.js';
 import { isGroupThreadId } from '../gateway/threadId.js';
 import { priceUnpricedCalls, takeReading } from './ledger.js';
-import { personForRun } from './person.js';
+import { personForRun, spendPerson, type SpendPerson } from './person.js';
 
 /**
- * The daily spending message. Every number, ranking and comparison is made here; the scheduled run
- * that delivers it only passes the text on.
+ * The daily spending message, written and sent by code alone (the `spending` schedule): no model
+ * sees the numbers before Devon does.
  */
 
 const HOUR_MS = 60 * 60_000;
@@ -40,11 +41,13 @@ export interface SpendReport {
   tasks: SpendLine[];
   /** When recording began, if that was inside these 24 hours. */
   recordingSince: Date | null;
+  /** Who signed up in these 24 hours. */
+  joined: string[];
   notes: string[];
 }
 
 /** Labels are written by models and, for friends, by people we don't control. Keep them to one
- *  short line of plain words, since Sunny reads this message too. */
+ *  short line of plain words: the message stays in the chat history Sunny reads. */
 export function plainLabel(label: string | null | undefined): string {
   return (label ?? '')
     .replace(/[^\p{L}\p{N}' &,+-]+/gu, ' ')
@@ -63,10 +66,9 @@ interface Named {
 }
 
 /** Who a call was for and what someone would call the work. Null = we can't tell. */
-function describe(config: SunnyConfig, call: ModelCallRow): Named | null {
+function describe(call: ModelCallRow, person: SpendPerson | null): Named | null {
   if (!call.kind) return null;
   const { threadId } = call;
-  const person = personForRun(config, call);
   const name = plainLabel(person?.name);
   const who = person
     ? { key: person.id, name: name || 'Someone without a name' }
@@ -152,12 +154,20 @@ export async function buildSpendReport(
     .orderBy(asc(spendReadings.at));
   const today = calls.filter((c) => c.at > since);
 
+  const runs = new Map<string, SpendPerson | null>();
+  const runKey = (c: ModelCallRow) => JSON.stringify([c.threadId, c.person]);
+  for (const call of calls) {
+    const key = runKey(call);
+    if (!runs.has(key)) runs.set(key, await personForRun(db, config, call));
+  }
+  const nameCall = (call: ModelCallRow) => describe(call, runs.get(runKey(call)) ?? null);
+
   const people = new Map<string, Tally>();
   const tasks = new Map<string, Tally>();
   let unknownUsd = 0;
   for (const call of today) {
     const usd = call.costUsd ?? 0;
-    const named = describe(config, call);
+    const named = nameCall(call);
     if (!named) {
       unknownUsd += usd;
       continue;
@@ -219,7 +229,7 @@ export async function buildSpendReport(
     }
     const pastTasks = new Map<string, number>();
     for (const call of past) {
-      const key = describe(config, call)?.task.key;
+      const key = nameCall(call)?.task.key;
       if (key) pastTasks.set(key, (pastTasks.get(key) ?? 0) + (call.costUsd ?? 0));
     }
     // One-off subagents have no usual cost to compare with.
@@ -244,18 +254,36 @@ export async function buildSpendReport(
     );
   }
 
+  const signUps = await db
+    .select({ id: accounts.id })
+    .from(accounts)
+    .where(
+      and(
+        eq(accounts.role, 'member'),
+        isNull(accounts.deletedAt),
+        gt(accounts.createdAt, since),
+        lte(accounts.createdAt, now),
+      ),
+    )
+    .orderBy(asc(accounts.createdAt));
+  const joined = signUps.flatMap(({ id }) => {
+    const account = accountsOf(config).byId(id);
+    return account ? [plainLabel(spendPerson(account).name) || 'Someone without a name'] : [];
+  });
+
   return {
     totalUsd: recordedUsd + (gapUsd ?? 0),
     unattributedUsd: gapUsd === null && unknownUsd === 0 ? null : (gapUsd ?? 0) + unknownUsd,
     people: ranked(people),
     tasks: ranked(tasks),
     recordingSince: !began || began > since ? (began ?? now) : null,
+    joined,
     notes,
   };
 }
 
 export function renderSpendReport(report: SpendReport, timezone: string, now = new Date()): string {
-  const { totalUsd, people, tasks, recordingSince, notes } = report;
+  const { totalUsd, people, tasks, recordingSince, joined, notes } = report;
   const unattributed = report.unattributedUsd ?? 0;
   const lines: string[] = [];
   if (totalUsd === 0) lines.push('Sunny spent nothing on models in the last 24 hours.');
@@ -290,6 +318,7 @@ export function renderSpendReport(report: SpendReport, timezone: string, now = n
       .slice(0, TOP_TASKS)
       .forEach((t, i) => lines.push(`${i + 1}. ${t.name}: ${dollars(t.usd)}`));
   }
+  if (joined.length > 0) lines.push('', `Signed up: ${joined.join(', ')}`);
   if (notes.length > 0) lines.push('', ...notes);
   return lines.join('\n');
 }

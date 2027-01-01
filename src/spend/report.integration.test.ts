@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { appThreadId, initAccounts, signUp, updateAccount } from '../accounts/index.js';
+import type { SunnyConfig } from '../config/index.js';
 import { createTestDb, type TestDb } from '../../tests/db.js';
 import { makeConfig, OWNER_PHONE } from '../../tests/factories.js';
-import { modelCalls, spendReadings } from '../db/schema.js';
+import { accounts, modelCalls, spendReadings } from '../db/schema.js';
 import { sendblueDmThreadId } from '../gateway/threadId.js';
 import { insertCall, priceUnpricedCalls, startSpendTracking, takeReading } from './ledger.js';
 import { recordingFetch, setSpendSink, type SpendSource } from './record.js';
@@ -9,18 +12,20 @@ import { buildSpendReport, plainLabel, renderSpendReport } from './report.js';
 
 const KATE = '+15551230001';
 const NOW = new Date('2027-01-10T15:30:00Z'); // 8:30 in Denver
-const config = makeConfig({
-  timezone: 'America/Denver',
-  family: [{ name: 'Kate', identities: [KATE] }],
-});
 const OWNER_DM = sendblueDmThreadId('+15550000000', OWNER_PHONE);
 const KATE_APP = `app:dm:${Buffer.from(KATE).toString('base64url')}`;
 const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3_600_000);
 
 describe('the spending report', () => {
   let tdb: TestDb;
+  let config: SunnyConfig;
   beforeEach(async () => {
     tdb = await createTestDb();
+    config = makeConfig({
+      timezone: 'America/Denver',
+      family: [{ name: 'Kate', identities: [KATE] }],
+    });
+    await initAccounts(tdb.db, config);
   });
   afterEach(async () => {
     setSpendSink(undefined);
@@ -126,6 +131,27 @@ describe('the spending report', () => {
     const report = await buildSpendReport(tdb.db, config, NOW);
     expect(report.unattributedUsd).toBeNull();
     expect(report.notes.join(' ')).toMatch(/Could not check.*1 call has no price yet\./);
+  });
+
+  it('names friends, or says how to tell them apart, and lists who joined today', async () => {
+    const join = async (identity: string, h: number) => {
+      const { account } = await signUp(tdb.db, config, { identity });
+      await tdb.db
+        .update(accounts)
+        .set({ createdAt: hoursAgo(h) })
+        .where(eq(accounts.id, account.id));
+      return account.id;
+    };
+    const sam = await join('+15551230042', 30);
+    const quiet = await join('+15551230046', 3);
+    await join('+15551230047', 2);
+    await updateAccount(tdb.db, config, sam, { name: 'Sam' });
+    await spend(2, 2, { kind: 'chat', threadId: appThreadId(sam) });
+    await spend(1, 1, { kind: 'scheduled', person: quiet, taskId: 's9', label: 'stretch' });
+    const text = await message();
+    expect(text).toContain('By person\nSam: $2.00\nNew person ending 46: $1.00\n');
+    expect(text).toContain('1. chat with Sam: $2.00\n2. stretch (scheduled, New person ending 46)');
+    expect(text).toContain('\nSigned up: New person ending 46, New person ending 47\n');
   });
 
   it('ignores the usual lag in the OpenRouter total, but mentions a real shortfall', async () => {

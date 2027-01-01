@@ -231,8 +231,10 @@ Every model call's billed cost is saved to `model_calls` as its response ends, w
 cost are looked up later by generation id. OpenRouter's running total for the key is read hourly
 (`spend_readings`); what it billed beyond what we recorded is shown as "Unattributed".
 
-The builtin **spending** schedule (8:30am, owner's time zone, to the owner only) sends the output of
-`sunny spend report`, where all the numbers are worked out. It covers model calls only: not SMS,
+The builtin **spending** schedule (8:30am, owner's time zone, to the owner only) is a *code job*: its
+file names one with `run:` and no model is involved (`src/scheduler/codeJobs.ts`). Each day's run is
+claimed in `schedule_runs`, so a restart neither repeats nor loses it, and one more than two hours
+late is skipped. `sunny spend report` prints the same message. It covers model calls only: not SMS,
 web search billed elsewhere, local transcription, or other tools' own API keys.
 
 ### Dreaming, compaction & the `sunny` CLI (context lifecycle)
