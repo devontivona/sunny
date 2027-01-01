@@ -16,7 +16,8 @@ import { checkCode, loadTwilioConfig, sendCode, type TwilioConfig } from './twil
  *   POST auth/verify {phone, code, device, timezone}  → {token, isNew}
  *
  * These are open to the internet. Until a code is verified nothing here looks at who has an account,
- * so no reply can give that away. `error` is shown to people as it is.
+ * so no reply can give that away. `error` is shown to people as it is. The app also goes by the status
+ * of auth/verify: 410 the code expired, 429 too many tries, 503 service down, any other 4xx wrong code.
  */
 
 const log = logger('sign-in');
@@ -56,7 +57,7 @@ export async function signInRoute(
       err: err instanceof Error ? err.name : 'unknown',
       code: typeof cause?.code === 'string' ? cause.code : undefined,
     });
-    return fail(500, 'Something went wrong on Sunny’s side.');
+    return fail(503, 'Something went wrong on Sunny’s side. Try again in a few minutes.');
   }
 }
 

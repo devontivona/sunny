@@ -63,7 +63,8 @@ export async function checkCode(
     if (res.status === 'pending') return 'wrong';
     return res.status === 'max_attempts_reached' ? 'too_many' : 'expired';
   }
-  // Twilio forgets a code once it is used or expires.
+  // Twilio forgets a code once it expires, is used, or has been tried too often, and doesn't say which.
+  // We count tries ourselves and stop at the same number, so by here it is one of the first two.
   if (res.http === 404) return 'expired';
   if (res.code === INVALID_PARAMETER) return 'wrong';
   return TOO_MANY.has(res.code) ? 'too_many' : 'down';

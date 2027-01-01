@@ -462,8 +462,8 @@ describe('what goes wrong', () => {
     await start(FRIEND);
     await t.db.execute(sql`alter table account_identities rename to gone`);
     expect(await verify(FRIEND, twilio.codeFor(FRIEND))).toMatchObject({
-      status: 500,
-      body: { error: 'Something went wrong on Sunny’s side.' },
+      status: 503,
+      body: { error: 'Something went wrong on Sunny’s side. Try again in a few minutes.' },
     });
     expect(logged.join()).toContain('sign-in failed');
     await t.db.execute(sql`alter table gone rename to account_identities`);
