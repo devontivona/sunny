@@ -32,6 +32,7 @@ const KATE = '+17193146820';
 const MEMBER_TOOLS = [
   'app_list',
   'cancel_run',
+  'family',
   'list_runs',
   'memory_write',
   'message',
@@ -103,6 +104,7 @@ describe('a member’s run', () => {
     });
     const chatOnly = [
       'cancel_run',
+      'family',
       'message',
       'schedule_create',
       'send_image',

@@ -879,14 +879,15 @@ export async function fileEditStep(args: FileEditToolInput, ref?: RunRef): Promi
   });
 }
 
-/** Write to the run's own memory as a durable step. A replay never re-applies (add appends). */
+/** Write to the run's own memory, or its family's, as a durable step. A replay never re-applies
+ *  (add appends). `attended`: the person is there, which sharing with a family takes. */
 export async function memoryWriteStep(args: MemoryWriteArgs, ref?: RunRef): Promise<string> {
   'use step';
 
   const { execMemoryWrite } = await import('../src/agent/tools/memory.js');
-  const { file, action, content, target } = args;
+  const { file, action, content, target, attended } = args;
   return inScope(ref, ({ config }, scope) =>
-    execMemoryWrite(config, scope, { file, action, content, target }),
+    execMemoryWrite(config, scope, { file, action, content, target }, attended === true),
   );
 }
 
@@ -895,6 +896,7 @@ interface MemoryWriteArgs {
   action: 'add' | 'replace' | 'remove';
   content?: string;
   target?: string;
+  attended?: boolean;
 }
 
 /** Read the run's task list as a durable step. */
@@ -1215,7 +1217,8 @@ export function grantTools(grants: Authority, ctx: GrantToolsCtx) {
       ? {
           memory_write: tool({
             ...memorySpecs.memory_write,
-            execute: (args: MemoryWriteArgs) => memoryWriteStep(args, ref),
+            execute: (args: MemoryWriteArgs) =>
+              memoryWriteStep({ ...args, attended: tasks?.unattended === false }, ref),
           }),
         }
       : {}),

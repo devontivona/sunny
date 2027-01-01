@@ -32,7 +32,7 @@ import {
   type TaskFields,
 } from '../../../../src/tasks/index.js';
 import { isDay, isTaskAction, type TaskAction } from '../../../../src/tasks/status.js';
-import { listApps } from '../../../../src/apps/index.js';
+import { familyRoute } from '../../../../src/app-channel/families.js';
 import { contentTypeForName, kindForMediaType } from '../../../../src/gateway/media.js';
 import { sendblueDmThreadId } from '../../../../src/gateway/threadId.js';
 import { logger } from '../../../../src/logger.js';
@@ -71,7 +71,8 @@ export default defineEventHandler(async (event) => {
   const url = new URL(req.url);
   const path = url.pathname.replace(/^\/mobile\/api\/?/, '');
   const route = `${req.method} ${path}`;
-  const { config, db, gateway } = await getRuntime();
+  const rt = await getRuntime();
+  const { config, db, gateway } = rt;
   const app = asAppGateway(gateway);
   const { sessionSecret, publicUrl } = loadDashboardConfig();
   if (!app || !sessionSecret) return json(503, { error: 'the app channel is not configured' });
@@ -126,6 +127,9 @@ export default defineEventHandler(async (event) => {
     const account = person && accountsOf(config).byId(person.accountId);
     const list = account && taskPerson(account);
     if (!person || !list) return json(401, { error: 'signed out' });
+
+    const family = await familyRoute(route, req, rt, account, sessionSecret);
+    if (family) return family;
 
     if (route === 'GET messages') {
       const before = Number(url.searchParams.get('before')) || undefined;
@@ -192,18 +196,6 @@ export default defineEventHandler(async (event) => {
         });
       return stream.send();
     }
-
-    // Their notes are Sunny's own, so they stay here.
-    if (route === 'GET apps')
-      return {
-        apps: (await listApps(db, list.key)).map(({ id, name, description, url, emoji }) => ({
-          id,
-          name,
-          description,
-          url,
-          emoji,
-        })),
-      };
 
     if (route === 'GET tasks')
       return {

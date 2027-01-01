@@ -1,5 +1,5 @@
 import type { SystemModelMessage } from 'ai';
-import { accountName, accountsOf } from '../accounts/directory.js';
+import { accountName } from '../accounts/directory.js';
 import type { Scope } from '../accounts/scope.js';
 import { accountsOfThread } from '../accounts/threads.js';
 import type { SunnyConfig } from '../config/index.js';
@@ -29,11 +29,8 @@ export async function promptInputs(
     return { who: { name, role: 'owner', group: true }, core, skillsIndex: skills() };
   }
   const { account } = scope;
-  const reach = accountsOf(config)
-    .reachableFrom(account.id)
-    .flatMap((a) => (a.id !== account.id && a.name ? [a.name] : []));
   return {
-    who: { name: accountName(account), role: account.role, reach },
+    who: { name: accountName(account), role: account.role },
     core,
     skillsIndex: account.role === 'owner' ? skills() : '',
   };

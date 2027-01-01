@@ -32,6 +32,7 @@ import { sanitizePgJson, sanitizePgText } from './sanitize.js';
 import { isGroupThreadId } from './threadId.js';
 import { normalize } from './auth.js';
 import type { Attachment, ChannelEvent } from './types.js';
+import { RELAY_SENDER, type Relay } from '../untrusted.js';
 
 /**
  * Sunny's self-owned conversation store (messaging-gateway D-MG2), backed by
@@ -98,6 +99,9 @@ function assistantSendPayload(id: string, text: string, media?: OutboundMediaRes
     metadata: { createdAt: new Date().toISOString() },
   };
 }
+
+/** What went out through a channel: Sunny's own words, and messages passed on. */
+const SENT = or(eq(messages.role, 'assistant'), eq(messages.senderId, RELAY_SENDER));
 
 export class ConversationStore {
   constructor(
@@ -317,6 +321,50 @@ export class ConversationStore {
   }
 
   /**
+   * Record a message someone had Sunny pass on, in the recipient's history. Theirs, so not Sunny's
+   * words; and already dealt with, so it never starts a turn or joins one as a request.
+   */
+  async appendRelay(
+    threadId: string,
+    input: {
+      messageId: string;
+      channel: string;
+      relay: Relay;
+      /** As it was delivered, label and all. */
+      wire: string;
+      files: AttachmentRef[];
+    },
+  ): Promise<void> {
+    const { messageId, channel, relay, wire, files } = input;
+    const now = new Date();
+    const payload = {
+      id: messageId,
+      role: 'user',
+      parts: [
+        { type: 'data-relay', data: relay },
+        ...files.map((data, i) => ({ type: 'data-attachment', id: `${messageId}-${i}`, data })),
+      ],
+      metadata: { createdAt: now.toISOString() },
+    };
+    await this.db
+      .insert(messages)
+      .values({
+        channel,
+        threadId,
+        messageId,
+        role: 'user',
+        senderId: RELAY_SENDER,
+        senderName: relay.from.name,
+        text: sanitizePgText(wire),
+        payload: sanitizePgJson(payload),
+        isOwner: false,
+        timestamp: now,
+        processedAt: now,
+      })
+      .onConflictDoNothing({ target: [messages.channel, messages.messageId] });
+  }
+
+  /**
    * Persist one conversational assistant turn as a single row (D-MG9): the rich
    * `UIMessage` `payload` (scratch + all tool parts incl. every `send_message`)
    * for verbatim replay, plus the flattened `text` projection for recall.
@@ -521,7 +569,7 @@ export class ConversationStore {
     const rows = await this.db
       .select()
       .from(messages)
-      .where(and(eq(messages.threadId, threadId), eq(messages.role, 'assistant')))
+      .where(and(eq(messages.threadId, threadId), SENT))
       .orderBy(desc(messages.createdAt))
       .limit(5);
     const needle = sanitizePgText(failedText).trim();
@@ -565,7 +613,7 @@ export class ConversationStore {
       .where(
         and(
           eq(messages.threadId, threadId),
-          eq(messages.role, 'assistant'),
+          SENT,
           sql`${messages.payload}->'metadata'->>'delivered' = 'failed'`,
         ),
       )

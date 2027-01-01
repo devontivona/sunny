@@ -6,12 +6,16 @@ import type { ConversationStore, StoredMessage } from '../../gateway/store.js';
 import { isGroupThreadId } from '../../gateway/threadId.js';
 import { attachmentRefsOf } from '../../gateway/media.js';
 import {
+  applyFamilyWrite,
   applyMemoryWrite,
+  isFamilyFile,
   MemoryOverflowError,
   memoryPaths,
+  readFamilyTopic,
   readTopic,
   type MemoryWriteInput,
 } from '../../memory/index.js';
+import { inline, relayOf, relayText, type Relay } from '../../untrusted.js';
 import { stripBinaryRuns, stringifyToolValue } from '../delivery.js';
 
 /** Apply a memory write, returning a result/error string (never throws). */
@@ -19,8 +23,18 @@ export async function execMemoryWrite(
   config: SunnyConfig,
   scope: Scope,
   input: MemoryWriteInput,
+  /** The person is in this conversation. Only then can something be shared with a family. */
+  attended = false,
 ): Promise<string> {
   try {
+    if (isFamilyFile(input.file)) {
+      if (!attended)
+        return (
+          'ERROR: only the person can share something with their family, and nobody is here to ' +
+          'ask. Put it in their own memory.'
+        );
+      return await applyFamilyWrite(config, scope, input);
+    }
     return await applyMemoryWrite(config, scope, input);
   } catch (err) {
     if (err instanceof MemoryOverflowError) return `ERROR (overflow): ${err.message}`;
@@ -31,6 +45,7 @@ export async function execMemoryWrite(
 /** Read a topic doc by name, or a not-found message. */
 export function execReadTopic(config: SunnyConfig, scope: Scope, name: string): string {
   try {
+    if (isFamilyFile(name)) return readFamilyTopic(config, scope, name);
     return readTopic(memoryPaths(config, scope), name) ?? `(no topic doc named "${name}")`;
   } catch (err) {
     return `ERROR: ${err instanceof Error ? err.message : String(err)}`;
@@ -58,13 +73,23 @@ export async function execRecall(
   if (hits.length === 0) return `(no past messages match "${query}")`;
   return hits
     .map((m) => {
-      const who = m.role === 'assistant' ? 'Sunny' : (m.senderName ?? m.senderId);
       const where = labelForThread(m.threadId);
-      const snippet = m.snippet.replace(/\s+/g, ' ').trim() || m.text.slice(0, 200);
-      const head = `[${m.timestamp.toISOString().slice(0, 10)}] ${who} (in ${where}) [id:${m.messageId}]: ${snippet}`;
+      const match = m.snippet.replace(/\s+/g, ' ').trim() || m.text.slice(0, 200);
+      const snippet = relayOf(m.payload) ? inline(match, 1000) : match;
+      const head = `[${m.timestamp.toISOString().slice(0, 10)}] ${speakerOf(m)} (in ${where}) [id:${m.messageId}]: ${snippet}`;
       return [head, ...attachmentLines(m, pathNamer(config, scope))].join('\n');
     })
     .join('\n');
+}
+
+/** Who said a stored message. One someone had Sunny pass on is theirs, and neither Sunny's nor this
+ *  person's. */
+function speakerOf(m: StoredMessage): string {
+  if (m.role === 'assistant') return 'Sunny';
+  const relay = relayOf(m.payload);
+  return relay
+    ? `A message you passed on from ${inline(relay.from.name)}`
+    : (m.senderName ?? m.senderId);
 }
 
 /** How a run is told where a file is: owners get the path, everyone else a name for it. */
@@ -100,9 +125,8 @@ export async function execRecallExpand(
 ): Promise<string> {
   const m = await store.messageById(scope, messageId);
   if (!m) return `(no stored message with id "${messageId}" — use the id shown by recall_history)`;
-  const who = m.role === 'assistant' ? 'Sunny' : (m.senderName ?? m.senderId);
   const where = labelForThread(m.threadId);
-  const header = `[${m.timestamp.toISOString()}] ${who} (in ${where}) [id:${m.messageId}]`;
+  const header = `[${m.timestamp.toISOString()}] ${speakerOf(m)} (in ${where}) [id:${m.messageId}]`;
   const body = renderFullRow(m, pathNamer(config, scope));
   const out = `${header}\n${body}`;
   return out.length > RECALL_EXPAND_MAX_CHARS
@@ -120,6 +144,8 @@ function renderFullRow(m: StoredMessage, at: (path: string) => string): string {
     const type = typeof p.type === 'string' ? p.type : '';
     if (type === 'text' && typeof p.text === 'string' && p.text.trim()) {
       lines.push(p.text.trim());
+    } else if (type === 'data-relay') {
+      lines.push(relayText(p.data as Relay));
     } else if (type === 'data-attachment') {
       const ref = p.data as { name?: string; mediaType?: string; path?: string | null } | undefined;
       if (ref) {

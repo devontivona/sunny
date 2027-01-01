@@ -20,9 +20,11 @@ export const MEMORY_TOOL_SPECS = {
       'Core files (USER/SUNNY/INDEX) are capped: if a write overflows you get an error — ' +
       'consolidate (prune or move detail into a topic doc, add an INDEX line) and retry. ' +
       'Put facts that change over time in topic docs with date-range tags, e.g. ' +
-      '"[2025-06 → present] founder, Tivona".',
+      '"[2025-06 → present] founder, Tivona". "family:<topic>" is a note everyone in their family ' +
+      'can read ("family:<family>/<topic>" if they are in several): write one only when this person ' +
+      'tells you to share that with the family, and never move something there on your own.',
     inputSchema: z.object({
-      file: z.string().describe('"USER" | "SUNNY" | "INDEX" | "topic:<name>"'),
+      file: z.string().describe('"USER" | "SUNNY" | "INDEX" | "topic:<name>" | "family:<topic>"'),
       action: z
         .enum(['add', 'replace', 'remove'])
         .describe(
@@ -36,7 +38,9 @@ export const MEMORY_TOOL_SPECS = {
   read_topic: {
     description:
       'Read a topic document (deeper memory) listed in INDEX. Use when the conversation ' +
-      'relates to a topic you see in the INDEX router. Returns the topic markdown.',
+      'relates to a topic you see in the INDEX router. Returns the topic markdown. ' +
+      '"family:<topic>" reads a note their family shares ("family:<family>/<topic>" if they are in ' +
+      'several), which comes quoted.',
     inputSchema: z.object({
       name: z.string().describe('Topic name as listed in INDEX (e.g. "work").'),
     }),

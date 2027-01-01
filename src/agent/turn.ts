@@ -11,6 +11,7 @@ import {
   videoSheetPath,
   type PreparedImage,
 } from '../gateway/media.js';
+import { relayText, type Relay } from '../untrusted.js';
 import { groupSpeakerPrefix as speakerPrefix, isDirectSpeech, lastToolIndex } from './delivery.js';
 
 /**
@@ -372,10 +373,21 @@ function attachmentToPart(
   return filePart(prepared.mediaType, ref.name, prepared.bytes);
 }
 
+/** A message someone had Sunny pass on, labelled and quoted. */
+function renderRelay(msg: UIMessage): UIMessage {
+  if (!msg.parts?.some((p) => p.type === 'data-relay')) return msg;
+  return {
+    ...msg,
+    parts: msg.parts.map((p) =>
+      p.type === 'data-relay' ? { type: 'text', text: relayText(p.data as Relay) } : p,
+    ),
+  };
+}
+
 export function rowToUIMessage(row: StoredMessage, isGroup: boolean): Omit<UIMessage, 'id'> {
   const prefix = row.role === 'user' && isGroup ? speakerPrefix(row.senderName) : '';
   if (row.payload && typeof row.payload === 'object') {
-    const msg = row.payload as UIMessage;
+    const msg = renderRelay(row.payload as UIMessage);
     if (prefix && msg.role === 'user') return prefixUserMessage(msg, prefix);
     return msg;
   }

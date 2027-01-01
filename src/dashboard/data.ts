@@ -1,7 +1,8 @@
 import { finalizeSpeech } from '../agent/voice.js';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm';
+import { RELAY_SENDER } from '../untrusted.js';
 import type { Db } from '../db/client.js';
 import { messages, scheduleRuns, schedules } from '../db/schema.js';
 import type { SunnyConfig } from '../config/index.js';
@@ -35,6 +36,9 @@ import {
  * here mutates Sunny's state; the only writes the dashboard makes are the auth
  * store (sessions/requests).
  */
+/** Someone in the conversation, as opposed to someone whose message was passed on to it. */
+const HERE = ne(messages.senderId, RELAY_SENDER);
+
 export class DashboardData {
   constructor(
     private readonly db: Db,
@@ -268,7 +272,7 @@ export class DashboardData {
       const partRows = await this.db
         .selectDistinct({ senderName: messages.senderName, senderId: messages.senderId })
         .from(messages)
-        .where(and(eq(messages.threadId, g.threadId), eq(messages.role, 'user')));
+        .where(and(eq(messages.threadId, g.threadId), eq(messages.role, 'user'), HERE));
       const participants = participantNames(partRows);
       out.push({
         threadId: g.threadId,
@@ -297,7 +301,7 @@ export class DashboardData {
     const partRows = await this.db
       .selectDistinct({ senderName: messages.senderName, senderId: messages.senderId })
       .from(messages)
-      .where(and(eq(messages.threadId, threadId), eq(messages.role, 'user')));
+      .where(and(eq(messages.threadId, threadId), eq(messages.role, 'user'), HERE));
     const participants = participantNames(partRows);
     // Each human sender's role, for the badge.
     const people = accountsOf(this.config);

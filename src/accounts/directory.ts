@@ -43,6 +43,7 @@ export class AccountDirectory {
   private byAccountId = new Map<string, Account>();
   private byIdentityKey = new Map<string, Account>();
   private familyList: Family[] = [];
+  private reloading: Promise<unknown> = Promise.resolve();
 
   constructor(accounts: Account[] = [], families: Family[] = []) {
     this.replace(accounts, families);
@@ -55,6 +56,14 @@ export class AccountDirectory {
       accounts.flatMap((a) => a.identities.map((id) => [normalize(id), a] as const)),
     );
     this.familyList = families;
+  }
+
+  /** Run one reload after any that is under way. Kept here because workflow steps are bundled with
+   *  their own copy of every module, and this is the one thing they share. */
+  inTurn<T>(reload: () => Promise<T>): Promise<T> {
+    const next = this.reloading.then(reload, reload);
+    this.reloading = next.catch(() => undefined);
+    return next;
   }
 
   all(): Account[] {

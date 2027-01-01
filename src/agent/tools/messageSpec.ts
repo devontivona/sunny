@@ -18,8 +18,9 @@ export const MESSAGE_SPEC = {
     '(pass the id from delegate_task, to steer it with new info). Use this ONLY to reach someone ' +
     'OTHER than whoever you are currently talking to; to reply in the current conversation, use ' +
     'send_message. For a person you can only reach their families — NOT arbitrary numbers — and the ' +
-    'message lands in your own chat with them, so make clear who it is from (e.g. "Devon says ' +
-    'hi!"); after it sends, confirm back to the current user with send_message. For a person you ' +
+    'message lands in your own chat with them, labelled as from the person you are working for, so ' +
+    'write only what they want said, as they would say it; after it sends, confirm back to the ' +
+    'current user. Only send one because they asked you to. For a person you ' +
     'may optionally attach ONE image by passing what send_image takes in "image" ' +
     '(ignored when steering a subagent). Do not micromanage a subagent.',
   inputSchema: z.object({
@@ -30,10 +31,7 @@ export const MESSAGE_SPEC = {
         'Who to message: a name (e.g. "Kate") or phone/email, OR a subagent id from ' +
           'delegate_task.',
       ),
-    text: z
-      .string()
-      .min(1)
-      .describe('The message to send. For a person, make clear who it is from.'),
+    text: z.string().min(1).describe('What to say. For a person, who it is from is added for you.'),
     image: z
       .string()
       .optional()
@@ -46,12 +44,13 @@ export const MEMBER_MESSAGE_SPEC = {
   ...MESSAGE_SPEC,
   description:
     'Send a message to someone ELSE in a family with the person you are talking to. It lands in ' +
-    'your own chat with them, so make clear who it is from (e.g. "Devon says hi!"); after it sends, ' +
-    'confirm here. You can only reach their families, never arbitrary numbers. You may attach ONE ' +
+    'your own chat with them, labelled as from the person you are talking to, so write only what ' +
+    'they want said, as they would say it; after it sends, confirm here. Only send one because they ' +
+    'asked you to. You can only reach their families, never arbitrary numbers. You may attach ONE ' +
     'image, as for send_image.',
   inputSchema: z.object({
     recipient: z.string().min(1).describe('Their name.'),
-    text: z.string().min(1).describe('The message to send. Make clear who it is from.'),
+    text: z.string().min(1).describe('What to say. Who it is from is added for you.'),
     image: z.string().optional().describe('Optional: a single image, as for send_image.'),
   }),
 } as const;

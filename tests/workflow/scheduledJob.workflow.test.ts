@@ -256,7 +256,9 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
       { type: 'text', text: 'done' },
     ]);
     await fire({ kind: 'nobody' });
-    expect((await app.history(appThread, 10)).map((m) => m.text)).toEqual(['Bins go out tonight']);
+    expect((await app.history(appThread, 10)).map((m) => m.text)).toEqual([
+      'From Devon:\nBins go out tonight',
+    ]);
     expect(ctx.gateway.sendCount).toBe(0);
   });
 
@@ -291,7 +293,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
 
     // The deliberate fan-out reached Kate exactly once; the terminal result was recorded, not sent.
     const fanOuts = ctx.gateway.sent.filter(
-      (s) => s.text === 'Household heads-up: bins go out tonight',
+      (s) => s.text === 'From Devon:\nHousehold heads-up: bins go out tonight',
     );
     expect(fanOuts).toHaveLength(1);
     expect(fanOuts[0]?.threadId).toBe(kateThread);
@@ -584,8 +586,8 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
     expect(await run.status).toBe('completed');
 
     const toKate = ctx.gateway.sent.find((s) => s.threadId === kateThread);
-    expect(toKate?.text).toBe('Reminder: Leo feed 🍼'); // proactively reached Kate via the message tool
-    expect(toKate?.persist).toBe(true);
+    expect(toKate?.text).toBe('From Devon:\nReminder: Leo feed 🍼'); // proactively reached Kate via the message tool
+    expect((await ctx.store.recentWindow(kateThread)).at(-1)).toMatchObject({ senderId: 'relay' });
   });
 
   it('relay chain (D-VL1): scheduled report → woken conversation turn → the RELAY speaks to the human', async () => {

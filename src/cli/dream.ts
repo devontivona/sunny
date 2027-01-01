@@ -9,6 +9,7 @@ import type { SunnyConfig } from '../config/index.js';
 import { isGroupThreadId } from '../gateway/threadId.js';
 import { lintIndexFromDisk, renderLintReport, type IndexLint } from './memory.js';
 import { stripBinaryRuns } from '../agent/delivery.js';
+import { inline, quoted, relayOf } from '../untrusted.js';
 
 /**
  * The dreaming job's DETERMINISTIC operations (context-lifecycle), owned by the repo (typed,
@@ -249,8 +250,11 @@ export function renderThreadSection(
       lines.push(`— lull: ${fmtLull(row.createdAt.getTime() - prev.getTime())} —`);
     }
     prev = row.createdAt;
+    const relay = relayOf(row.payload);
     lines.push(
-      `[${fmtTs(row.createdAt)}] ${whoOf(row)} [id:${row.messageId}]: ${spokenHead(row.text)}`,
+      relay
+        ? `[${fmtTs(row.createdAt)}] PASSED ON from ${inline(relay.from.name)} [id:${row.messageId}]:\n${quoted(spokenHead(relay.text))}`
+        : `[${fmtTs(row.createdAt)}] ${whoOf(row)} [id:${row.messageId}]: ${spokenHead(row.text)}`,
     );
     lines.push(...digestAttachmentLines(row.payload, at));
     if (row.role === 'assistant') lines.push(...toolTraceLines(row.payload));

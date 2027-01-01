@@ -369,7 +369,7 @@ describe('runConversation (workflow integration — real Local World)', () => {
       {
         type: 'tool-call',
         toolName: 'message',
-        input: JSON.stringify({ recipient: 'Kate', text: 'Devon says hi!' }),
+        input: JSON.stringify({ recipient: 'Kate', text: 'hi!' }),
       },
       { type: 'text', text: 'Sent to Kate 👍' },
     ]);
@@ -380,8 +380,11 @@ describe('runConversation (workflow integration — real Local World)', () => {
 
     // The relayed message went to KATE's thread...
     const toKate = ctx.gateway.sent.find((s) => s.threadId === kateThread);
-    expect(toKate?.text).toBe('Devon says hi!');
-    expect(toKate?.persist).toBe(true); // recorded in Kate's history
+    expect(toKate?.text).toBe('From Devon:\nhi!');
+    // ...and is in Kate's history as Devon's words, already dealt with.
+    const inHistory = (await ctx.store.recentWindow(kateThread)).at(-1)!;
+    expect(inHistory).toMatchObject({ role: 'user', senderName: 'Devon', text: toKate!.text });
+    expect(await ctx.store.unansweredSteers(kateThread, [])).toHaveLength(1); // only her own
     // ...and the confirmation went back to DEVON's thread.
     const toDevon = ctx.gateway.sent.find((s) => s.threadId === devon.threadId);
     expect(toDevon?.text).toBe('Sent to Kate 👍');
@@ -429,12 +432,11 @@ describe('runConversation (workflow integration — real Local World)', () => {
 
     // The relayed message + its image attachment landed on KATE's thread.
     const toKate = ctx.gateway.sent.find((s) => s.threadId === kateThread);
-    expect(toKate?.text).toBe('Devon wanted you to see this 🦁');
+    expect(toKate?.text).toBe('From Devon:\nDevon wanted you to see this 🦁');
     expect(toKate?.attachment).toEqual({
       pathOrUrl: '/home/tivona/work/leo_lion.jpg',
       required: true,
     });
-    expect(toKate?.persist).toBe(true);
   });
 
   it('message (person): refuses a non-roster recipient (roster-only)', async () => {
