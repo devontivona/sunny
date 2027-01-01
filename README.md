@@ -41,7 +41,8 @@ agent. The agent core speaks only the normalized `Gateway` seam, with the iMessa
 - **Secrets** — env-only (`.env` locally / the service environment in prod):
   `ANTHROPIC_API_KEY`, `SENDBLUE_API_KEY`, `SENDBLUE_API_SECRET`, `SENDBLUE_FROM_NUMBER`,
   `SENDBLUE_WEBHOOK_SECRET`, `DATABASE_URL`, `WORKFLOW_TARGET_WORLD`, `WORKFLOW_POSTGRES_URL`,
-  `DASHBOARD_SESSION_SECRET` for dashboard auth, and `DASHBOARD_PUBLIC_URL` — this host's
+  `DASHBOARD_SESSION_SECRET` for dashboard and app auth, `TWILIO_ACCOUNT_SID`,
+  `TWILIO_AUTH_TOKEN` and `TWILIO_VERIFY_SERVICE_SID` for the app's sign-in codes, and `DASHBOARD_PUBLIC_URL` — this host's
   public URL, used for approve links, MCP OAuth, and outbound media links (no default: unset,
   those features degrade with a loud warning). Non-secret settings live in
   `~/.sunny/config.json`; the memory soul lives under `~/.sunny/state/memory/` (inside the
@@ -158,6 +159,23 @@ retained scratch) + keyword search, schedules & run history, and activity/health
   If it's **unset the dashboard is disabled** (default-deny) unless `DASHBOARD_DEV_OPEN=1`
   (local dev only — never on a tunnel-exposed host).
 
+## Signing in to the app
+
+People sign in, or sign up, by typing their phone number and the code Sunny texts them
+(`src/app-channel/signIn.ts`). A number Sunny hasn't seen gets a new `member` account; a known one
+gets its existing account. Codes come from [Twilio Verify](https://www.twilio.com/docs/verify/api).
+
+- **Set up:** set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_VERIFY_SERVICE_SID` in
+  `.env` (`DASHBOARD_SESSION_SECRET` is needed too, to sign the app's tokens). Without them
+  `auth/start` and `auth/verify` answer 503.
+- **Who can be texted:** mobile numbers in `smsCountries` in `~/.sunny/config.json`, by default
+  `["US", "CA"]`. Caribbean numbers also start with +1 but cost far more, so they are refused unless
+  listed (`"PR"`, `"JM"`, …). In Twilio, also limit Verify's Geo Permissions to the same countries and
+  keep Fraud Guard on.
+- **Limits**, kept in Postgres (`src/app-channel/signInLimits.ts`): per number, 3 texts in 10 minutes
+  and 8 a day; per IP address, 10 an hour and 25 a day; for everyone together, 25 an hour and 75 a
+  day. Five wrong codes and that number waits up to 10 minutes.
+
 ## Design
 
 The full architecture lives in [`openspec/`](openspec/) — canonical capability specs in
@@ -235,8 +253,10 @@ Every model call's billed cost is saved to `model_calls` as its response ends, w
 cost are looked up later by generation id. OpenRouter's running total for the key is read hourly
 (`spend_readings`); what it billed beyond what we recorded is shown as "Unattributed".
 
-The builtin **spending** schedule (8:30am, owner's time zone, to the owner only) sends the output of
-`sunny spend report`, where all the numbers are worked out. It covers model calls only: not SMS,
+The builtin **spending** schedule (8:30am, owner's time zone, to the owner only) is a *code job*: its
+file names one with `run:` and no model is involved (`src/scheduler/codeJobs.ts`). Each day's run is
+claimed in `schedule_runs`, so a restart neither repeats nor loses it, and one more than two hours
+late is skipped. `sunny spend report` prints the same message. It covers model calls only: not SMS,
 web search billed elsewhere, local transcription, or other tools' own API keys.
 
 ### Dreaming, compaction & the `sunny` CLI (context lifecycle)

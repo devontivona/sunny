@@ -500,7 +500,7 @@ describe('runScheduledJob (workflow integration — real Local World)', () => {
             kind: 'scheduled',
             taskId: 'sched-1',
             label: 'morning-news',
-            person: 'Devon',
+            person: 'owner',
           },
         },
       ]);

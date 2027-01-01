@@ -8,6 +8,7 @@ import { reportToParent } from './agent/delegation.js';
 import { readRunHealth } from './agent/runHealth.js';
 import { readRunTrail } from './agent/runTrail.js';
 import { listTurnsInFlight, type TurnInFlight } from './agent/turnsInFlight.js';
+import { CodeJobRunner } from './scheduler/codeJobs.js';
 import { ScheduledRunSupervisor } from './scheduler/runSupervisor.js';
 import { mkdirSync } from 'node:fs';
 import { loadConfig, scratchDir, type SunnyConfig } from './config/index.js';
@@ -399,6 +400,16 @@ async function start(): Promise<Runtime> {
     startScheduler({
       db,
       files: fileSchedules,
+      codeJobs: new CodeJobRunner({
+        db,
+        config,
+        send: async (schedule, text) => {
+          const account = accountsOf(config).byId(schedule.accountId);
+          if (!account) throw new Error(`no account for schedule ${schedule.label}`);
+          const threadId = await homeThread({ config, db, gateway, store }, account);
+          await gateway.send(threadId, { text }, { persist: true });
+        },
+      }),
       dispatch: async (schedule, runId) => {
         const input = scheduledJobInput(config, schedule, runId);
         // Nothing was said since this account last dreamed, so there is nothing to pay a model for.

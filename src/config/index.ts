@@ -167,6 +167,12 @@ export const ConfigSchema = z.object({
       retentionDays: z.number().int().nonnegative().default(30),
     })
     .default({ retentionDays: 30 }),
+  /**
+   * Countries whose mobile numbers can be texted a sign-in code, as two-letter codes. Kept short on
+   * purpose: each text costs money, and far more in some countries. The ones Sunny knows are in
+   * src/app-channel/smsCountries.ts.
+   */
+  smsCountries: z.array(z.string()).default(['US', 'CA']),
   /** Always-on skills index budget (agent-skills D-SK2) + optional dedicated repo (D-SK8). */
   skills: z
     .object({

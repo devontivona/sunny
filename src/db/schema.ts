@@ -400,7 +400,7 @@ export const appMessages = pgTable(
 export const appDevices = pgTable('app_devices', {
   id: uuid('id').primaryKey().defaultRandom(),
   deviceHint: text('device_hint'),
-  /** Whose phone: a roster identity. Null = the owner. */
+  /** Whose phone: an account id, or the phone number it was paired with. Null = the owner. */
   identity: text('identity'),
   /** Expo push token, once they allow notifications. */
   pushToken: text('push_token'),
@@ -408,6 +408,21 @@ export const appDevices = pgTable('app_devices', {
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Counters that keep sign-in by text from being abused (`src/app-channel/signInLimits.ts`): texts
+ * and tries per number, per address and overall, and the tries used on each number's current code.
+ * Keys hold hashes, not numbers.
+ */
+export const signInLimits = pgTable(
+  'sign_in_limits',
+  {
+    key: text('key').primaryKey(),
+    count: integer('count').notNull(),
+    resetsAt: timestamp('resets_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [index('sign_in_limits_resets_idx').on(t.resetsAt)],
+);
 
 export type AppMessageRow = typeof appMessages.$inferSelect;
 export type AppDeviceRow = typeof appDevices.$inferSelect;

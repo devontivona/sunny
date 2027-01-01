@@ -1,4 +1,4 @@
-import { accountName, accountsOf, OWNER_ACCOUNT_ID } from '../accounts/directory.js';
+import { accountsOf, OWNER_ACCOUNT_ID, type Account } from '../accounts/directory.js';
 import { accountOfThread } from '../accounts/threads.js';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
@@ -8,28 +8,23 @@ export interface SpendPerson {
   name: string;
 }
 
-/** Whose account a run belongs to, or null if nobody's. Remembers, since one report asks for the
- *  same few people thousands of times. */
-export function personLookup(db: Db, config: SunnyConfig) {
-  const known = new Map<string, Promise<SpendPerson | null>>();
-  return (run: {
-    threadId?: string | null;
-    person?: string | null;
-  }): Promise<SpendPerson | null> => {
-    const key = run.person ? `person:${run.person}` : `thread:${run.threadId}`;
-    const found = known.get(key) ?? find(run);
-    known.set(key, found);
-    return found;
-  };
+export function spendPerson({ id, name, identities }: Account): SpendPerson {
+  const digits = identities[0]?.replace(/\D/g, '').slice(-2);
+  return { id, name: name ?? (digits ? `New person ending ${digits}` : 'New person') };
+}
 
-  async function find(run: { threadId?: string | null; person?: string | null }) {
-    const people = accountsOf(config);
-    const account = run.person
-      ? // An account id; a name on calls from before runs carried one.
-        (people.byId(run.person) ?? people.resolveFrom(OWNER_ACCOUNT_ID, run.person))
-      : run.threadId
-        ? await accountOfThread(db, config, run.threadId)
-        : null;
-    return account && { id: account.id, name: accountName(account) };
-  }
+/** Whose account a run belongs to, or null if no current one. `person` is an account id, or a name
+ *  as the host's schedules write it. */
+export async function personForRun(
+  db: Db,
+  config: SunnyConfig,
+  run: { threadId?: string | null; person?: string | null },
+): Promise<SpendPerson | null> {
+  const directory = accountsOf(config);
+  const account = run.person
+    ? (directory.byId(run.person) ?? directory.resolveFrom(OWNER_ACCOUNT_ID, run.person))
+    : run.threadId
+      ? await accountOfThread(db, config, run.threadId)
+      : null;
+  return account && spendPerson(account);
 }
