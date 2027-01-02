@@ -235,7 +235,7 @@ async function buildSetup(
     instructions: buildJobPrompt(core, who, skillsIndex, {
       label,
       memoryTools: grants.includes('memory_read') || grants.includes('memory_write'),
-      hostTools: grants.includes('bash'),
+      shell: grants.includes('bash'),
       web: grants.includes('web'),
       // A member chose their own name; owners' are in config.json.
       ...(reader && reader.id !== account.id

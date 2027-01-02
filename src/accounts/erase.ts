@@ -2,6 +2,7 @@ import { existsSync, rmSync } from 'node:fs';
 import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { asAppGateway } from '../app-channel/gateway.js';
 import { appMediaPath, posterPath } from '../app-channel/media.js';
+import { boxesDir, createBoxesClient } from '../boxes/client.js';
 import { registryFile, type SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
 import {
@@ -212,6 +213,16 @@ async function erase(deps: EraseDeps, accountId: string): Promise<number> {
     (running) => ({ running }),
     (err: unknown) => ({ err }),
   );
+  // Nor does their sandbox, and what they put online, hold up the rest. With no folder for it, the
+  // service has never run here.
+  const unboxed = existsSync(boxesDir(config.runtimeDir))
+    ? await createBoxesClient(config.runtimeDir)
+        .destroyAccount({ account: accountId })
+        .then(
+          () => null,
+          (err: unknown) => ({ err }),
+        )
+    : null;
 
   // Conversation, and what was made from it.
   await eraseMedia(db, config, accountId, threads);
@@ -272,6 +283,7 @@ async function erase(deps: EraseDeps, accountId: string): Promise<number> {
   await db.delete(accountIdentities).where(eq(accountIdentities.accountId, accountId));
   await refreshAccounts(db, config);
   if ('err' in runs) throw runs.err;
+  if (unboxed) throw unboxed.err;
   return runs.running;
 }
 

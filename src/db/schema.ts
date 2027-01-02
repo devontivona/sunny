@@ -467,6 +467,8 @@ export const apps = pgTable(
     emoji: text('emoji').notNull().default(''),
     /** For Sunny only: what it's for and how to work on it. Never sent to the phone. */
     notes: text('notes').notNull().default(''),
+    /** Its id in `sunny-boxes`, for one this machine serves from a sandbox. */
+    boxId: text('box_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

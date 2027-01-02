@@ -90,7 +90,7 @@ export function isAuthoritySubset(child: Authority, parent: Authority): boolean 
 
 /** `requested ∩ parent` — monotone attenuation for PRESET-derived grants: a preset asks for its
  *  full bundle and receives what its parent can actually endow (a member's
- *  schedule keeps memory and web, and loses the shell). Explicit grant requests use `isAuthoritySubset` + refusal
+ *  schedule keeps memory, web and their sandbox, and loses credentials and MCP). Explicit grant requests use `isAuthoritySubset` + refusal
  *  instead, so a run that NAMED a grant hears "no" rather than silently losing it. */
 export function attenuate(requested: Authority, parent: Authority): Authority {
   const p = new Set(parent);
@@ -125,9 +125,13 @@ export const OWNER_AUTHORITY: Authority = [
   'web',
 ];
 
-/** A member's private chat. Nothing here reaches the host, and nothing derived from it can: `mcp` is
- *  servers of their own, on the public internet. */
+/** A member's private chat. Nothing here reaches the host, and nothing derived from it can: their shell
+ *  and files are in a sandbox of their own (`atWork` in `workflows/runShell.ts` picks by role), and
+ *  `mcp` is servers of their own, on the public internet. */
 export const MEMBER_AUTHORITY: Authority = [
+  'file_read',
+  'bash',
+  'file_write',
   'memory_read',
   'memory_write',
   'runs_read',

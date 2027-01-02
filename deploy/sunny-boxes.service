@@ -1,0 +1,34 @@
+# Friends' sandboxes and apps. Installed by scripts/setup-boxes-service.sh, which fills in @...@.
+# A unit of its own because virtual machines live and die with whoever started them: Sunny restarts
+# often, and the limits below are what keep friends from starving her.
+[Unit]
+Description=Sunny's friends' sandboxes and apps
+After=network-online.target
+
+[Service]
+WorkingDirectory=@REPO@
+# No .env, ever: nothing in here may know one of Sunny's secrets.
+Environment=PATH=@NODE_BIN@:/usr/local/bin:/usr/bin:/bin
+Environment=SUNNY_HOME=@SUNNY_HOME@
+Environment=SUNNY_BOXES_PORT=@PORT@
+ExecStart=@NODE_BIN@/node --import tsx src/boxes/main.ts
+Restart=always
+RestartSec=5
+# Stopping puts every sandbox to sleep first. If the process dies instead, they carry on without it and
+# the next one takes them over.
+KillMode=process
+TimeoutStopSec=60
+# When friends use up their memory, the biggest sandbox goes, not the service or Sunny.
+MemoryMax=@MEMORY@
+MemorySwapMax=0
+OOMPolicy=continue
+# These two do nothing unless the cpu controller is delegated to user units (the setup script checks).
+CPUQuota=@CPU_PERCENT@%
+CPUWeight=50
+# This one always works: friends only ever get these cores.
+CPUAffinity=@CORES@
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

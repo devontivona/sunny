@@ -3,12 +3,9 @@ import { and, desc, eq } from 'drizzle-orm';
 import {
   createEventStream,
   defineEventHandler,
-  deleteCookie,
-  getCookie,
   getHeader,
   getQuery,
   getRequestIP,
-  setCookie,
   setResponseHeader,
   setResponseStatus,
   type H3Event,
@@ -33,17 +30,17 @@ import {
   renderableMedia,
 } from '../../../../src/gateway/media.js';
 import { AuthStore } from '../../../../src/dashboard/auth/store.js';
+import { constantTimeEqual, signSession } from '../../../../src/dashboard/auth/session.js';
 import {
-  constantTimeEqual,
+  clearCookie,
+  findPending,
+  findSession,
+  PENDING_COOKIE,
   SESSION_COOKIE,
-  signSession,
-  verifySession,
-} from '../../../../src/dashboard/auth/session.js';
-import {
-  loadDashboardConfig,
-  ttl,
-  type DashboardConfig,
-} from '../../../../src/dashboard/config.js';
+  writeCookie,
+} from '../../../../src/dashboard/auth/cookies.js';
+import { isSameOrigin } from '../../../../src/net/guard.js';
+import { loadDashboardConfig } from '../../../../src/dashboard/config.js';
 
 /**
  * The web dashboard's read-only JSON API + iMessage-approval auth, served inside
@@ -59,7 +56,6 @@ import {
  */
 
 const log = logger('dashboard');
-const PENDING_COOKIE = 'dash_pending';
 const STARTED_AT = Date.now();
 
 type AuthState =
@@ -88,16 +84,6 @@ function rateLimited(ip: string, max = 5, windowMs = 10 * 60_000): boolean {
   hits.push(now);
   reqHits.set(ip, hits);
   return hits.length > max;
-}
-
-function cookieOpts(cfg: DashboardConfig, maxAgeMs: number) {
-  return {
-    httpOnly: true,
-    sameSite: 'lax' as const,
-    secure: cfg.mode === 'auth',
-    path: '/',
-    maxAge: Math.floor(maxAgeMs / 1000),
-  };
 }
 
 /**
@@ -133,55 +119,36 @@ export default defineEventHandler(async (event) => {
   const method = event.method;
   const query = getQuery(event);
 
-  // --- auth resolution (mints sessions for the approved, polling browser) ---
   async function resolveAuth(): Promise<AuthState> {
     if (cfg.mode === 'open') return { state: 'open' };
     if (cfg.mode === 'unconfigured') return { state: 'unconfigured' };
-
-    const token = getCookie(event, SESSION_COOKIE);
-    if (token && cfg.sessionSecret) {
-      const sid = verifySession(token, cfg.sessionSecret);
-      if (sid) {
-        const session = await auth.getValidSession(sid);
-        if (session) {
-          void auth.touchSession(sid);
-          return { state: 'authenticated' };
-        }
-      }
-      deleteCookie(event, SESSION_COOKIE, { path: '/' });
+    const session = await findSession(event, cfg, auth);
+    if (!session) {
+      clearCookie(event, SESSION_COOKIE);
+      return { state: 'anonymous' };
     }
+    if (isSameOrigin(event.req)) void auth.touchSession(session.id);
+    return { state: 'authenticated' };
+  }
 
-    const pendingId = getCookie(event, PENDING_COOKIE);
-    if (pendingId) {
-      const row = await auth.getDashboardRequest(pendingId);
-      if (row) {
-        if (row.status === 'pending' && row.expiresAt.getTime() <= Date.now()) {
-          await auth.setRequestStatus(row.id, 'expired');
-          deleteCookie(event, PENDING_COOKIE, { path: '/' });
-          return { state: 'expired' };
-        }
-        if (row.status === 'expired' || row.status === 'denied') {
-          deleteCookie(event, PENDING_COOKIE, { path: '/' });
-          return { state: row.status };
-        }
-        if (row.status === 'approved' && cfg.sessionSecret) {
-          const session = await auth.createSession(row.deviceHint ?? '');
-          await auth.setRequestStatus(row.id, 'consumed', session.id);
-          setCookie(
-            event,
-            SESSION_COOKIE,
-            signSession(session.id, cfg.sessionSecret),
-            cookieOpts(cfg, ttl.session),
-          );
-          deleteCookie(event, PENDING_COOKIE, { path: '/' });
-          log.info('session issued', { sessionId: session.id });
-          return { state: 'authenticated' };
-        }
-        if (row.status === 'pending') {
-          return { state: 'pending', requestId: row.id, deviceHint: row.deviceHint ?? '' };
-        }
-      }
-      deleteCookie(event, PENDING_COOKIE, { path: '/' });
+  // Where the waiting browser stands. Once the owner has approved, this is what signs it in.
+  async function resolvePending(): Promise<AuthState> {
+    const row = await findPending(event, auth);
+    if (row?.status === 'pending' && row.expiresAt.getTime() > Date.now())
+      return { state: 'pending', requestId: row.id, deviceHint: row.deviceHint ?? '' };
+    clearCookie(event, PENDING_COOKIE);
+    if (row?.status === 'pending') {
+      await auth.setRequestStatus(row.id, 'expired');
+      return { state: 'expired' };
+    }
+    if (row?.status === 'expired' || row?.status === 'denied') return { state: row.status };
+    if (row?.status === 'approved' && cfg.sessionSecret) {
+      const session = await auth.createSession(row.deviceHint ?? '');
+      await auth.setRequestStatus(row.id, 'consumed', session.id);
+      const token = signSession(session.id, cfg.sessionSecret);
+      writeCookie(event, SESSION_COOKIE, token, session.expiresAt);
+      log.info('session issued', { sessionId: session.id });
+      return { state: 'authenticated' };
     }
     return { state: 'anonymous' };
   }
@@ -194,7 +161,11 @@ export default defineEventHandler(async (event) => {
   // === Auth routes (ungated) ==============================================
 
   if (path === 'auth/status' && method === 'GET') {
-    return await resolveAuth();
+    const state = await resolveAuth();
+    if (state.state !== 'anonymous') return state;
+    // A GET with an effect, so only for our own page.
+    if (!isSameOrigin(event.req)) return json(403, { error: 'cross-origin request refused' });
+    return await resolvePending();
   }
 
   if (path === 'auth/request' && method === 'POST') {
@@ -202,8 +173,7 @@ export default defineEventHandler(async (event) => {
     const ip = clientIp(event);
     if (rateLimited(ip)) return json(429, { error: 'too many requests; try again later' });
     try {
-      const existingId = getCookie(event, PENDING_COOKIE);
-      let row = existingId ? await auth.getDashboardRequest(existingId) : null;
+      let row = await findPending(event, auth);
       if (!row || row.status !== 'pending' || row.expiresAt.getTime() <= Date.now()) {
         if (!cfg.publicUrl) {
           log.error(
@@ -216,7 +186,7 @@ export default defineEventHandler(async (event) => {
         const approveUrl = `${cfg.publicUrl}/dashboard/api/auth/approve?rid=${row.id}&secret=${encodeURIComponent(row.secret)}`;
         await notifyOwner(approveUrl, row.deviceHint ?? '', row.id);
       }
-      setCookie(event, PENDING_COOKIE, row.id, cookieOpts(cfg, ttl.request));
+      writeCookie(event, PENDING_COOKIE, row.id, row.expiresAt);
       return { requestId: row.id, deviceHint: row.deviceHint ?? '' };
     } catch (err) {
       log.error('access request failed', { err: String(err) });
@@ -236,7 +206,7 @@ export default defineEventHandler(async (event) => {
     if (!row || !secret || !constantTimeEqual(secret, row.secret))
       return fail('Invalid or unknown approval link.');
     if (row.status === 'pending' && row.expiresAt.getTime() <= Date.now()) {
-      await auth.setRequestStatus(row.id, 'expired');
+      if (method === 'POST') await auth.setRequestStatus(row.id, 'expired');
       return fail('This approval link has expired. Start over from the device you were pairing.');
     }
     if (row.status !== 'pending' && row.status !== 'approved')
@@ -316,12 +286,9 @@ export default defineEventHandler(async (event) => {
   }
 
   if (path === 'auth/logout' && method === 'POST') {
-    const token = getCookie(event, SESSION_COOKIE);
-    if (token && cfg.sessionSecret) {
-      const sid = verifySession(token, cfg.sessionSecret);
-      if (sid) await auth.revokeSession(sid);
-    }
-    deleteCookie(event, SESSION_COOKIE, { path: '/' });
+    const session = await findSession(event, cfg, auth);
+    if (session) await auth.revokeSession(session.id);
+    clearCookie(event, SESSION_COOKIE);
     return { ok: true };
   }
 

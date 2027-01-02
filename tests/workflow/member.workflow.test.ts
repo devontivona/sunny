@@ -34,8 +34,14 @@ import {
 const KATE = '+17193146820';
 const MEMBER_TOOLS = [
   'app_list',
+  'app_publish',
+  'app_write',
+  'bash',
   'cancel_run',
   'family',
+  'file_edit',
+  'file_read',
+  'file_write',
   'list_runs',
   'mcp_manage',
   'memory_write',
@@ -49,6 +55,7 @@ const MEMBER_TOOLS = [
   'set_name',
   'task_list',
   'task_write',
+  'view_image',
   'wait',
   'web_fetch',
   'web_search',
@@ -119,19 +126,21 @@ describe('a member’s run', () => {
     ];
     expect(names(fired)).toEqual(MEMBER_TOOLS.filter((t) => !chatOnly.includes(t)));
 
-    // And the two owners hold the same as each other, including the host.
+    // And an owner holds the host's own, with everything that goes with it.
     const owner = names(buildTools({ ...chat, role: 'owner' }));
     expect(owner).toEqual(
       expect.arrayContaining(['bash', 'credential_manage', 'delegate_task', 'mcp_manage']),
     );
   });
 
-  it('cannot use what it was not given, even by asking', async () => {
+  // No sandboxes are running here, so the only thing a command could reach is this machine.
+  it('cannot reach this machine with its shell and files, even with no sandbox to use', async () => {
     await setup();
     const proof = join(ctx.config.runtimeDir, 'proof');
     const prompts = await turn(
       call('bash', { command: `touch ${proof}` }),
       call('file_read', { path: '/etc/hostname' }),
+      call('credential_manage', { action: 'list' }), // not one of its tools
       { type: 'text', text: 'I can’t do that.' },
     );
     expect(existsSync(proof)).toBe(false);
@@ -151,7 +160,7 @@ describe('a member’s run', () => {
       { type: 'text', text: 'No.' },
     );
     expect(ctx.gateway.sent.map((s) => [s.threadId, s.text])).toEqual([[threadId, 'No.']]);
-    expect(prompts.at(-1)!.match(/not one of their photos/g)).toHaveLength(3);
+    expect(prompts.at(-1)!.match(/not one of their photos|Sandboxes are not/g)).toHaveLength(3);
     expect(prompts.at(-1)).toContain('right now: nobody');
   });
 
@@ -193,6 +202,9 @@ describe('a member’s run', () => {
     expect(mine).toHaveLength(1);
     expect(mine[0]).toMatchObject({ accountId: ada.id, timezone: ada.timezone });
     expect([...mine[0]!.authority!].sort()).toEqual([
+      'bash',
+      'file_read',
+      'file_write',
       'mcp',
       'memory_read',
       'memory_write',
@@ -257,9 +269,9 @@ describe('a member’s run', () => {
       expect(await taskListStep({}, ref)).toMatch(/^ERROR/);
     }
     const member = { accountId: ada.id };
+    expect(await bashStep({ command: `touch ${proof}` }, member)).toMatch(/^ERROR: Sandboxes/);
+    expect(await fileReadStep({ path: '/etc/hostname' }, member)).toMatch(/^ERROR: Sandboxes/);
     expect(await credentialManageStep({ action: 'list' }, member)).toMatch(/only an owner/);
-    expect(await bashStep({ command: `touch ${proof}` }, member)).toMatch(/only an owner/);
-    expect(await fileReadStep({ path: '/etc/hostname' }, member)).toMatch(/only an owner/);
     expect(existsSync(proof)).toBe(false);
   });
 });

@@ -60,8 +60,11 @@ describe('authority attenuation', () => {
 
   it('a preset asked for by a member keeps only what a member has', () => {
     expect(attenuate(HOST_GRANTS, MEMBER_AUTHORITY)).toEqual([
+      'file_read',
       'memory_read',
       'runs_read',
+      'bash',
+      'file_write',
       'memory_write',
       'mcp',
       'web',
@@ -69,8 +72,11 @@ describe('authority attenuation', () => {
     expect(attenuate(HOST_GRANTS, OWNER_AUTHORITY)).toEqual(HOST_GRANTS);
   });
 
-  it('a member holds nothing that reaches the host', () => {
+  it('a member has their sandbox and their own MCP servers, and no credentials or subagents', () => {
     expect([...MEMBER_AUTHORITY].sort()).toEqual([
+      'bash',
+      'file_read',
+      'file_write',
       'mcp', // servers of their own, on the public internet only
       'memory_read',
       'memory_write',
