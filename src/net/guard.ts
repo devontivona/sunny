@@ -8,6 +8,7 @@ import { logger } from '../logger.js';
  *  - A Host that belongs to an app is refused. The tunnel sends those elsewhere.
  *  - Anything but a read must come from one of Sunny's own pages, unless its path is in `EXEMPT`. A
  *    new route is therefore covered until someone names it here.
+ *  - Sunny's own job queue is answered only on this machine, never through the tunnel.
  *  - No page can be framed, and nothing is readable from another origin.
  *
  * A GET that has an effect checks `isSameOrigin` itself: see README "Sharing the domain with apps".
@@ -17,13 +18,15 @@ const log = logger('guard');
 
 const appsDomain = () => (process.env.SNNY_DOMAIN?.trim() || 'snny.ai').toLowerCase();
 
+const QUEUE = '/.well-known/workflow/';
+
 /** Called by something other than our own pages, and safe because none of them goes by a cookie. */
 export const EXEMPT: readonly { path: string; why: string }[] = [
   { path: '/webhooks/sendblue', why: 'Sendblue calls it; the signing secret is checked' },
   { path: '/webhooks/slack', why: 'Slack calls it; the request signature is checked' },
   { path: '/mobile/api/', why: 'the app sends no Origin; a bearer token, or a texted code' },
   { path: '/test/inbound', why: 'scripts call it; needs the x-test-secret header' },
-  { path: '/.well-known/workflow/', why: 'our own job queue calls it over loopback' },
+  { path: QUEUE, why: 'our own job queue; refused unless it is called on this machine' },
 ];
 
 const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -68,6 +71,9 @@ export async function guard(
   const url = new URL(req.url);
   if ([req.headers.get('host') ?? '', url.host].some(isAppHost))
     return locked(new Response('not served here', { status: 421 }));
+  // `cf-ray` is on everything Cloudflare sends; the Host check holds for any other proxy.
+  if (url.pathname.startsWith(QUEUE) && (!isLocalHttp(req) || req.headers.has('cf-ray')))
+    return locked(new Response('not found', { status: 404 }));
   if (!READS.has(req.method) && !isExempt(url.pathname) && !isSameOrigin(req)) {
     log.warn('refused a request from another site', {
       method: req.method,

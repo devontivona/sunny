@@ -12,7 +12,7 @@ import guardPlugin from '../plugins/guard.js';
 import { signSession } from '../src/dashboard/auth/session.js';
 import { AuthStore } from '../src/dashboard/auth/store.js';
 import { accessRequests, dashboardSessions, messages } from '../src/db/schema.js';
-import { EXEMPT } from '../src/net/guard.js';
+import { guard, EXEMPT } from '../src/net/guard.js';
 
 /**
  * Members' apps at `<name>.snny.ai` are same-site with the dashboard. Every route file, behind the
@@ -365,6 +365,25 @@ describe('the dashboard’s cookies', () => {
     vi.stubEnv('DASHBOARD_DEV_OPEN', '1');
     const res = await send('GET', '/dashboard/api/auth/status', {}, 'http://192.168.1.20:8789');
     expect(await res.json()).toEqual({ state: 'open' });
+  });
+});
+
+describe('the job queue’s own address', () => {
+  const ask = async (url: string, headers: Record<string, string> = {}) => {
+    let reached = false;
+    const res = await guard(new Request(url, { method: 'POST', headers }), () => {
+      reached = true;
+      return new Response('ran');
+    });
+    return [res.status, reached];
+  };
+  const step = '/.well-known/workflow/v1/step';
+
+  it('answers on this machine and nowhere else', async () => {
+    expect(await ask(`http://localhost:8789${step}`)).toEqual([200, true]);
+    expect(await ask(`https://snny.ai${step}`)).toEqual([404, false]);
+    expect(await ask(`http://192.168.1.5:8789${step}`)).toEqual([404, false]);
+    expect(await ask(`http://localhost:8789${step}`, { 'cf-ray': 'x' })).toEqual([404, false]);
   });
 });
 
