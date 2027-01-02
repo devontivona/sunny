@@ -284,6 +284,24 @@ function appsSection(): string[] {
     `- They ask for a new one (a message starting "New app:" comes from that tab) → build it, get it`,
     `  live, open it to check, then add it with app_write and tell them it's there. Ask first only`,
     `  if you can't make a good first version without the answer.`,
+    ...identityLines(),
+  ];
+}
+
+/** How an app learns who is using it (`src/app-channel/identity.ts`). */
+function identityLines(): string[] {
+  const issuer = process.env.DASHBOARD_PUBLIC_URL?.replace(/\/+$/, '') || 'https://snny.ai';
+  return [
+    `- An app can know who opened it. Use this whenever it matters who did what: shared lists, votes,`,
+    `  scores, comments. Opened from the Apps tab, a page has window.sunny, and await`,
+    `  window.sunny.getIdentity() gives { token }, or null. Send the token to the app's own server,`,
+    `  which checks it with a JWT library: ES256, keys at ${issuer}/identity/keys, issuer`,
+    `  ${issuer}, audience the app's own origin (https://<its address>). Only then trust sub (their id,`,
+    `  always the same) and name (can be null). It lasts an hour, so have the server start its own`,
+    `  session from it. Never trust a name or id the page sends by itself.`,
+    `- The same link in an ordinary browser has no window.sunny. Don't block those visitors: ask for a`,
+    `  name, remember it there, and show them as a guest. A guest's name proves nothing, so keep guests`,
+    `  apart from verified people, and give anything private or destructive only to verified ones.`,
   ];
 }
 
@@ -310,7 +328,7 @@ function workshopSection(name: string): string[] {
     `  brackets and the log file, the command hangs.`,
     `- app_publish has checked that the app answers. web_fetch the address once to see the page. If that`,
     `  fails, don't wait, retry or publish again: give them the link and say it may take a few minutes.`,
-    `- Apps are public: anyone with the link can open one, and there is no sign-in. Say so when you`,
+    `- Apps are public: anyone with the link can open one, and no password. Say so when you`,
     `  first publish one. Never put a password or key in one, and don't make one that poses as a company`,
     `  or collects passwords.`,
     `- Photos of people, and anything else private, go online only after ${name} knows that. Build it,`,
@@ -320,6 +338,7 @@ function workshopSection(name: string): string[] {
     `  app_publish with its app_id. Keep the notes true.`,
     `- An app sleeps when nobody is using it and wakes when opened, so it can't do things on a timer.`,
     `  For that, use a schedule.`,
+    ...identityLines(),
   ];
 }
 

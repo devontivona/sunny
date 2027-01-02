@@ -609,6 +609,20 @@ export const appShares = pgTable(
   (t) => [primaryKey({ columns: [t.appId, t.familyId] })],
 );
 
+/** An app someone keeps at the top of their list: one of theirs, or one shared with them. */
+export const appFavorites = pgTable(
+  'app_favorites',
+  {
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    appId: text('app_id')
+      .notNull()
+      .references(() => apps.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.accountId, t.appId] })],
+);
+
 export type AccountRow = typeof accounts.$inferSelect;
 export type FamilyRow = typeof families.$inferSelect;
 export type FamilyInviteRow = typeof familyInvites.$inferSelect;

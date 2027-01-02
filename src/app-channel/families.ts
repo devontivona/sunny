@@ -10,11 +10,13 @@ import {
   leaveFamily,
   publicId,
   renameFamily,
+  setFavorite,
   shareApp,
 } from '../families/index.js';
 import { announceInvite } from '../families/relay.js';
 import { readJson } from '../net/jsonBody.js';
 import type { Runtime } from '../runtime.js';
+import { identityToken } from './identity.js';
 
 /**
  * The app's families API: who you are, your families and invites, and which apps are shared. Null
@@ -27,6 +29,7 @@ export async function familyRoute(
   rt: Pick<Runtime, 'db' | 'config' | 'gateway' | 'store'>,
   account: Account,
   secret: string,
+  publicUrl?: string,
 ): Promise<Response | object | null> {
   if (route === 'GET me')
     return {
@@ -38,19 +41,20 @@ export async function familyRoute(
   // Their notes are Sunny's own, so they stay here.
   if (route === 'GET apps')
     return {
-      apps: (await appsFor(rt, account)).map(({ app, familyIds, owner }) => ({
+      apps: (await appsFor(rt, account)).map(({ app, familyIds, owner, favorite }) => ({
         id: app.id,
         name: app.name,
         description: app.description,
         url: app.url,
         emoji: app.emoji,
         familyIds,
+        favorite,
         ...(owner ? { owner: { id: publicId(owner.id, secret), name: owner.name } } : {}),
       })),
     };
 
   const [, what, id = '', act = ''] =
-    /^POST (families|invites|apps)(?:\/([\w-]{1,64}))?(?:\/(invites|leave|share|cancel))?$/.exec(
+    /^POST (families|invites|apps)(?:\/([\w-]{1,64}))?(?:\/(invites|leave|share|cancel|favorite|identity))?$/.exec(
       route,
     ) ?? [];
   if (!what) return null;
@@ -85,6 +89,20 @@ export async function familyRoute(
           throw new FamilyError(400, 'Say which family, and whether to share.');
         await shareApp(rt, account, id, body.familyId, body.shared);
         return { ok: true };
+      case 'apps/:id/favorite':
+        if (typeof body.favorite !== 'boolean')
+          throw new FamilyError(400, 'Say whether it’s a favorite.');
+        await setFavorite(rt, account, id, body.favorite);
+        return { ok: true };
+      // Who is opening it, for that app alone.
+      case 'apps/:id/identity': {
+        const seen = (await appsFor(rt, account)).find((a) => a.app.id === id);
+        if (!seen) throw new FamilyError(404, 'That app isn’t on your list.');
+        if (!publicUrl) return Response.json({ error: 'not configured' }, { status: 503 });
+        const { runtimeDir } = rt.config;
+        const issuer = new URL(publicUrl).origin;
+        return { token: identityToken({ runtimeDir, secret, issuer }, account, seen.app.url) };
+      }
       default:
         return null;
     }

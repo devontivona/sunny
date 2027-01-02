@@ -218,6 +218,7 @@ describe('every route file', () => {
       'dashboard/[...].get.ts', // reads
       'dashboard/api/[...].ts', // auth/status checks the origin itself; mcp/oauth/callback is exempt
       'health.get.ts', // reads
+      'identity/keys.get.ts', // a public key
       'media/[token].get.ts', // reads
       'mobile/api/[...].ts', // needs a bearer token
       's/[hash].get.ts', // reads
