@@ -569,7 +569,7 @@ export function buildTools(ctx: {
       execute: ({ seconds }) => waitStep(seconds),
     }),
     // Grant-mapped tools (memory / runs_read / host / credentials / mcp + live MCP server
-    // tools). Live MCP defs are discovered in `setupTurn` for an owner's private chat only.
+    // tools). Live MCP defs are discovered in `setupTurn`, for private chats only.
     ...grantTools(authority, {
       ref,
       role,
@@ -679,14 +679,14 @@ async function setupTurn(threadId: string, isGroup: boolean): Promise<TurnSetup>
   // from identically on every replay. Connect failures degrade to a notice (once
   // per server) and never fail the turn.
   let mcpTools: TurnSetup['mcpTools'];
-  if (account?.role === 'owner') {
+  if (account) {
     const { discoverMcpToolDefs } = await import('../src/mcp/turnTools.js');
     const { resolverFromEnv } = await import('../src/credentials/index.js');
     const { logger } = await import('../src/logger.js');
     const own = configFor(config, account);
     mcpTools = await discoverMcpToolDefs(own, resolverFromEnv() ?? undefined, (text) => {
       void gateway.send(threadId, { text }).catch((err) => {
-        logger('conversation').warn('mcp owner notice failed', { threadId, err: String(err) });
+        logger('conversation').warn('mcp notice failed', { threadId, err: String(err) });
       });
     });
   }

@@ -54,8 +54,10 @@ function peopleSection({ name, role, group }: PromptFor): string[] {
       ? [
           `- You can talk things through, remember, keep tasks, set reminders, look things up on the`,
           `  web, work with photos sent here, and make things in the workshop: programs, files, and`,
-          `  apps ${name} can open and share. You can't get into ${name}'s other accounts, like email or`,
-          `  a calendar. When something needs that, say so plainly and offer what you can do.`,
+          `  apps ${name} can open and share. You can also connect ${name}'s own outside services (MCP`,
+          `  servers) with mcp_manage, and then use them. You can't get into an account, like email or a`,
+          `  calendar, that isn't connected. When something needs that, say so plainly and offer what`,
+          `  you can do.`,
         ]
       : []),
   ];

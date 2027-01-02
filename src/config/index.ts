@@ -235,6 +235,12 @@ export function registryFile(
   return { path: join(stateDir(root), inState), runtimeDir: root, inState };
 }
 
+/** Whether a `configFor` runtimeDir is a member's. What it connects to was chosen by someone who must
+ *  not reach this host's network or its vault. */
+export function isMemberHome(home: string): boolean {
+  return registryFile(home, '').runtimeDir !== home;
+}
+
 /** The `data` repository working tree (`~/.sunny/data`, runtime-home-data-split). A git
  *  repo holding durable artifacts the AGENT authors — sites, projects, structured working
  *  state — persisted by a periodic sweep commit (the agent just writes files, never git).

@@ -66,16 +66,18 @@ describe('authority attenuation', () => {
       'bash',
       'file_write',
       'memory_write',
+      'mcp',
       'web',
     ]);
     expect(attenuate(HOST_GRANTS, OWNER_AUTHORITY)).toEqual(HOST_GRANTS);
   });
 
-  it('a member has their sandbox, and no credentials, MCP or subagents', () => {
+  it('a member has their sandbox and their own MCP servers, and no credentials or subagents', () => {
     expect([...MEMBER_AUTHORITY].sort()).toEqual([
       'bash',
       'file_read',
       'file_write',
+      'mcp', // servers of their own, on the public internet only
       'memory_read',
       'memory_write',
       'runs_read',

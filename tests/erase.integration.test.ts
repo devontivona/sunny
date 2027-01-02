@@ -1,3 +1,4 @@
+import { registerMcpServer } from '../src/mcp/registry.js';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { eq, getTableName, is, sql } from 'drizzle-orm';
@@ -157,8 +158,9 @@ async function furnish(account: Account, word: string): Promise<string> {
   const own = join(config.runtimeDir, 'accounts', `x-${word}`);
   if (account.role === 'member') {
     const dir = join(config.runtimeDir, 'accounts', account.id.replace('_', '-'));
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'mcp.json'), word);
+    mkdirSync(join(dir, 'mcp-oauth'), { recursive: true });
+    writeFileSync(join(dir, 'mcp-oauth', 'notes.json'), word);
+    await registerMcpServer(dir, word, { url: `https://${word}.test/mcp` });
   } else {
     mkdirSync(own, { recursive: true });
     writeFileSync(join(own, 'mcp.json'), word);

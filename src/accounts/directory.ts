@@ -125,7 +125,8 @@ export function accountSlug(accountId: string): string {
 
 /**
  * The config to hand anything that reads credentials or MCP servers. Owners share one set, in the
- * original directory. A member's points at a directory of their own, where nothing is registered.
+ * original directory. A member's points at a directory of their own, which
+ * also limits what its servers may be (`isMemberHome`).
  */
 export function configFor(config: SunnyConfig, account: Account): SunnyConfig {
   return account.role === 'owner'

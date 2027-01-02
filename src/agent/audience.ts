@@ -126,7 +126,8 @@ export const OWNER_AUTHORITY: Authority = [
 ];
 
 /** A member's private chat. Nothing here reaches the host, and nothing derived from it can: their shell
- *  and files are in a sandbox of their own (`atWork` in `workflows/runShell.ts` picks by role). */
+ *  and files are in a sandbox of their own (`atWork` in `workflows/runShell.ts` picks by role), and
+ *  `mcp` is servers of their own, on the public internet. */
 export const MEMBER_AUTHORITY: Authority = [
   'file_read',
   'bash',
@@ -135,6 +136,7 @@ export const MEMBER_AUTHORITY: Authority = [
   'memory_write',
   'runs_read',
   'schedule',
+  'mcp',
   'web',
 ];
 

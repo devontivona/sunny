@@ -31,7 +31,7 @@ file is wrong, say so in your report rather than quietly diverging.
   path to the host versions: a missing role, account or workshop refuses, never falls back.
 - File tools run inside the box, so a symlink there resolves there. Bytes that come out (images,
   `send_image`) are untrusted: size-capped and type-checked like an upload.
-- Members still have no credentials, MCP, host skills or `delegate_task`. They get a short built-in
+- Members still have no credentials, host skills or `delegate_task`. They get a short built-in
   guide to building and publishing. `hostToolOverride` must keep covering evals.
 - Groups, scheduled runs and dreaming: scheduled runs of a member may use their workshop; dreaming not.
 

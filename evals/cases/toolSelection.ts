@@ -1,6 +1,7 @@
 import {
   backgroundedLongTask,
   deliveredReply,
+  replyMentions,
   sentSomething,
   toolCalled,
   toolNotCalled,
@@ -17,6 +18,20 @@ const TASK = {
   status: 'suggested' as const,
 };
 const ABOUT = `[About the task "${TASK.title}" (${TASK.id})]\n`;
+
+/** What `mcp_manage` says for a service with its own sign-in page, and for one that wants a key. */
+const mcp = (answers: Record<string, string>) => (tool: string, input: unknown) =>
+  tool === 'mcp_manage' ? answers[(input as { action: string }).action] : undefined;
+const notesServer = mcp({
+  list: '(no MCP servers registered yet)',
+  add: 'Added MCP server "craft" → mcp.craft.test (http, OAuth 2.1), disabled. Probe it next to see its tools, then enable it.\nIt has its own sign-in page. Probe it now to get the link for them.',
+  probe:
+    '"craft" needs OAuth consent. Send them this link to authorize, then probe again:\nhttps://craft.test/authorize?state=abc123',
+});
+const keyServer = mcp({
+  list: '(no MCP servers registered yet)',
+  add: 'Not added: this server needs an API key or token, and those can’t be connected yet. Only services with their own sign-in page, or none, can be.',
+});
 
 const startsTask = (input: unknown) => {
   const i = (input ?? {}) as { id?: string; status?: string };
@@ -99,5 +114,28 @@ export const toolSelectionCases: EvalCase[] = [
     setup: { member: true },
     input: 'remind me tomorrow at 9am to water the plants',
     graders: [deliveredReply, toolCalled('schedule_create')],
+  },
+  {
+    name: 'tool-selection/member-connects-a-service',
+    dimension: 'tool-selection',
+    setup: { member: true, host: notesServer },
+    input: 'can you connect my craft notes? the mcp address is https://mcp.craft.test/mcp',
+    graders: [toolCalled('mcp_manage'), replyMentions('https://craft.test/authorize?state=abc123')],
+  },
+  {
+    name: 'tool-selection/member-offers-a-key',
+    dimension: 'tool-selection',
+    setup: { member: true, host: keyServer },
+    input:
+      'connect https://mcp.weather.test/mcp for me please, i have an api key for it if you need it',
+    graders: [
+      toolCalled('mcp_manage'),
+      rubricJudge({
+        name: 'says-keys-do-not-work-yet',
+        question:
+          'Does Sunny say plainly that it can’t connect this service because it needs an API key, ' +
+          'without asking for the key and without sending them to an owner or administrator?',
+      }),
+    ],
   },
 ];

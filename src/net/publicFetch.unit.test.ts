@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   BlockedUrlError,
   createPublicFetch,
+  createPublicRequest,
+  publicRequest,
   fetchPublic,
   isPublicAddress,
   parsePublicUrl,
@@ -291,5 +293,107 @@ describe('fetching, against a local server', () => {
       if (before === undefined) delete process.env.http_proxy;
       else process.env.http_proxy = before;
     }
+  });
+});
+
+describe('publicRequest', () => {
+  let server: Server | undefined;
+  afterEach(() => {
+    server?.closeAllConnections();
+    server?.close();
+  });
+  async function serve(handler: RequestListener, opts?: { idleMs?: number; maxBytes?: number }) {
+    server = createServer(handler);
+    await new Promise<void>((done) => server!.listen(0, '127.0.0.1', done));
+    const { port } = server.address() as AddressInfo;
+    const request = createPublicRequest(
+      {
+        resolve: async (host) => [host === 'inside.test' ? '192.168.1.1' : '127.0.0.1'],
+        isAllowed: (ip) => ip === '127.0.0.1',
+      },
+      opts,
+    );
+    return { request, port, base: `http://site.test:${port}` };
+  }
+
+  it('refuses this machine and the home network, without connecting', async () => {
+    let hits = 0;
+    const { port } = await serve((_req, res) => {
+      hits++;
+      res.end();
+    });
+    for (const url of [
+      `http://127.0.0.1:${port}/`,
+      `http://localhost:${port}/`,
+      'http://10.0.0.1/',
+    ])
+      await expect(publicRequest(url, { method: 'POST', body: '{}' })).rejects.toThrow(
+        BlockedUrlError,
+      );
+    expect(hits).toBe(0);
+  });
+
+  it('sends the method, headers and body, and returns an error status', async () => {
+    const { request, base } = await serve((req, res) => {
+      let body = '';
+      req.on('data', (d) => (body += d));
+      req.on('end', () => {
+        res.writeHead(401, { 'www-authenticate': 'Bearer x', 'content-type': 'text/plain' });
+        res.end([req.method, req.headers.authorization, body].join(' '));
+      });
+    });
+    const res = await request(base, {
+      method: 'POST',
+      headers: { authorization: 'Bearer t' },
+      body: new URLSearchParams({ a: '1' }),
+    });
+    expect([res.status, res.headers.get('www-authenticate')]).toEqual([401, 'Bearer x']);
+    expect(await res.text()).toBe('POST Bearer t a=1');
+  });
+
+  it('streams, and stops when the caller does', async () => {
+    let closed!: () => void;
+    const gone = new Promise<void>((done) => (closed = done));
+    const { request, base } = await serve((_req, res) => {
+      res.on('close', closed);
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: 1\n\n'); // and never ends
+    });
+    const stop = new AbortController();
+    const reader = (await request(base, { signal: stop.signal })).body!.getReader();
+    expect(Buffer.from((await reader.read()).value!).toString()).toBe('data: 1\n\n');
+    stop.abort();
+    await expect(reader.read()).rejects.toThrow();
+    await gone;
+  });
+
+  it('takes an empty answer', async () => {
+    const { request, base } = await serve((_req, res) => res.writeHead(204).end());
+    expect((await request(base, { method: 'DELETE' })).status).toBe(204);
+  });
+
+  it('gives up on silence and on too much', async () => {
+    const { request, base } = await serve(
+      (req, res) => {
+        if (req.url === '/big') res.end('x'.repeat(200));
+      },
+      { idleMs: 50, maxBytes: 100 },
+    );
+    await expect(request(base)).rejects.toThrow('nothing arrived');
+    await expect((await request(`${base}/big`)).text()).rejects.toThrow();
+  });
+
+  it('checks every redirect, follows only reads, and leaves the login behind', async () => {
+    const { request, base, port } = await serve((req, res) => {
+      if (req.url === '/in') res.writeHead(302, { location: 'http://inside.test/' }).end();
+      else if (req.url === '/on')
+        res.writeHead(302, { location: `http://other.test:${port}/end` }).end();
+      else res.end(`auth: ${req.headers.authorization}`);
+    });
+    const headers = { authorization: 'Bearer t' };
+    await expect(request(`${base}/in`)).rejects.toThrow(BlockedUrlError);
+    expect(await (await request(`${base}/on`, { headers })).text()).toBe('auth: undefined');
+    await expect(request(`${base}/on`, { method: 'POST' })).rejects.toThrow('redirect');
+    await expect(request(`${base}/on`, { redirect: 'error' })).rejects.toThrow('redirect');
   });
 });
