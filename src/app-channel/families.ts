@@ -28,7 +28,13 @@ export async function familyRoute(
   account: Account,
   secret: string,
 ): Promise<Response | object | null> {
-  if (route === 'GET me') return describeMe(rt, account, secret);
+  if (route === 'GET me')
+    return {
+      ...(await describeMe(rt, account, secret)),
+      // Their own, for their profile. An identity can also be an email address.
+      phone: account.identities.find((i) => /^\+\d+$/.test(i)) ?? null,
+      timezone: account.timezone,
+    };
   // Their notes are Sunny's own, so they stay here.
   if (route === 'GET apps')
     return {

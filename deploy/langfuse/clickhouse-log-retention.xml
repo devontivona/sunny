@@ -1,12 +1,19 @@
 <clickhouse>
+<!-- Bound ClickHouse's own diagnostic logs (not Langfuse data). The sampling
+     profiler (trace_log) grows fastest, so it keeps 1 day. opentelemetry_span_log
+     is defined with an explicit engine upstream, so a ttl here crashes startup. Keep
+     these TTLs identical to the live tables (ALTER TABLE system.<t> MODIFY
+     TTL ...) or ClickHouse renames the old table to <t>_0 on restart. -->
 <logger><level>information</level><console_log_level>warning</console_log_level><size>20M</size><count>3</count></logger>
-<trace_log><ttl>event_date + INTERVAL 7 DAY</ttl></trace_log>
-<text_log><ttl>event_date + INTERVAL 7 DAY</ttl></text_log>
-<metric_log><ttl>event_date + INTERVAL 7 DAY</ttl></metric_log>
-<part_log><ttl>event_date + INTERVAL 7 DAY</ttl></part_log>
-<asynchronous_metric_log><ttl>event_date + INTERVAL 7 DAY</ttl></asynchronous_metric_log>
-<query_log><ttl>event_date + INTERVAL 7 DAY</ttl></query_log>
-<processors_profile_log><ttl>event_date + INTERVAL 7 DAY</ttl></processors_profile_log>
-<background_schedule_pool_log><ttl>event_date + INTERVAL 7 DAY</ttl></background_schedule_pool_log>
-<error_log><ttl>event_date + INTERVAL 7 DAY</ttl></error_log>
+<trace_log><ttl>event_date + INTERVAL 1 DAY</ttl></trace_log>
+<text_log><ttl>event_date + INTERVAL 3 DAY</ttl></text_log>
+<metric_log><ttl>event_date + INTERVAL 3 DAY</ttl></metric_log>
+<query_metric_log><ttl>event_date + INTERVAL 3 DAY</ttl></query_metric_log>
+<part_log><ttl>event_date + INTERVAL 3 DAY</ttl></part_log>
+<asynchronous_metric_log><ttl>event_date + INTERVAL 3 DAY</ttl></asynchronous_metric_log>
+<asynchronous_insert_log><ttl>event_date + INTERVAL 3 DAY</ttl></asynchronous_insert_log>
+<query_log><ttl>event_date + INTERVAL 3 DAY</ttl></query_log>
+<processors_profile_log><ttl>event_date + INTERVAL 3 DAY</ttl></processors_profile_log>
+<background_schedule_pool_log><ttl>event_date + INTERVAL 3 DAY</ttl></background_schedule_pool_log>
+<error_log><ttl>event_date + INTERVAL 3 DAY</ttl></error_log>
 </clickhouse>
