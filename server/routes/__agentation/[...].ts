@@ -1,7 +1,8 @@
-import { defineEventHandler, getCookie, getRequestURL, proxyRequest } from 'nitro/h3';
-import { SESSION_COOKIE, verifySession } from '../../../src/dashboard/auth/session.js';
+import { defineEventHandler, getRequestURL, proxyRequest } from 'nitro/h3';
+import { findSession } from '../../../src/dashboard/auth/cookies.js';
 import { AuthStore } from '../../../src/dashboard/auth/store.js';
 import { loadDashboardConfig } from '../../../src/dashboard/config.js';
+import { isSameOrigin } from '../../../src/net/guard.js';
 import { getRuntime } from '../../../src/runtime.js';
 
 /**
@@ -18,10 +19,14 @@ import { getRuntime } from '../../../src/runtime.js';
  * read by a coding agent. So it is only for someone signed in to the dashboard.
  */
 export default defineEventHandler(async (event) => {
-  const { mode, sessionSecret } = loadDashboardConfig();
-  const id = sessionSecret && verifySession(getCookie(event, SESSION_COOKIE) ?? '', sessionSecret);
-  const session = id && (await new AuthStore((await getRuntime()).db).getValidSession(id));
-  if (mode !== 'open' && !session) return new Response(null, { status: 404 });
+  const cfg = loadDashboardConfig();
+  if (cfg.mode !== 'open') {
+    // We can't tell which GETs over there have an effect, so none may come from another page.
+    const allowed =
+      isSameOrigin(event.req) &&
+      (await findSession(event, cfg, new AuthStore((await getRuntime()).db)));
+    if (!allowed) return new Response(null, { status: 404 });
+  }
   const url = getRequestURL(event);
   const subpath = url.pathname.replace(/^\/__agentation/, '') || '/';
   return proxyRequest(event, `http://127.0.0.1:4747${subpath}${url.search}`);

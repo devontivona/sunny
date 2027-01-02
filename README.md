@@ -160,6 +160,24 @@ retained scratch) + keyword search, schedules & run history, and activity/health
   If it's **unset the dashboard is disabled** (default-deny) unless `DASHBOARD_DEV_OPEN=1`
   (local dev only — never on a tunnel-exposed host).
 
+### Sharing the domain with apps
+
+Members' apps live at `<name>.snny.ai`. Browsers treat those as the same site as `snny.ai`, so
+`SameSite` cookies don't keep their pages away from the dashboard. `src/net/guard.ts` does, in front of
+every request (`plugins/guard.ts`):
+
+- **Anything but a read** (GET, HEAD, OPTIONS) needs `Origin` to be exactly the address being asked, or
+  `Sec-Fetch-Site: same-origin`. New routes are covered by default. Exempt, by name in `EXEMPT`: the
+  Sendblue and Slack webhooks, the app's `/mobile/api/`, `/test/inbound` and the job queue. None of them
+  goes by a cookie.
+- **A GET that has an effect** has to check `isSameOrigin` itself, as `auth/status` does (it signs in an
+  approved browser). Exempt: `/cb/<token>` and `mcp/oauth/callback`, which a provider redirects to, and
+  which need a token nobody can guess. The approve link only shows a button. `/s/<hash>` has no effect.
+- **Hosts** under `snny.ai` other than `www` get a 421. The tunnel sends them to the boxes service
+  (`SUNNY_BOXES_PORT`), so one arriving here is a mistake.
+- **Cookies** are `__Host-`, which no other subdomain can set. On http://localhost they keep their plain
+  names. No page can be framed, and no response allows another origin to read it.
+
 ## Signing in to the app
 
 People sign in, or sign up, by typing their phone number and the code Sunny texts them
