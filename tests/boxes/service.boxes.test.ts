@@ -202,6 +202,11 @@ describe.skipIf(!canRun)('sunny-boxes, for real', () => {
   it('gives image bytes only for images, whatever the name says', async () => {
     await sh(ann, 'convert -size 20x10 xc:red ~/red.png; cp /etc/passwd ~/fake.png');
     const image = await client.readImage({ account: ann, path: '~/red.png' });
+    const copy = { account: ann, path: '~/new folder/photo.png' };
+    expect(await client.putFile({ ...copy, base64: image.base64 })).toEqual({
+      path: '/root/new folder/photo.png',
+    });
+    expect((await client.readImage(copy)).base64).toBe(image.base64);
     expect(image.mediaType).toBe('image/png');
     expect(Buffer.from(image.base64, 'base64').subarray(1, 4).toString()).toBe('PNG');
     await expect(client.readImage({ account: ann, path: '~/fake.png' })).rejects.toThrow(

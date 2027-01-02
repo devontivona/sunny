@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { asSchema } from '@ai-sdk/provider-utils';
@@ -7,7 +8,8 @@ import { accountsOf, initAccounts, signUp, type Account } from '../src/accounts/
 import { deleteAccount, finishErasures, type EraseDeps } from '../src/accounts/erase.js';
 import { MEMBER_AUTHORITY, OWNER_AUTHORITY } from '../src/agent/audience.js';
 import { execAppList } from '../src/agent/tools/apps.js';
-import { sendableMedia } from '../src/app-channel/ownership.js';
+import { newMediaPath, photoForWeb } from '../src/app-channel/media.js';
+import { recordMedia, sendableMedia } from '../src/app-channel/ownership.js';
 import { listApps } from '../src/apps/index.js';
 import { boxesSocket, createBoxesClient } from '../src/boxes/client.js';
 import { serveApi } from '../src/boxes/server.js';
@@ -23,6 +25,7 @@ import {
   fileReadStep,
   fileWriteStep,
   grantTools,
+  photoCopyStep,
   viewImageStep,
 } from '../workflows/runShell.js';
 import { createTestDb, type TestDb } from './db.js';
@@ -214,6 +217,132 @@ it('a member can look at and send an image they made, and nothing else', async (
   await expect(sendableMedia(t.db, config, ada, '~/notes.png')).rejects.toThrow('not an image');
   await expect(sendableMedia(t.db, config, bo, '/root/cake.png')).rejects.toThrow('no file');
   await expect(sendableMedia(t.db, config, ada, copy)).rejects.toThrow('no file');
+});
+
+describe('photos from the chat', () => {
+  /** A JPEG as a phone takes it: lying on its side, with where and when in three different places. */
+  function phonePhoto(): Buffer {
+    const plain = execFileSync('convert', [
+      '-size',
+      '60x40',
+      'xc:red',
+      '-set',
+      'comment',
+      'HOME-c',
+      'jpg:-',
+    ]);
+    const entry = (tag: number, type: number, count: number, value: number) => {
+      const b = Buffer.alloc(12);
+      b.writeUInt16BE(tag, 0);
+      b.writeUInt16BE(type, 2);
+      b.writeUInt32BE(count, 4);
+      if (type === 3) b.writeUInt16BE(value, 8);
+      else b.writeUInt32BE(value, 8);
+      return b;
+    };
+    const two = Buffer.from([0, 2]);
+    const end = Buffer.alloc(4);
+    const head = Buffer.from('4d4d002a00000008', 'hex');
+    // IFD0 (8..38): orientation 6, GPS at 38. GPS: latitude ref, and a name at 68.
+    const gps = Buffer.concat([entry(1, 2, 2, 0x4e000000), entry(0x1b, 7, 8, 68)]);
+    const tiff = Buffer.concat([
+      head,
+      two,
+      entry(0x112, 3, 1, 6),
+      entry(0x8825, 4, 1, 38),
+      end,
+      two,
+      gps,
+      end,
+      Buffer.from('HOME-gps'),
+    ]);
+    const app1 = (body: Buffer) => {
+      const size = Buffer.alloc(2);
+      size.writeUInt16BE(body.length + 2);
+      return Buffer.concat([Buffer.from([0xff, 0xe1]), size, body]);
+    };
+    const xmp = Buffer.from(
+      'http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x="adobe:ns:meta/">HOME-xmp</x:xmpmeta>',
+    );
+    return Buffer.concat([
+      plain.subarray(0, 2),
+      app1(Buffer.concat([Buffer.from('Exif\0\0'), tiff])),
+      app1(xmp),
+      plain.subarray(2),
+    ]);
+  }
+  const keep = async (who: Account, bytes: Buffer, type = 'image/jpeg') => {
+    const path = newMediaPath(config.runtimeDir, type);
+    writeFileSync(path, bytes);
+    const id = path.split('/').pop()!;
+    await recordMedia(t.db, who.id, id);
+    return { path, name: `media:${id}` };
+  };
+
+  it('lose where and when they were taken, in every format', async () => {
+    const jpg = phonePhoto();
+    expect(
+      jpg
+        .toString('latin1')
+        .match(/HOME-\w+/g)!
+        .sort(),
+    ).toEqual(['HOME-c', 'HOME-gps', 'HOME-xmp']);
+    const source = join(config.runtimeDir, 'phone.jpg');
+    writeFileSync(source, jpg);
+    for (const [format, ext] of [
+      ['jpg', 'jpg'],
+      ['heic', 'jpg'],
+      ['png', 'png'],
+      ['webp', 'webp'],
+      ['gif', 'gif'],
+    ] as const) {
+      const path = format === 'jpg' ? source : join(config.runtimeDir, `phone.${format}`);
+      if (path !== source) execFileSync('convert', [source, '-set', 'Place', 'HOME-set', path]);
+      const photo = (await photoForWeb(path))!;
+      expect(photo.ext).toBe(ext);
+      expect(photo.bytes.toString('latin1'), format).not.toMatch(/HOME|Exif|eXIf|xmp|tIME|date:/i);
+      const out = join(config.runtimeDir, `out.${ext}`);
+      writeFileSync(out, photo.bytes);
+      if (format === 'jpg')
+        expect(
+          execFileSync('identify', ['-format', '%wx%h %[orientation]', out]).toString(),
+        ).toMatch(/^40x60 (Undefined|TopLeft)/);
+    }
+    const note = join(config.runtimeDir, 'note.jpg');
+    writeFileSync(note, 'not a photo');
+    expect(await photoForWeb(note)).toBeNull();
+  });
+
+  it('go into their own sandbox, and only ones from their own chat', async () => {
+    const mine = await keep(ada, phonePhoto());
+    const theirs = await keep(bo, phonePhoto());
+    const clip = await keep(ada, Buffer.from('....ftypmp42'), 'video/mp4');
+    const said = await photoCopyStep(
+      {
+        photos: [mine.name, theirs.name, theirs.path, '/etc/passwd', clip.name],
+        dir: '~/apps/party/',
+      },
+      as(ada),
+    );
+    const lines = said.split('\n');
+    expect(lines[0]).toContain('copied to /root/apps/party/');
+    for (const line of lines.slice(1, 4))
+      expect(line).toContain('NOT COPIED, there is no such photo');
+    expect(lines[4]).toContain("NOT COPIED, it isn't a photo");
+    const saved = [...disk(ada)!].filter(([p]) => p.startsWith('/root/apps/party/'));
+    expect(saved).toHaveLength(1);
+    expect(saved[0]![1].toString('latin1')).not.toContain('HOME');
+    expect(disk(bo)).toBeUndefined();
+
+    await stopBoxes();
+    expect(await photoCopyStep({ photos: [mine.name], dir: '~/x' }, as(ada))).toMatch(
+      /NOT COPIED.*not running/,
+    );
+    expect(await photoCopyStep({ photos: [mine.name], dir: '~/x' }, {})).toMatch(/^ERROR/);
+    expect(
+      await photoCopyStep({ photos: [mine.name], dir: '/tmp/x' }, { accountId: 'owner' }),
+    ).toMatch(/^ERROR/);
+  });
 });
 
 describe('apps', () => {

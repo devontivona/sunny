@@ -311,7 +311,8 @@ delegate.
 through `fetchPublic` in `src/net/publicFetch.ts`, never plain `fetch`. `readonly` runs don't get it:
 they read untrusted text next to private data, and a fetched address can carry that data out.
 ⁴ The builtin dreaming schedule only.
-⁵ In the member's own sandbox, never this host, with no credentials. `bash` also brings `app_publish`.
+⁵ In the member's own sandbox, never this host, with no credentials. `bash` also brings `app_publish`
+and `photo_copy`, which puts photos from their chat in the sandbox without where they were taken.
 
 What a stored schedule may do is checked again when it fires (`authorityNow`), against what its
 account's role allows then.

@@ -43,6 +43,7 @@ const MEMBER_TOOLS = [
   'list_runs',
   'memory_write',
   'message',
+  'photo_copy',
   'read_topic',
   'recall_expand',
   'recall_history',

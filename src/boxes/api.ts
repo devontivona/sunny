@@ -26,6 +26,8 @@ export const REQUESTS = {
     maxBytes: z.number().int().positive().optional(),
   }),
   writeFile: z.object({ account, path, content: text }),
+  /** Any bytes at all, such as a photo. Answers with the full path. */
+  putFile: z.object({ account, path, base64: z.base64().max(40_000_000) }),
   editFile: z.object({
     account,
     path,
@@ -94,6 +96,7 @@ export interface Results {
   exec: string;
   readFile: string;
   writeFile: string;
+  putFile: { path: string };
   editFile: string;
   readImage: { path: string; mediaType: string; base64: string };
   publish: { app: PublishedApp; created: boolean };
