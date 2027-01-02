@@ -175,6 +175,13 @@ afterEach(async () => {
 });
 
 describe('who sees what a family shares', () => {
+  it('tells you your own number and time zone, and nobody else’s', async () => {
+    const mine = await me('Ada');
+    expect(mine).toMatchObject({ phone: PHONES.Ada, timezone: who('Ada').timezone });
+    for (const member of mine.families.flatMap((f: { members: object[] }) => f.members))
+      expect(Object.keys(member).sort()).toEqual(['id', 'name']);
+  });
+
   it('members do, each of them and no one’s notes on the app', async () => {
     for (const name of ['Ada', 'Cleo'] as const) {
       const seen = await everythingFor(name);
