@@ -35,6 +35,7 @@ import {
   type TaskFields,
 } from '../../../../src/tasks/index.js';
 import { isDay, isTaskAction, type TaskAction } from '../../../../src/tasks/status.js';
+import { aboutRoute } from '../../../../src/app-channel/about.js';
 import { familyRoute } from '../../../../src/app-channel/families.js';
 import { contentTypeForName, kindForMediaType } from '../../../../src/gateway/media.js';
 import { sendblueDmThreadId } from '../../../../src/gateway/threadId.js';
@@ -132,8 +133,18 @@ export default defineEventHandler(async (event) => {
     const list = account && taskPerson(account);
     if (!person || !list) return json(401, { error: 'signed out' });
 
-    const family = await familyRoute(route, req, rt, account, sessionSecret);
+    const family = await familyRoute(
+      route,
+      req,
+      rt,
+      account,
+      sessionSecret,
+      publicUrl ?? undefined,
+    );
     if (family) return family;
+
+    const about = await aboutRoute(route, rt, account);
+    if (about) return about;
 
     if (route === 'GET messages') {
       const before = Number(url.searchParams.get('before')) || undefined;

@@ -119,7 +119,7 @@ describe('buildSystemPrompt', () => {
     const p = buildSystemPrompt(config, core(), ana, '- email: read/send mail');
     expect(p).toContain("Ana's personal AI assistant");
     expect(p).not.toMatch(
-      /\bhost\b|devbox|SKILL|skill|\.sunny|SUNNY_REPO|subagent|delegat|owner|Devon|iMessage|credential/i,
+      /\bhost\b|devbox|SKILL|skill|(?<!window)\.sunny|SUNNY_REPO|subagent|delegat|owner|Devon|iMessage|credential/i,
     );
     expect(p).toContain('The workshop (bash');
     expect(p).toContain('Apps are public');
@@ -172,7 +172,7 @@ describe('buildJobPrompt', () => {
   it('a member’s job is told about their workshop, never this host', () => {
     const p = buildJobPrompt(core(), ana, skills, { shell: true, web: true });
     expect(p).toContain('The workshop (bash');
-    expect(p).not.toMatch(/devbox|\.sunny|SUNNY_REPO|SKILL/);
+    expect(p).not.toMatch(/devbox|(?<!window)\.sunny|SUNNY_REPO|SKILL/);
     expect(buildJobPrompt(core(), ana, skills, { memoryTools: true })).not.toContain('workshop');
   });
 

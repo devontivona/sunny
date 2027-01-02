@@ -9,6 +9,7 @@ import type { Db } from '../db/client.js';
 import {
   accountIdentities,
   accounts,
+  appFavorites,
   appShares,
   apps,
   families,
@@ -484,6 +485,24 @@ export async function shareApp(
   changed(deps, membersOf(deps, familyId));
 }
 
+/** Keep an app at the top of this person's list, whoever's it is. */
+export async function setFavorite(
+  deps: FamilyDeps,
+  actor: Account,
+  appId: string,
+  favorite: boolean,
+): Promise<void> {
+  const row = { appId, accountId: actor.id };
+  if (!favorite)
+    await deps.db
+      .delete(appFavorites)
+      .where(and(eq(appFavorites.appId, appId), eq(appFavorites.accountId, actor.id)));
+  else if ((await appsFor(deps, actor)).some((a) => a.app.id === appId))
+    await deps.db.insert(appFavorites).values(row).onConflictDoNothing();
+  else throw new FamilyError(404, 'That app isn’t on your list.');
+  changed(deps, [actor.id]);
+}
+
 /** Change or remove someone's app, then tell everyone who has it in their list. */
 export async function tellingWhoSees<T>(
   deps: FamilyDeps,
@@ -509,6 +528,8 @@ export interface SeenApp {
   familyIds: string[];
   /** Null for their own. */
   owner: Account | null;
+  /** Kept at the top by the person looking. */
+  favorite: boolean;
 }
 
 /** Their own apps, then the ones shared with them. */
@@ -534,14 +555,26 @@ export async function appsFor({ db, config }: FamilyDeps, viewer: Account): Prom
         )
         .orderBy(sql`lower(${apps.name})`, asc(apps.id))
     : [];
-  const seen = new Map<string, SeenApp>(
-    own.map((app) => [app.id, { app, familyIds: [], owner: null }]),
+  const favorites = new Set(
+    (
+      await db
+        .select({ id: appFavorites.appId })
+        .from(appFavorites)
+        .where(eq(appFavorites.accountId, viewer.id))
+    ).map((f) => f.id),
   );
+  const entryFor = (app: AppRow, owner: Account | null): SeenApp => ({
+    app,
+    familyIds: [],
+    owner,
+    favorite: favorites.has(app.id),
+  });
+  const seen = new Map<string, SeenApp>(own.map((app) => [app.id, entryFor(app, null)]));
   for (const { app, familyId, sharedBy } of shares) {
     const owner = people.byId(sharedBy);
     // Shared by someone who is no longer in the family: as if it never was.
     if (!owner || !mine.some((f) => f.id === familyId && f.memberIds.includes(sharedBy))) continue;
-    const entry = seen.get(app.id) ?? { app, familyIds: [], owner };
+    const entry = seen.get(app.id) ?? entryFor(app, owner);
     entry.familyIds.push(familyId);
     seen.set(app.id, entry);
   }

@@ -204,6 +204,13 @@
       "when": 1798858366868,
       "tag": "0028_app_box_id",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798871589990,
+      "tag": "0029_app_favorites",
+      "breakpoints": true
     }
   ]
 }

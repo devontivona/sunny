@@ -12,6 +12,7 @@ import {
   appDevices,
   appMedia,
   appMessages,
+  appFavorites,
   apps,
   appShares,
   callbackEndpoints,
@@ -241,6 +242,7 @@ async function erase(deps: EraseDeps, accountId: string): Promise<number> {
       .where(inArray(outboundStatusEvents.messageHandle, handles));
   await db.delete(outboundDeliveries).where(inArray(outboundDeliveries.threadId, threads));
   await db.delete(tasks).where(eq(tasks.person, accountId));
+  await db.delete(appFavorites).where(eq(appFavorites.accountId, accountId));
   await db.delete(appShares).where(eq(appShares.sharedBy, accountId));
   await db.delete(apps).where(eq(apps.person, accountId));
   await eraseAccountMemory(config, accountId);
