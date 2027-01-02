@@ -125,12 +125,14 @@ export const OWNER_AUTHORITY: Authority = [
   'web',
 ];
 
-/** A member's private chat. Nothing here reaches the host, and nothing derived from it can. */
+/** A member's private chat. Nothing here reaches the host, and nothing derived from it can: `mcp` is
+ *  servers of their own, on the public internet. */
 export const MEMBER_AUTHORITY: Authority = [
   'memory_read',
   'memory_write',
   'runs_read',
   'schedule',
+  'mcp',
   'web',
 ];
 

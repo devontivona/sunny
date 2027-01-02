@@ -6,6 +6,7 @@ import { buildTools, runConversation } from '../../workflows/conversation.js';
 import { runScheduledJob } from '../../workflows/scheduledJob.js';
 import {
   bashStep,
+  credentialManageStep,
   fileReadStep,
   grantTools,
   memoryWriteStep,
@@ -15,6 +16,8 @@ import {
 import { appThreadId, signUp, type Account } from '../../src/accounts/index.js';
 import { authorityNow, HOST_GRANTS, OWNER_AUTHORITY } from '../../src/agent/audience.js';
 import { scheduleRuns, schedules } from '../../src/db/schema.js';
+import { configFor } from '../../src/accounts/directory.js';
+import { listMcpServers, registerMcpServer } from '../../src/mcp/registry.js';
 import { memoryPaths } from '../../src/memory/index.js';
 import { listSchedules } from '../../src/scheduler/index.js';
 import { makeChannelEvent } from '../factories.js';
@@ -34,6 +37,7 @@ const MEMBER_TOOLS = [
   'cancel_run',
   'family',
   'list_runs',
+  'mcp_manage',
   'memory_write',
   'message',
   'read_topic',
@@ -151,6 +155,24 @@ describe('a member’s run', () => {
     expect(prompts.at(-1)).toContain('right now: nobody');
   });
 
+  it('manages only its own MCP servers, and none on this network', async () => {
+    await setup();
+    const { runtimeDir } = ctx.config;
+    await registerMcpServer(runtimeDir, 'home', { url: 'http://home.test/mcp' });
+    const prompts = await turn(
+      call('mcp_manage', { action: 'list' }),
+      call('mcp_manage', { action: 'remove', name: 'home' }),
+      call('mcp_manage', { action: 'add', name: 'ha', url: 'http://127.0.0.1:8123/mcp' }),
+      call('mcp_manage', { action: 'add', name: 'ha', url: 'https://127.0.0.1:8123/mcp' }),
+      { type: 'text', text: 'No.' },
+    );
+    expect(prompts.at(-1)).toContain('no MCP servers registered');
+    expect(prompts.at(-1)).toContain('must start with https');
+    expect(prompts.at(-1)).toContain('not on the public internet');
+    expect(listMcpServers(runtimeDir).map((s) => s.name)).toEqual(['home']);
+    expect(listMcpServers(configFor(ctx.config, ada).runtimeDir)).toEqual([]);
+  });
+
   it('remembers and schedules only for itself', async () => {
     await setup();
     const once = { kind: 'once', spec: '2099-01-01T00:00:00.000Z', prompt: 'p' };
@@ -171,6 +193,7 @@ describe('a member’s run', () => {
     expect(mine).toHaveLength(1);
     expect(mine[0]).toMatchObject({ accountId: ada.id, timezone: ada.timezone });
     expect([...mine[0]!.authority!].sort()).toEqual([
+      'mcp',
       'memory_read',
       'memory_write',
       'runs_read',
@@ -234,6 +257,7 @@ describe('a member’s run', () => {
       expect(await taskListStep({}, ref)).toMatch(/^ERROR/);
     }
     const member = { accountId: ada.id };
+    expect(await credentialManageStep({ action: 'list' }, member)).toMatch(/only an owner/);
     expect(await bashStep({ command: `touch ${proof}` }, member)).toMatch(/only an owner/);
     expect(await fileReadStep({ path: '/etc/hostname' }, member)).toMatch(/only an owner/);
     expect(existsSync(proof)).toBe(false);

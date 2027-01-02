@@ -9,6 +9,8 @@ import {
  *  `@ai-sdk/mcp` doesn't export the type by name, so derive it from `MCPClientConfig`. */
 type MCPTransportConfig = Extract<MCPClientConfig['transport'], { type: string }>;
 import { resolveByName, type CredentialResolver } from '../credentials/index.js';
+import { isMemberHome } from '../config/index.js';
+import { publicRequest } from '../net/publicFetch.js';
 import type { McpServerEntry } from './registry.js';
 import { SunnyOAuthProvider, type OAuthConsentDriver } from './oauth.js';
 
@@ -48,6 +50,12 @@ export class McpAuthorizationRequired extends Error {
   }
 }
 
+/** How to reach the servers registered in this home. A member's may only be on the public internet: this
+ *  host can reach databases and Home Assistant, and they can't. */
+export function fetchFor(runtimeDir: string): typeof globalThis.fetch {
+  return isMemberHome(runtimeDir) ? publicRequest : globalThis.fetch;
+}
+
 /** Build the transport config for a server, resolving header auth by name (D-MCP4)
  *  and attaching the OAuth provider for `oauth` servers (D-MCP5). The resolved bearer
  *  value lives only in this object's `headers`, never in anything returned to the model. */
@@ -61,9 +69,13 @@ export async function buildTransport(
     url: entry.url,
     // SSRF hardening (D-MCP3): never follow a redirect from a server we don't control.
     redirect: 'error',
+    ...(isMemberHome(deps.runtimeDir) ? { fetch: fetchFor(deps.runtimeDir) } : {}),
   };
 
   if (entry.auth?.kind === 'header') {
+    // The vault is the owners'.
+    if (isMemberHome(deps.runtimeDir))
+      throw new Error('servers that need a saved key are not available');
     if (!deps.resolver) {
       throw new Error(
         `MCP server "${name}" needs the credential "${entry.auth.credential}", but no ` +
@@ -154,7 +166,11 @@ export type McpAuthDetection =
 
 const WELL_KNOWN_PRM = '/.well-known/oauth-protected-resource';
 
-export async function detectMcpAuth(url: string, timeoutMs = 10_000): Promise<McpAuthDetection> {
+export async function detectMcpAuth(
+  url: string,
+  timeoutMs = 10_000,
+  fetch: typeof globalThis.fetch = globalThis.fetch,
+): Promise<McpAuthDetection> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -184,7 +200,7 @@ export async function detectMcpAuth(url: string, timeoutMs = 10_000): Promise<Mc
     );
 
     for (const metaUrl of candidates) {
-      const servers = await fetchAuthorizationServers(metaUrl, ctrl.signal);
+      const servers = await fetchAuthorizationServers(metaUrl, ctrl.signal, fetch);
       if (servers) {
         return { scheme: 'oauth', authorizationServers: servers, resourceMetadata: metaUrl };
       }
@@ -221,6 +237,7 @@ function originOf(url: string): string {
 async function fetchAuthorizationServers(
   metaUrl: string,
   signal: AbortSignal,
+  fetch: typeof globalThis.fetch,
 ): Promise<string[] | null> {
   try {
     const r = await fetch(metaUrl, {

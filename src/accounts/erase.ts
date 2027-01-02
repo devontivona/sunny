@@ -1,8 +1,8 @@
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { asAppGateway } from '../app-channel/gateway.js';
 import { appMediaPath, posterPath } from '../app-channel/media.js';
-import type { SunnyConfig } from '../config/index.js';
+import { registryFile, type SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
 import {
   accessRequests,
@@ -35,6 +35,7 @@ import { logger } from '../logger.js';
 import { eraseAccountMemory } from '../memory/index.js';
 import type { FileScheduleRegistry } from '../scheduler/index.js';
 import { ERASED_PERSON } from '../spend/person.js';
+import { commitState } from '../state/index.js';
 import { workflowHistory, type RunInput, type WorkflowHistory } from '../workflow/history.js';
 import { accountSlug } from './directory.js';
 import { refreshAccounts } from './index.js';
@@ -236,6 +237,13 @@ async function erase(deps: EraseDeps, accountId: string): Promise<number> {
     recursive: true,
     force: true,
   });
+
+  // Their services: the sign-ins went with the directory above, the list is in the state repo.
+  const registries = registryFile(`${config.runtimeDir}/accounts/${accountSlug(accountId)}`, '');
+  if (existsSync(registries.path)) {
+    rmSync(registries.path, { recursive: true, force: true });
+    await commitState(config.runtimeDir, 'accounts: erase', [registries.inState]);
+  }
 
   await leaveFamilies(deps, accountId, phones);
 

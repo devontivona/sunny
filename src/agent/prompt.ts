@@ -53,8 +53,9 @@ function peopleSection({ name, role, group }: PromptFor): string[] {
     ...(role === 'member'
       ? [
           `- You can talk things through, remember, keep tasks, set reminders, look things up on the`,
-          `  web, and work with photos sent here. You can't run programs, open accounts, or build`,
-          `  apps for ${name}. When something needs that, say so plainly and offer what you can do.`,
+          `  web, and work with photos sent here. You can also connect ${name}'s own outside services`,
+          `  (MCP servers) with mcp_manage, and then use them. You can't run programs, open accounts, or`,
+          `  build apps for ${name}. When something needs that, say so plainly and offer what you can do.`,
         ]
       : []),
   ];

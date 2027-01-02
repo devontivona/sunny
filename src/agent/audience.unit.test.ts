@@ -63,6 +63,7 @@ describe('authority attenuation', () => {
       'memory_read',
       'runs_read',
       'memory_write',
+      'mcp',
       'web',
     ]);
     expect(attenuate(HOST_GRANTS, OWNER_AUTHORITY)).toEqual(HOST_GRANTS);
@@ -70,6 +71,7 @@ describe('authority attenuation', () => {
 
   it('a member holds nothing that reaches the host', () => {
     expect([...MEMBER_AUTHORITY].sort()).toEqual([
+      'mcp', // servers of their own, on the public internet only
       'memory_read',
       'memory_write',
       'runs_read',

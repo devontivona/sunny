@@ -190,7 +190,8 @@ Everyone who uses Sunny has an account (`src/accounts/`, tables `accounts`, `acc
 `thread_accounts`) and a role. **Owners** are the people in `config.json`; **members** sign up in the
 app. Chats, history search, compaction, memory, tasks, apps, schedules, runs, media, push devices,
 and time zone are private to one account, and that holds between two owners too. Owners share one
-credential registry and one set of MCP servers (`configFor`); members have neither.
+credential registry and one set of MCP servers (`configFor`). Each member can connect MCP servers of
+their own, which nobody else's Sunny can use; members have no credentials.
 
 - Every run names its account. `scopeOf` / `accountOf` turn that into the account or throw
   `NoAccountError`; nothing falls back to the owner. Every tool step looks it up again.
@@ -260,7 +261,7 @@ attenuation: a spawned run never exceeds its creator, and never holds the spawn 
 | `bash` → bash (+ credential injection)                 | ❌                  | ❌          | ✅         | ❌                | ✅            |
 | `file_write` → file_write, file_edit                   | ❌                  | ❌          | ✅         | ❌                | ✅            |
 | `credentials` → credential_manage                      | ❌                  | ❌          | ✅         | ❌                | ✅            |
-| `mcp` → mcp_manage + live MCP tools                    | ❌                  | ❌          | ✅         | ❌                | ✅            |
+| `mcp` → mcp_manage + live MCP tools ⁵                  | ❌                  | ✅          | ✅         | ❌                | ✅            |
 | `web` → web_search, web_fetch ³                        | ❌                  | ✅          | ✅         | ❌                | ✅            |
 | `schedule` → schedule_create, cancel_run               | ❌                  | ✅          | ✅         | never ²           | never ²       |
 | `dream` → dream_digest, dream_compact, dream_advance ⁴ | ❌                  | ❌          | ❌         | ❌                | ❌            |
@@ -275,6 +276,9 @@ delegate.
 through `fetchPublic` in `src/net/publicFetch.ts`, never plain `fetch`. `readonly` runs don't get it:
 they read untrusted text next to private data, and a fetched address can carry that data out.
 ⁴ The builtin dreaming schedule only.
+⁵ A member's servers must use https, be on the public internet (`fetchFor` in `src/mcp/connect.ts`) and
+need no saved key: the vault is the owners'. The sign-in callback asks a person to confirm whose Sunny
+they are connecting.
 
 What a stored schedule may do is checked again when it fires (`authorityNow`), against what its
 account's role allows then.

@@ -23,7 +23,9 @@ import { defaultRedactor } from '../../../../src/observability/redact.js';
 import { messages } from '../../../../src/db/schema.js';
 import { logger } from '../../../../src/logger.js';
 import { DashboardData } from '../../../../src/dashboard/data.js';
-import { getMcpServer } from '../../../../src/mcp/registry.js';
+import { accountName, accountsOf, configFor } from '../../../../src/accounts/directory.js';
+import { fetchFor } from '../../../../src/mcp/connect.js';
+import { getMcpServer, serverHost } from '../../../../src/mcp/registry.js';
 import { SunnyOAuthProvider, findOAuthServerByState } from '../../../../src/mcp/oauth.js';
 import {
   contentTypeForName,
@@ -261,7 +263,7 @@ export default defineEventHandler(async (event) => {
   // match the in-flight `state` to a registered server and complete the token exchange
   // (tokens are saved to the OAuth store, never surfaced). This is the completion half
   // of consent — `mcp_manage` initiates it (surfaces the consent link).
-  if (path === 'mcp/oauth/callback' && method === 'GET') {
+  if (path === 'mcp/oauth/callback' && (method === 'GET' || method === 'POST')) {
     setResponseHeader(event, 'content-type', 'text/html; charset=utf-8');
     const code = String(query.code ?? '');
     const state = String(query.state ?? '');
@@ -269,13 +271,23 @@ export default defineEventHandler(async (event) => {
       setResponseStatus(event, 400);
       return approvalPage('Missing authorization code or state.', false);
     }
-    const { runtimeDir } = config;
+    // Owners share one set of servers; each member has their own.
+    const members = accountsOf(config)
+      .all()
+      .filter((a) => a.role === 'member');
+    const member = members.find((a) =>
+      findOAuthServerByState(configFor(config, a).runtimeDir, state),
+    );
+    const { runtimeDir } = member ? configFor(config, member) : config;
     const serverName = findOAuthServerByState(runtimeDir, state);
     const entry = serverName ? getMcpServer(runtimeDir, serverName) : undefined;
     if (!serverName || !entry) {
       setResponseStatus(event, 400);
       return approvalPage('Unknown or expired authorization request (state mismatch).', false);
     }
+    // Anyone can be sent a sign-in link, so whoever followed it sees whose Sunny gets their account.
+    if (member && method === 'GET')
+      return connectConfirmPage(accountName(member), serverHost(entry.url));
     try {
       const provider = new SunnyOAuthProvider({
         runtimeDir,
@@ -286,6 +298,7 @@ export default defineEventHandler(async (event) => {
         serverUrl: entry.url,
         authorizationCode: code,
         callbackState: state,
+        fetchFn: fetchFor(runtimeDir),
       });
       log.info('mcp oauth callback completed', { serverName });
       return approvalPage(
@@ -676,6 +689,17 @@ function approvalPage(message: string, ok: boolean): string {
 body{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0d1117;color:#e6edf3;font-family:ui-monospace,"JetBrains Mono","Fira Code",monospace;font-size:15px;line-height:24px}
 .wrap{max-width:480px}.m{font-weight:700;letter-spacing:.2em;margin-bottom:12px}.t{color:${color}}</style></head>
 <body><div class="wrap"><div class="m">サニー</div><div class="t">${escapeHtml(message)}</div></div></body></html>`;
+}
+
+/** Posts back to the address it was opened at, which holds the one-time code. */
+function connectConfirmPage(name: string, host: string): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="same-origin"><title>Sunny</title>
+<style>body{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;background:#0d1117;color:#e6edf3;font:16px/24px system-ui,sans-serif}
+.wrap{max-width:420px}button{font:inherit;font-weight:600;color:#0d1117;background:#3fb950;border:0;border-radius:8px;padding:12px 20px;margin-top:16px;cursor:pointer}
+.h{color:#8b949e;margin-top:16px}</style></head>
+<body><div class="wrap"><div>Connect the account you just signed in to at ${escapeHtml(host)} to <b>${escapeHtml(name)}</b>’s Sunny?</div>
+<form method="POST"><button type="submit">Connect</button></form>
+<div class="h">${escapeHtml(name)}’s Sunny will be able to use that account. If someone else sent you this link, close this page.</div></div></body></html>`;
 }
 
 /**
