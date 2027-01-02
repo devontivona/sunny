@@ -327,7 +327,7 @@ describe('photos from the chat', () => {
     const lines = said.split('\n');
     expect(lines[0]).toContain('copied to /root/apps/party/');
     for (const line of lines.slice(1, 4))
-      expect(line).toContain('NOT COPIED, there is no such photo');
+      expect(line).toContain('NOT COPIED, no photo in this chat has that name');
     expect(lines[4]).toContain("NOT COPIED, it isn't a photo");
     const saved = [...disk(ada)!].filter(([p]) => p.startsWith('/root/apps/party/'));
     expect(saved).toHaveLength(1);

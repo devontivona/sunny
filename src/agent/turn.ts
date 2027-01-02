@@ -300,9 +300,15 @@ export function resolveInboundMediaParts(
     if (!ref) continue;
     const fileName = opts.fileName ?? ((p: string) => p);
     const atCap = inlined >= maxCount;
-    out.push(attachmentToPart(ref, { read, prepare, maxBytes, atCap, fileName }));
-    if (out[out.length - 1]?.type === 'file') inlined++;
-    else if (ref.kind === 'video' && ref.path && inlined < maxCount) {
+    const shown = attachmentToPart(ref, { read, prepare, maxBytes, atCap, fileName });
+    if (shown.type === 'file') {
+      inlined++;
+      // Without host paths, its name is the only way to send it on or copy it (`photo_copy`).
+      const name = ref.path && fileName(ref.path);
+      if (name?.startsWith('media:')) out.push(note(`[${name}:]`));
+    }
+    out.push(shown);
+    if (shown.type !== 'file' && ref.kind === 'video' && ref.path && inlined < maxCount) {
       // A video itself stays a note; its contact sheet, when the channel made one, is viewable.
       try {
         const sheet = filePart('image/jpeg', `${ref.name} frames`, read(videoSheetPath(ref.path)));

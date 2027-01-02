@@ -145,7 +145,10 @@ export async function photosToWorkshop(
     const id = MEDIA_REF.exec(name.trim())?.[1];
     const own = id ? await ownMediaPath(db, config, account.id, id) : null;
     const photo = own && (await photoForWeb(own));
-    if (!id || !own) lines.push(`${name}: NOT COPIED, there is no such photo in this chat.`);
+    if (!id || !own)
+      lines.push(
+        `${name}: NOT COPIED, no photo in this chat has that name. Use the media:… name just before it.`,
+      );
     else if (!photo)
       lines.push(`${name}: NOT COPIED, it isn't a photo that can be used on a page.`);
     else {
