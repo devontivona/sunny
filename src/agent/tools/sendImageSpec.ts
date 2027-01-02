@@ -86,16 +86,20 @@ export const SEND_IMAGE_SPEC = {
   toModelOutput: sendImageToModelOutput,
 } as const;
 
-/** For people with no reach into this host: it takes their own media or a public link. */
+/** For people with no reach into this host: their own media, their own sandbox, or a public link. */
 export const MEMBER_SEND_IMAGE_SPEC = {
   ...SEND_IMAGE_SPEC,
   description:
     'Send ONE image in this conversation: a photo already in it, by the media:… name shown next ' +
-    'to it, or a public link that points directly at an image. An optional short caption rides ' +
+    'to it, an image file you made in the workshop, by its full path, or a public link that points ' +
+    'directly at an image. An optional short caption rides ' +
     'along. Your reply text is still delivered separately, so do not repeat the caption there. ' +
     'Fails, sending nothing, if it is not an image. On success the result shows you what was sent.',
   inputSchema: z.object({
-    pathOrUrl: z.string().min(1).describe('A media:… name, or a direct public https link.'),
+    pathOrUrl: z
+      .string()
+      .min(1)
+      .describe('A media:… name, a full path in the workshop, or a direct public https link.'),
     caption: z.string().optional().describe('Optional short caption delivered with the image.'),
   }),
 } as const;

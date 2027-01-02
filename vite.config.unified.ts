@@ -47,7 +47,10 @@ export default defineConfig({
   server: {
     port: PORT,
     host: true,
-    allowedHosts: ['localhost', 'snny.ai', '.snny.ai'],
+    // Not '.snny.ai': the other names there are members' apps (src/net/guard.ts, which doesn't see
+    // the page itself in dev because Vite serves it).
+    allowedHosts: ['localhost', 'snny.ai', 'www.snny.ai'],
+    headers: { 'content-security-policy': "frame-ancestors 'none'" },
     ...(tunnelHmr ? { hmr: { protocol: 'wss', clientPort: 443 } } : {}),
   },
   // Belt for the nitro.externals suspenders: the Vite server build must also treat the

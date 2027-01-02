@@ -319,7 +319,9 @@ describe.each(PAIRS)('%s cannot reach what is %s’s:', (reader, owner) => {
     const send = (what: string) => sendableMedia(t.db, config, me().account, what);
     if (me().account.role === 'member') {
       for (const what of [mediaId, `media:${mediaId}`, mediaPath, `file://${mediaPath}`])
-        await expect(send(what)).rejects.toThrow(/not one of their photos/);
+        await expect(send(what)).rejects.toThrow(
+          /not one of their photos|Sandboxes are not running/,
+        );
       expect(await send(me().mediaId)).toBe(me().mediaPath);
     } else {
       // Owners' runs can read this host. What they can't do is name another's by its id.
@@ -414,12 +416,12 @@ describe('what owners share', () => {
 });
 
 describe('a member’s prompt', () => {
-  it('names no shell, host path, skill or other person', async () => {
+  it('names no host path, skill or other person', async () => {
     const text = JSON.stringify(
       assembleTurnInstructions(config, await promptInputs(t.db, config, all.Ada!.scope)),
     );
     expect(text).not.toContain(config.runtimeDir);
-    expect(text).not.toMatch(/\bbash\b|skill:|Devon|Kate|Bo\b/);
+    expect(text).not.toMatch(/~\/\.sunny|SUNNY_REPO|skill:|Devon|Kate|Bo\b/);
   });
 });
 

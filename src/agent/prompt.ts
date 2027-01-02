@@ -53,8 +53,9 @@ function peopleSection({ name, role, group }: PromptFor): string[] {
     ...(role === 'member'
       ? [
           `- You can talk things through, remember, keep tasks, set reminders, look things up on the`,
-          `  web, and work with photos sent here. You can't run programs, open accounts, or build`,
-          `  apps for ${name}. When something needs that, say so plainly and offer what you can do.`,
+          `  web, work with photos sent here, and make things in the workshop: programs, files, and`,
+          `  apps ${name} can open and share. You can't get into ${name}'s other accounts, like email or`,
+          `  a calendar. When something needs that, say so plainly and offer what you can do.`,
         ]
       : []),
   ];
@@ -284,6 +285,36 @@ function appsSection(): string[] {
   ];
 }
 
+/** A member's own sandbox, and how to put something made in it online. For chats and scheduled runs. */
+function workshopSection(name: string): string[] {
+  return [
+    `The workshop (bash, file_read, file_write, file_edit, view_image): a Linux computer for ${name}`,
+    `alone. Use it whenever running something beats guessing: sums over real data, files, charts.`,
+    `- It sleeps when idle and keeps its files. ${name} can't see into it, so never send a file path:`,
+    `  send an image with send_image, and publish anything else they should open.`,
+    `- Photos sent in the chat can't be put in it yet. If an app needs one, say so.`,
+    `Apps (app_list, app_publish, app_write): what you've built for ${name}, opened from the Apps tab.`,
+    `- They ask for one (a message starting "New app:" comes from that tab) → build it, publish it,`,
+    `  check it, and send the link. Ask first only if you can't make a good first version without the`,
+    `  answer. Don't mention folders, servers or commands; talk about what it does.`,
+    `- Each app gets its own folder, ~/apps/<name>. Start simple: one index.html, no build step, unless`,
+    `  it needs more. It is used mostly on a phone, so make it fit one and look finished.`,
+    `- Plain pages can keep things only on the phone they're opened on. To remember things for`,
+    `  everyone, or between devices, write a small server and pass start. It listens on 0.0.0.0 and`,
+    `  $PORT, and keeps its data in $DATA_DIR: everything else is replaced at each publish.`,
+    `- Try a server before publishing, all in one command: (cd ~/apps/<name> && DATA_DIR=$(mktemp -d)`,
+    `  PORT=3000 exec timeout 30 node server.js) >/tmp/log 2>&1 & then sleep 1 and curl it. Without the`,
+    `  brackets and the log file, the command hangs. After publishing, web_fetch the address once.`,
+    `- Apps are public: anyone with the link can open one, and there is no sign-in. Say so when you`,
+    `  first publish one. Before putting anything private in one, tell ${name} that and ask. Never`,
+    `  put a password or key in one, and don't make one that poses as a company or collects passwords.`,
+    `- Before changing one, read its notes with app_list(id). Change the source in ~/apps, then`,
+    `  app_publish with its app_id. Keep the notes true.`,
+    `- An app sleeps when nobody is using it and wakes when opened, so it can't do things on a timer.`,
+    `  For that, use a schedule.`,
+  ];
+}
+
 /** The SKILLS index block (or '' when there are no skills). Shared verbatim by the
  *  interactive turn and any run that can read a skill's SKILL.md (i.e. has file_read). */
 function skillsBlock(skillsIndex: string): string {
@@ -352,7 +383,8 @@ export function buildSystemPrompt(
     ...memorySection(who),
     ``,
     ...tasksSection(role),
-    ...(owner ? [``, ...appsSection()] : []),
+    ``,
+    ...(owner ? appsSection() : workshopSection(name)),
   ].join('\n');
   return withSkills(`${base}\n\n${memoryCoreBlock(core)}`, who, skillsIndex);
 }
@@ -374,8 +406,8 @@ export interface JobPromptOptions {
   reader?: string;
   /** The run has the memory tools (memory_write/read_topic/recall_history). */
   memoryTools?: boolean;
-  /** The run has the host tools (bash/file_read) — and so can act on skills. */
-  hostTools?: boolean;
+  /** The run has a shell and files: on this host for an owner, in their sandbox for a member. */
+  shell?: boolean;
   /** The run has web_search and web_fetch. */
   web?: boolean;
 }
@@ -404,7 +436,13 @@ export function buildJobPrompt(
     ``,
   ];
 
-  if (opts.hostTools) {
+  if (opts.shell && who.role === 'member') {
+    lines.push(
+      ...workshopSection(name),
+      `NEVER write a tool call as text. Only real tool calls do anything.`,
+      ``,
+    );
+  } else if (opts.shell) {
     lines.push(
       `You have real tools — USE them, do not describe using them:`,
       `- bash: your universal tool. Run CLIs, host a site (the devbox CLI), inspect the`,

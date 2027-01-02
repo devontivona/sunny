@@ -83,7 +83,8 @@ npm run doctor
 #      "family": [{ "name": "Kate", "identities": ["+17195551234"] }]
 #    Each owner has their own chats, memory, tasks and schedules; owners share credentials
 #    and MCP servers.
-#    Everyone else is a member: they use the app, and nothing they do reaches this host.
+#    Everyone else is a member: they use the app, and their shell, files and apps are in a
+#    sandbox of their own, never on this host.
 #    See "Accounts" below. A group thread is answered only when EVERYONE in it is an owner.
 
 # 5. (Observability) Stand up self-hosted Langfuse — Sunny's trace backend (D-OB7)
@@ -112,6 +113,17 @@ devbox add langfuse -d "$PWD/deploy/langfuse" -c "PATH=/snap/bin:/usr/bin:/bin d
   `allowedHosts` (in `vite.config.unified.ts`). To run a second instance against the shared
   Postgres (e.g. a staged cutover), isolate its Nitro `buildDir` and set
   `SUNNY_DISABLE_SCHEDULER=1` so only one fires schedules.
+- **Friends' sandboxes (`sunny-boxes`):** members' shells, files and published apps run in small
+  virtual machines owned by a separate service (`src/boxes/`, contract in
+  `openspec/changes/friend-sandboxes/design.md`). Sunny asks for everything over a unix socket,
+  `~/.sunny/boxes/api.sock`; apps answer at `https://<name>.snny.ai` through a listener on
+  `127.0.0.1:8790`. Needs `/dev/kvm`. Without the service Sunny runs on and those tools say so.
+  ```bash
+  scripts/setup-boxes-service.sh            # install + enable; prints what this host still needs
+  systemctl --user restart sunny-boxes      # deploy: sandboxes sleep, and wake when next used
+  npm run cli -- boxes status               # also: stop, take-down, delete, backup, restore
+  npm run test:boxes                        # the real thing, in a throwaway home; skips without KVM
+  ```
 - **Sendblue (manual, per host):** inbound iMessage only works once this host is reachable at
   a public HTTPS URL (devbox + Cloudflare tunnel here). Set the Sendblue project's **Receive**
   (inbound) webhook to `<DASHBOARD_PUBLIC_URL>/webhooks/sendblue` (this host:
@@ -160,6 +172,24 @@ retained scratch) + keyword search, schedules & run history, and activity/health
   If it's **unset the dashboard is disabled** (default-deny) unless `DASHBOARD_DEV_OPEN=1`
   (local dev only — never on a tunnel-exposed host).
 
+### Sharing the domain with apps
+
+Members' apps live at `<name>.snny.ai`. Browsers treat those as the same site as `snny.ai`, so
+`SameSite` cookies don't keep their pages away from the dashboard. `src/net/guard.ts` does, in front of
+every request (`plugins/guard.ts`):
+
+- **Anything but a read** (GET, HEAD, OPTIONS) needs `Origin` to be exactly the address being asked, or
+  `Sec-Fetch-Site: same-origin`. New routes are covered by default. Exempt, by name in `EXEMPT`: the
+  Sendblue and Slack webhooks, the app's `/mobile/api/`, `/test/inbound` and the job queue. None of them
+  goes by a cookie.
+- **A GET that has an effect** has to check `isSameOrigin` itself, as `auth/status` does (it signs in an
+  approved browser). Exempt: `/cb/<token>` and `mcp/oauth/callback`, which a provider redirects to, and
+  which need a token nobody can guess. The approve link only shows a button. `/s/<hash>` has no effect.
+- **Hosts** under `snny.ai` other than `www` get a 421. The tunnel sends them to the boxes service
+  (`SUNNY_BOXES_PORT`), so one arriving here is a mistake.
+- **Cookies** are `__Host-`, which no other subdomain can set. On http://localhost they keep their plain
+  names. No page can be framed, and no response allows another origin to read it.
+
 ## Signing in to the app
 
 People sign in, or sign up, by typing their phone number and the code Sunny texts them
@@ -192,6 +222,11 @@ app. Chats, history search, compaction, memory, tasks, apps, schedules, runs, me
 and time zone are private to one account, and that holds between two owners too. Owners share one
 credential registry and one set of MCP servers (`configFor`); members have neither.
 
+An owner's shell and file tools work on this host, and a member's in their own sandbox
+(`sunny-boxes`, above). `atWork` in `workflows/runShell.ts` is the one place that picks, by the
+account's role at each call, and it has no fallback: with the sandboxes down, a member gets an error.
+Members put what they build online with `app_publish`; anyone with the link can open it.
+
 - Every run names its account. `scopeOf` / `accountOf` turn that into the account or throw
   `NoAccountError`; nothing falls back to the owner. Every tool step looks it up again.
 - Queries and paths take the account: `store.recall(scope, …)`, `memoryPaths(config, scope)`,
@@ -211,7 +246,8 @@ credential registry and one set of MCP servers (`configFor`); members have neith
   `welcomed_at` and queues one turn in the same transaction. The hello has a fixed id, so it is sent
   at most once. If two tries of 15 seconds fail, Sunny says a plain hello instead.
 - **Deletion** (`src/accounts/erase.ts`, `DELETE account`, members only): signs the devices out, stops
-  runs and schedules, then erases. It picks up where it left off at startup and every 5 minutes. Add
+  runs and schedules, then erases. It picks up where it left off at startup and every 5 minutes. A member's
+  sandbox and apps go too, or are retried while `sunny-boxes` is down. Add
   a new private thing there and to `tests/erase.integration.test.ts`. After changing it, or the
   workflow packages, run `tests/workflow/erasePostgres.workflow.test.ts` too (its header says how). Git history of the state repo,
   backups and Langfuse traces keep what they already have.
@@ -255,10 +291,10 @@ attenuation: a spawned run never exceeds its creator, and never holds the spawn 
 | ------------------------------------------------------ | ------------------- | ----------- | ---------- | ----------------- | ------------- |
 | `memory_read` → read_topic, recall_history             | ✅                  | ✅          | ✅         | ✅                | ✅            |
 | `memory_write` → memory_write ¹                        | ✅                  | ✅          | ✅         | ❌                | ✅            |
-| `file_read` → file_read, view_image                    | ❌                  | ❌          | ✅         | ✅                | ✅            |
+| `file_read` → file_read, view_image                    | ❌                  | ✅ ⁵        | ✅         | ✅                | ✅            |
 | `runs_read` → list_runs                                | ❌                  | ✅          | ✅         | ✅                | ✅            |
-| `bash` → bash (+ credential injection)                 | ❌                  | ❌          | ✅         | ❌                | ✅            |
-| `file_write` → file_write, file_edit                   | ❌                  | ❌          | ✅         | ❌                | ✅            |
+| `bash` → bash (+ credential injection)                 | ❌                  | ✅ ⁵        | ✅         | ❌                | ✅            |
+| `file_write` → file_write, file_edit                   | ❌                  | ✅ ⁵        | ✅         | ❌                | ✅            |
 | `credentials` → credential_manage                      | ❌                  | ❌          | ✅         | ❌                | ✅            |
 | `mcp` → mcp_manage + live MCP tools                    | ❌                  | ❌          | ✅         | ❌                | ✅            |
 | `web` → web_search, web_fetch ³                        | ❌                  | ✅          | ✅         | ❌                | ✅            |
@@ -275,6 +311,7 @@ delegate.
 through `fetchPublic` in `src/net/publicFetch.ts`, never plain `fetch`. `readonly` runs don't get it:
 they read untrusted text next to private data, and a fetched address can carry that data out.
 ⁴ The builtin dreaming schedule only.
+⁵ In the member's own sandbox, never this host, with no credentials. `bash` also brings `app_publish`.
 
 What a stored schedule may do is checked again when it fires (`authorityNow`), against what its
 account's role allows then.

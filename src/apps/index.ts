@@ -18,6 +18,11 @@ export interface AppFields {
   notes?: string;
 }
 
+/** What only publishing may set. */
+interface Hosted {
+  boxId?: string;
+}
+
 const LIMITS = { name: 60, description: 200, url: 2000, emoji: 16, notes: 10_000 };
 
 function values(f: AppFields): AppFields {
@@ -59,7 +64,7 @@ export async function getApp(db: Db, person: string, id: string): Promise<AppRow
 export async function createApp(
   db: Db,
   person: string,
-  fields: AppFields & { name: string; url: string },
+  fields: AppFields & Hosted & { name: string; url: string },
 ): Promise<AppRow | null> {
   const id = randomBytes(4).toString('hex');
   const [row] = await db
@@ -74,11 +79,11 @@ export async function updateApp(
   db: Db,
   person: string,
   id: string,
-  fields: AppFields,
+  { boxId, ...fields }: AppFields & Hosted,
 ): Promise<AppRow | null> {
   const [row] = await db
     .update(apps)
-    .set({ ...values(fields), updatedAt: new Date() })
+    .set({ ...values(fields), ...(boxId ? { boxId } : {}), updatedAt: new Date() })
     .where(and(eq(apps.id, id), eq(apps.person, person)))
     .returning();
   return row ?? null;
