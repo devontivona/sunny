@@ -1,13 +1,16 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestDb, type TestDb } from '../../tests/db.js';
-import { rosterMemberOfThread } from '../agent/audience.js';
+import { makeConfig } from '../../tests/factories.js';
+import { accountOfThread, initAccounts } from '../accounts/index.js';
 import { resolveInboundMediaParts } from '../agent/turn.js';
-import type { SunnyConfig } from '../config/index.js';
 import { signSession } from '../dashboard/auth/session.js';
 import { AuthStore } from '../dashboard/auth/store.js';
 import { accessRequests, appDevices, messages } from '../db/schema.js';
@@ -21,12 +24,12 @@ import type { AppEvent } from './live.js';
 import { appPerson, OWNER_THREAD, parsePhone } from './people.js';
 import { appMediaPath, attachmentRef, finishMedia, newMediaPath, parseRange } from './media.js';
 
-const config = {
+const config = makeConfig({
   speechMode: 'direct',
   owner: { name: 'Devon', identities: ['+15550000001', 'U0OWNER'] },
   family: [{ name: 'Kate', identities: ['+1 (555) 000-0002'] }],
-} as SunnyConfig;
-const owner = appPerson(config, null)!;
+});
+const owner = appPerson(config, 'owner')!;
 const kate = appPerson(config, '+15550000002')!;
 
 let tdb: TestDb;
@@ -63,6 +66,7 @@ function newApp() {
 
 beforeEach(async () => {
   tdb = await createTestDb();
+  await initAccounts(tdb.db, config);
   dir = mkdtempSync(join(tmpdir(), 'sunny-app-'));
   push.mockClear();
   inbound.mockClear();
@@ -161,9 +165,9 @@ describe('conversation', () => {
     const devices = await tdb.db
       .insert(appDevices)
       .values([
-        { pushToken: 'watching' },
-        { pushToken: 'away' },
-        { pushToken: 'out', revoked: true },
+        { pushToken: 'watching', identity: 'owner' },
+        { pushToken: 'away', identity: 'owner' },
+        { pushToken: 'out', identity: 'owner', revoked: true },
       ])
       .returning();
     const stop = await app.follow(OWNER_THREAD, devices[0]!.id, 0, () => {});
@@ -184,8 +188,9 @@ describe('conversation', () => {
 describe('two people', () => {
   it('keeps their conversations, live events and notifications apart', async () => {
     await tdb.db.insert(appDevices).values([
-      { pushToken: 'devon' }, // paired before phones had an identity
-      { pushToken: 'kate', identity: kate.identity },
+      { pushToken: 'devon', identity: 'owner' },
+      { pushToken: 'nobody' },
+      { pushToken: 'kate', identity: kate.accountId },
       { pushToken: 'stranger', identity: '+15559999999' }, // no longer on the roster
     ]);
     const devonSaw: AppEvent[] = [];
@@ -202,7 +207,7 @@ describe('two people', () => {
     ]);
     await vi.waitFor(() => expect(push).toHaveBeenCalledWith(['kate'], 'shh'));
     expect(inbound).toHaveBeenCalledWith(
-      expect.objectContaining({ senderName: 'Kate', isOwner: false, senderRole: 'family' }),
+      expect.objectContaining({ senderName: 'Kate', isOwner: false, senderRole: 'owner' }),
     );
     await expect(app.receive(owner, { id: 'from-kate', text: 'x', media: [] })).rejects.toThrow(
       /another conversation/,
@@ -210,11 +215,11 @@ describe('two people', () => {
   });
 
   it('frames the thread as theirs, but relays texts to iMessage', async () => {
-    expect(rosterMemberOfThread(kate.threadId, config)?.name).toBe('Kate');
-    expect(rosterMemberOfThread(OWNER_THREAD, config)).toBeNull();
+    expect((await accountOfThread(tdb.db, config, kate.threadId))?.name).toBe('Kate');
+    expect((await accountOfThread(tdb.db, config, OWNER_THREAD))?.name).toBe('Devon');
     await app.receive(kate, { id: 'from-kate', text: 'hi', media: [] });
     const store = new ConversationStore(tdb.db, 30);
-    expect(await store.findDmThreadForSender(kate.identity)).toBeNull();
+    expect(await store.findDmThreadForSender(kate.accountId)).toBeNull();
   });
 
   it('resolves typed numbers against the roster', () => {
@@ -222,7 +227,7 @@ describe('two people', () => {
     expect(parsePhone('1 555 000 0002')).toBe('+15550000002');
     expect(parsePhone('+44 20 7946 0958')).toBe('+442079460958');
     expect(parsePhone('Kate')).toBeNull();
-    expect(appPerson(config, '+15550000001')).toMatchObject({ isOwner: true, name: 'Devon' });
+    expect(appPerson(config, '+15550000001')).toMatchObject({ role: 'owner', name: 'Devon' });
     expect(appPerson(config, '+15559999999')).toBeNull();
   });
 });
@@ -260,6 +265,32 @@ describe('media', () => {
       attachment: { pathOrUrl: bad, required: true },
     });
     expect(r.mediaError).toBeTruthy();
+    expect(await app.history(OWNER_THREAD, 10)).toEqual([]);
+  });
+
+  it('never lets what is being sent make this host open something else', async () => {
+    const hits: string[] = [];
+    const server = createServer((req, res) => {
+      hits.push(req.url!);
+      res.end('private');
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const here = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const real = join(dir, 'real.mp4');
+    makeVideo(real);
+    const playlist = join(dir, 'list.mp4');
+    writeFileSync(playlist, `#EXTM3U\n#EXTINF:2,\n${here}/segment\n#EXTINF:2,\n${real}\n`);
+    const concat = join(dir, 'concat.mp4');
+    writeFileSync(concat, `ffconcat version 1.0\nfile ${real}\n`);
+    for (const pathOrUrl of [`${here}/a.png`, 'http://[::1]/a.png', playlist, concat]) {
+      const r = await app.send(OWNER_THREAD, {
+        text: '',
+        attachment: { pathOrUrl, required: true },
+      });
+      expect(r.mediaError, pathOrUrl).toBeTruthy();
+    }
+    server.close();
+    expect(hits).toEqual([]);
     expect(await app.history(OWNER_THREAD, 10)).toEqual([]);
   });
 
@@ -386,7 +417,7 @@ describe('pairing', () => {
 
   it('needs approval, then issues one working token', async () => {
     const auth = new AppAuth(tdb.db, secret);
-    const { pairToken, code } = await auth.begin('iPhone Duo', kate.identity);
+    const { pairToken, code } = await auth.begin('iPhone Duo', kate.accountId);
     expect(code).toMatch(/^\d{4}$/);
     expect(await auth.poll(pairToken)).toEqual({ state: 'pending' });
     const [req] = await tdb.db.select().from(accessRequests);
@@ -396,7 +427,7 @@ describe('pairing', () => {
     expect(await auth.poll(pairToken)).toEqual({ state: 'expired' });
 
     const device = await auth.device(`Bearer ${ok.token}`);
-    expect(device).toMatchObject({ deviceHint: 'iPhone Duo', identity: kate.identity });
+    expect(device).toMatchObject({ deviceHint: 'iPhone Duo', identity: kate.accountId });
     await auth.update(device!.id, { revoked: true });
     expect(await auth.device(`Bearer ${ok.token}`)).toBeNull();
   });
@@ -404,7 +435,7 @@ describe('pairing', () => {
   it('never lets an app approval open the dashboard, or the reverse', async () => {
     const auth = new AppAuth(tdb.db, secret);
     const requests = new AuthStore(tdb.db);
-    await auth.begin('iPhone', kate.identity);
+    await auth.begin('iPhone', kate.accountId);
     const [appRequest] = await tdb.db.select().from(accessRequests);
     await requests.approveRequest(appRequest!.id);
     expect(await requests.getDashboardRequest(appRequest!.id)).toBeNull();

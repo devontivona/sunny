@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { stateDir } from '../config/index.js';
+import { registryFile } from '../config/index.js';
 import { logger } from '../logger.js';
 import { sanitizeSlug } from '../slug.js';
 import { commitState } from '../state/index.js';
@@ -73,7 +73,7 @@ export type McpRegistry = Record<string, McpServerEntry>;
  *  knowledge (URLs, names, purposes — never secrets; OAuth tokens stay machine-local
  *  under mcp-oauth/), so it restores on a fresh host with the rest of the state clone. */
 export function mcpRegistryPath(runtimeDir: string): string {
-  return join(stateDir(runtimeDir), 'mcp.json');
+  return registryFile(runtimeDir, 'mcp.json').path;
 }
 
 /** Pre-portability location (`~/.sunny/mcp.json`, machine-local). Moved into the
@@ -164,7 +164,8 @@ function writeRegistry(runtimeDir: string, registry: McpRegistry): void {
   writeFileSync(tmp, `${JSON.stringify(registry, null, 2)}\n`, { mode: 0o644 });
   renameSync(tmp, file);
   // Registry writes are state writes (runtime-home): commit-on-write, push batched.
-  void commitState(runtimeDir, 'mcp: update registry', ['mcp.json']);
+  const { runtimeDir: root, inState } = registryFile(runtimeDir, 'mcp.json');
+  void commitState(root, 'mcp: update registry', [inState]);
 }
 
 const HTTP_URL_RE = /^https?:\/\/[^/\s]+/i;

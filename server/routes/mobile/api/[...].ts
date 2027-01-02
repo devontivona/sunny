@@ -6,7 +6,11 @@ import type { ReadableStream as NodeWebStream } from 'node:stream/web';
 import { createEventStream, defineEventHandler, getRequestIP, type H3Event } from 'nitro/h3';
 import { AppAuth } from '../../../../src/app-channel/auth.js';
 import { asAppGateway } from '../../../../src/app-channel/gateway.js';
+import { accountsOf, OWNER_ACCOUNT_ID } from '../../../../src/accounts/directory.js';
+import { deleteAccount } from '../../../../src/accounts/erase.js';
+import { noRoomFor, ownMediaPath, recordMedia } from '../../../../src/app-channel/ownership.js';
 import { appPerson, parsePhone } from '../../../../src/app-channel/people.js';
+import { signInRoute } from '../../../../src/app-channel/signIn.js';
 import {
   MAX_UPLOAD_BYTES,
   UnsupportedMediaError,
@@ -15,6 +19,7 @@ import {
   newMediaPath,
   parseRange,
   posterPath,
+  removeMedia,
   type AppMedia,
 } from '../../../../src/app-channel/media.js';
 import { loadDashboardConfig } from '../../../../src/dashboard/config.js';
@@ -30,15 +35,16 @@ import {
   type TaskFields,
 } from '../../../../src/tasks/index.js';
 import { isDay, isTaskAction, type TaskAction } from '../../../../src/tasks/status.js';
-import { listApps } from '../../../../src/apps/index.js';
+import { familyRoute } from '../../../../src/app-channel/families.js';
 import { contentTypeForName, kindForMediaType } from '../../../../src/gateway/media.js';
 import { sendblueDmThreadId } from '../../../../src/gateway/threadId.js';
 import { logger } from '../../../../src/logger.js';
+import { BodyTooBigError, readJson } from '../../../../src/net/jsonBody.js';
 import { getRuntime } from '../../../../src/runtime.js';
 
 /**
- * The Sunny iOS app's API (app-channel). Everything except pairing needs a device token. The app
- * acts as the owner or a family member, so this fails closed: no session secret, no channel.
+ * The Sunny iOS app's API (app-channel). Everything except signing in needs a device token. The app
+ * acts as one account and reaches only what is that account's; this fails closed: no session secret, no channel.
  */
 
 const log = logger('mobile-api');
@@ -46,11 +52,15 @@ const json = (status: number, body: unknown) => Response.json(body, { status });
 const MESSAGE_ID = /^[A-Za-z0-9-]{8,64}$/;
 const HEARTBEAT_MS = 15_000;
 
-// Pairing texts someone, so cap how often a stranger can trigger it. CF-Connecting-IP is set by
-// our own Cloudflare edge; X-Forwarded-For is forgeable (see the dashboard's clientIp).
+// CF-Connecting-IP is set by our own Cloudflare edge; X-Forwarded-For is forgeable (see the
+// dashboard's clientIp).
+const clientIp = (event: H3Event) =>
+  event.req.headers.get('cf-connecting-ip') ?? getRequestIP(event) ?? 'unknown';
+
+// Pairing texts someone, so cap how often a stranger can trigger it.
 const pairHits = new Map<string, number[]>();
 function pairingLimited(event: H3Event): boolean {
-  const ip = event.req.headers.get('cf-connecting-ip') ?? getRequestIP(event) ?? 'unknown';
+  const ip = clientIp(event);
   const now = Date.now();
   const recent = (key: string) => (pairHits.get(key) ?? []).filter((t) => now - t < 600_000);
   const mine = [...recent(ip), now];
@@ -65,18 +75,26 @@ export default defineEventHandler(async (event) => {
   const url = new URL(req.url);
   const path = url.pathname.replace(/^\/mobile\/api\/?/, '');
   const route = `${req.method} ${path}`;
-  const { config, db, gateway } = await getRuntime();
+  const rt = await getRuntime();
+  const { config, db, gateway } = rt;
   const app = asAppGateway(gateway);
   const { sessionSecret, publicUrl } = loadDashboardConfig();
   if (!app || !sessionSecret) return json(503, { error: 'the app channel is not configured' });
   const auth = new AppAuth(db, sessionSecret);
+  const signedIn = await signInRoute(route, req, {
+    db,
+    config,
+    secret: sessionSecret,
+    ip: clientIp(event),
+  });
+  if (signedIn) return signedIn;
 
   try {
     if (route === 'POST pair') {
       const from = process.env.SENDBLUE_FROM_NUMBER;
       if (!from || !publicUrl) return json(503, { error: 'pairing is not configured' });
       if (pairingLimited(event)) return json(429, { error: 'Too many tries. Wait 10 minutes.' });
-      const body = (await req.json().catch(() => ({}))) as {
+      const body = ((await readJson(req)) ?? {}) as {
         device?: unknown;
         phone?: unknown;
       };
@@ -84,14 +102,18 @@ export default defineEventHandler(async (event) => {
       const phone = body.phone === undefined ? null : parsePhone(String(body.phone));
       if (body.phone !== undefined && !phone)
         return json(400, { error: 'That doesn’t look like a phone number.' });
-      const person = appPerson(config, phone);
-      if (!person) return json(403, { error: 'Sunny doesn’t know that number.' });
+      // Texted over iMessage, which is for owners.
+      const person = appPerson(config, phone ?? OWNER_ACCOUNT_ID);
+      const owner = person && accountsOf(config).byId(person.accountId);
+      const number = phone ?? owner?.identities[0];
+      if (owner?.role !== 'owner' || !number)
+        return json(403, { error: 'Sunny doesn’t know that number.' });
       const hint = String(body.device ?? 'iPhone')
         .replace(/[^\w .,'()-]/g, '')
         .slice(0, 40);
-      const pairing = await auth.begin(hint, person.identity);
+      const pairing = await auth.begin(hint, owner.id);
       await gateway.send(
-        sendblueDmThreadId(from, person.identity),
+        sendblueDmThreadId(from, number),
         {
           text:
             `Someone wants to sign in to the Sunny app as you, on "${hint}". If that's you and the app ` +
@@ -106,8 +128,12 @@ export default defineEventHandler(async (event) => {
 
     const device = await auth.device(req.headers.get('authorization'));
     const person = device && appPerson(config, device.identity);
-    const list = person && taskPerson(config, person.identity);
+    const account = person && accountsOf(config).byId(person.accountId);
+    const list = account && taskPerson(account);
     if (!person || !list) return json(401, { error: 'signed out' });
+
+    const family = await familyRoute(route, req, rt, account, sessionSecret);
+    if (family) return family;
 
     if (route === 'GET messages') {
       const before = Number(url.searchParams.get('before')) || undefined;
@@ -116,7 +142,7 @@ export default defineEventHandler(async (event) => {
     }
 
     if (route === 'POST messages') {
-      const body = (await req.json().catch(() => ({}))) as {
+      const body = ((await readJson(req)) ?? {}) as {
         id?: unknown;
         text?: unknown;
         media?: unknown;
@@ -128,8 +154,9 @@ export default defineEventHandler(async (event) => {
         return json(400, { error: 'bad message id' });
       if ((!text && media.length === 0) || text.length > 20_000 || media.length > 10)
         return json(400, { error: 'empty or oversized message' });
-      if (!media.every((m) => typeof m?.id === 'string' && appMediaPath(config.runtimeDir, m.id)))
-        return json(400, { error: 'unknown attachment' });
+      for (const m of media)
+        if (typeof m?.id !== 'string' || !(await ownMediaPath(db, config, person.accountId, m.id)))
+          return json(400, { error: 'unknown attachment' });
       const about =
         typeof body.taskId === 'string' ? await getTask(db, list.key, body.taskId) : null;
       return {
@@ -154,14 +181,18 @@ export default defineEventHandler(async (event) => {
       });
       void auth.update(device.id, { lastSeenAt: new Date() });
       void app
-        .follow(
-          person.threadId,
-          device.id,
-          Number(url.searchParams.get('after')) || 0,
-          (e) => {
-            if (!closed) void stream.push(JSON.stringify(e));
-          },
-          { tasks: url.searchParams.has('tasks') },
+        .arrive(person)
+        .catch((err) => log.error('welcome failed', { err: String(err) }))
+        .then(() =>
+          app.follow(
+            person.threadId,
+            device.id,
+            Number(url.searchParams.get('after')) || 0,
+            (e) => {
+              if (!closed) void stream.push(JSON.stringify(e));
+            },
+            { tasks: url.searchParams.has('tasks'), close: () => void stream.close() },
+          ),
         )
         .then((unfollow) => {
           stop = unfollow;
@@ -174,24 +205,12 @@ export default defineEventHandler(async (event) => {
       return stream.send();
     }
 
-    // Their notes are Sunny's own, so they stay here.
-    if (route === 'GET apps')
-      return {
-        apps: (await listApps(db, list.key)).map(({ id, name, description, url, emoji }) => ({
-          id,
-          name,
-          description,
-          url,
-          emoji,
-        })),
-      };
-
     if (route === 'GET tasks')
       return {
         tasks: [...(await openTasks(db, list.key)), ...(await closedTasks(db, list.key))],
       };
     if (route === 'POST tasks') {
-      const input = taskInput(await req.json().catch(() => ({})));
+      const input = taskInput((await readJson(req)) ?? {});
       if (typeof input === 'string') return json(400, { error: input });
       if (!input.fields.title) return json(400, { error: 'A task needs a title.' });
       // Writing one down is asking for it.
@@ -211,7 +230,7 @@ export default defineEventHandler(async (event) => {
     }
     const [, taskId, act] = /^POST tasks\/([0-9a-f]{8})(\/act)?$/.exec(route) ?? [];
     if (taskId) {
-      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
       if (!act) {
         const input = taskInput(body);
         if (typeof input === 'string') return json(400, { error: input });
@@ -241,16 +260,20 @@ export default defineEventHandler(async (event) => {
       return { task: task ?? before };
     }
 
-    if (route === 'POST media') return await upload(req, config.runtimeDir);
+    if (route === 'POST media') {
+      const full = await noRoomFor(db, config, account);
+      if (full) return json(413, { error: full });
+      return await upload(req, config.runtimeDir, (id) => recordMedia(db, person.accountId, id));
+    }
     if (req.method === 'GET' && path.startsWith('media/')) {
-      const file = appMediaPath(config.runtimeDir, path.slice('media/'.length));
+      const file = await ownMediaPath(db, config, person.accountId, path.slice('media/'.length));
       const wanted = file && url.searchParams.has('poster') ? posterPath(file) : file;
       if (!wanted || !existsSync(wanted)) return json(404, { error: 'not found' });
       return serveFile(wanted, req.headers.get('range'));
     }
 
     if (route === 'POST push') {
-      const { token } = (await req.json().catch(() => ({}))) as { token?: unknown };
+      const { token } = ((await readJson(req)) ?? {}) as { token?: unknown };
       if (typeof token !== 'string' || !/^Expo(nent)?PushToken\[[\w-]+\]$/.test(token))
         return json(400, { error: 'bad push token' });
       await auth.update(device.id, { pushToken: token });
@@ -260,8 +283,14 @@ export default defineEventHandler(async (event) => {
       await auth.update(device.id, { revoked: true, pushToken: null });
       return { ok: true };
     }
+    if (route === 'DELETE account') {
+      if (!(await deleteAccount(await getRuntime(), person.accountId)))
+        return json(403, { error: 'You run this Sunny, so your account can’t be deleted here.' });
+      return { ok: true };
+    }
     return json(404, { error: 'not found' });
   } catch (err) {
+    if (err instanceof BodyTooBigError) return json(413, { error: 'That’s too long to send.' });
     log.error('mobile api error', { route, err: String(err) });
     return json(500, { error: 'Something went wrong on Sunny’s side.' });
   }
@@ -327,7 +356,11 @@ function cleanMedia(m: AppMedia): AppMedia {
   };
 }
 
-async function upload(req: Request, runtimeDir: string): Promise<Response> {
+async function upload(
+  req: Request,
+  runtimeDir: string,
+  record: (id: string) => Promise<void>,
+): Promise<Response> {
   let path: string | null = null;
   try {
     if (!req.body) return json(400, { error: 'empty upload' });
@@ -345,7 +378,12 @@ async function upload(req: Request, runtimeDir: string): Promise<Response> {
       createWriteStream(path),
     );
     const name = decodeURIComponent(req.headers.get('x-file-name') ?? '') || 'attachment';
-    return json(200, { media: await finishMedia(path, name.slice(0, 120)) });
+    const media = await finishMedia(path, name.slice(0, 120));
+    await record(media.id).catch((err: unknown) => {
+      removeMedia(appMediaPath(runtimeDir, media.id)!);
+      throw err;
+    });
+    return json(200, { media });
   } catch (err) {
     if (path) rmSync(path, { force: true });
     if (!(err instanceof UnsupportedMediaError)) throw err;

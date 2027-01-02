@@ -1,6 +1,4 @@
 import { asSchema } from '@ai-sdk/provider-utils';
-import type { Db } from '../../db/client.js';
-import type { ConversationStore } from '../../gateway/store.js';
 import type { SunnyConfig } from '../../config/index.js';
 import { SEND_IMAGE_SPEC } from './sendImageSpec.js';
 import { VIEW_IMAGE_SPEC } from './viewImageSpec.js';
@@ -8,14 +6,14 @@ import { WAIT_SPEC } from './waitSpec.js';
 import { DELEGATE_TASK_SPEC } from './delegationSpecs.js';
 import { MESSAGE_SPEC } from './messageSpec.js';
 import { OAUTH_CALLBACK_SPEC } from './oauthCallbackSpec.js';
-import { createScheduleTools } from './schedule.js';
-import { RUNS_TOOL_SPECS } from './scheduleSpecs.js';
+import { RUNS_TOOL_SPECS, scheduleToolSpecs } from './scheduleSpecs.js';
 import { createCredentialTools } from './credentialManage.js';
 import { createMcpTools } from './mcpManage.js';
 import { createBashTools } from './bash.js';
-import { createMemoryTools } from './memory.js';
+import { OWNER_MEMORY_TOOL_SPECS } from './memorySpecs.js';
 import { TASK_TOOL_SPECS } from './taskSpecs.js';
 import { APP_TOOL_SPECS } from './appSpecs.js';
+import { WEB_TOOL_SPECS } from './webSpecs.js';
 
 /**
  * Read-only tool catalog for the dashboard (web-dashboard; the introspection
@@ -28,8 +26,8 @@ import { APP_TOOL_SPECS } from './appSpecs.js';
  * description edit — surfaces here automatically. The factories are constructed with inert
  * deps (gateway/db/store are only captured in `execute` closures, never touched at
  * construction); nothing is executed — we only read each tool's `description`.
- * The "elevated" grouping mirrors the turn's trusted-DM gate (`trustedDm` — owner OR family,
- * never a group; host/registry/scheduling/delegation tools); it is inherent policy, not derived.
+ * The "elevated" grouping mirrors the turn's trusted-DM gate (an owner's private
+ * chat, never a group; host/registry/scheduling/delegation tools); it is inherent policy, not derived.
  */
 
 export interface ToolParam {
@@ -90,17 +88,14 @@ function purposeOf(description: string | ((options: never) => string) | undefine
 }
 
 export function toolCatalog(config: SunnyConfig): ToolCatalogEntry[] {
-  // Inert deps — construction never reads these; we only read tool metadata.
-  const inertDb = undefined as unknown as Db;
-  const inertStore = undefined as unknown as ConversationStore;
-
   // Mirror `conversation.ts` `buildTools` (text-as-reply, PR #31: the reply is the model's
   // final text — no send_message/stay_silent tools). `send_image`/memory are registered on
-  // every turn; scheduling/credentials/mcp/host tools are trusted-DM-only (owner OR family).
+  // every turn; scheduling/credentials/mcp/host tools are for an owner's private chat.
   const broad: Record<string, ToolLike> = {
     send_image: SEND_IMAGE_SPEC,
     wait: WAIT_SPEC,
-    ...createMemoryTools(config, inertStore),
+    ...OWNER_MEMORY_TOOL_SPECS,
+    ...WEB_TOOL_SPECS,
   };
   const ownerOnly: Record<string, ToolLike> = {
     ...TASK_TOOL_SPECS,
@@ -108,7 +103,7 @@ export function toolCatalog(config: SunnyConfig): ToolCatalogEntry[] {
     delegate_task: DELEGATE_TASK_SPEC,
     message: MESSAGE_SPEC,
     oauth_callback: OAUTH_CALLBACK_SPEC,
-    ...createScheduleTools(inertDb, '', config.timezone),
+    ...scheduleToolSpecs(config.timezone),
     ...RUNS_TOOL_SPECS,
     ...createCredentialTools(config, undefined),
     ...createMcpTools(config, undefined),

@@ -238,9 +238,9 @@ describe('builtin skill tier (portability)', () => {
     // capabilities riding host-installed tools (email/himalaya, browse/agent-browser,
     // website-builder/devbox) live in the authored skills repo instead.
     const names = loadBuiltinSkills().map((s) => s.name);
-    expect(names).toEqual(['coding', 'delegation', 'dreaming', 'find-skills', 'skill-authoring']);
-    // Builtin content must never embed a machine-specific path — the dreaming
-    // skill addresses the repo via $SUNNY_REPO (portability D10).
+    expect(names).toEqual(['coding', 'delegation', 'find-skills', 'skill-authoring']);
+    // Builtin content must never embed a machine-specific path: $SUNNY_REPO
+    // names the repo (portability D10).
     for (const rec of loadBuiltinSkills()) {
       const body = loadSkillBody(
         { root: '', skillDir: () => '', skillFile: () => rec.file },

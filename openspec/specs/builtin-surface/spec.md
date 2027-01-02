@@ -39,11 +39,11 @@ Artifacts under `agent/seeds/` SHALL be materialized into their runtime destinat
 - **THEN** the destination is left untouched, even if the repo seed file has since changed
 
 ### Requirement: Builtin content is machine-agnostic
-Builtin artifacts SHALL NOT embed machine-specific values — absolute filesystem paths, hostnames, usernames, or personal domains. Where builtin content needs the repository root (e.g. CLI invocations in the dreaming skill), it SHALL reference it as `$SUNNY_REPO`: the agent's bash tool SHALL export `SUNNY_REPO` (= the service working directory) into subprocess environments, and the file tools SHALL expand a leading `$SUNNY_REPO/` in paths. Builtin files are read byte-verbatim (no substitution layer), keeping the rendered prompt both byte-stable for caching and machine-independent.
+Builtin artifacts SHALL NOT embed machine-specific values — absolute filesystem paths, hostnames, usernames, or personal domains. Where builtin content needs the repository root (e.g. a CLI invocation in a skill), it SHALL reference it as `$SUNNY_REPO`: the agent's bash tool SHALL export `SUNNY_REPO` (= the service working directory) into subprocess environments, and the file tools SHALL expand a leading `$SUNNY_REPO/` in paths. Builtin files are read byte-verbatim (no substitution layer), keeping the rendered prompt both byte-stable for caching and machine-independent.
 
-#### Scenario: Dreaming works from any clone path
-- **WHEN** the repo is cloned to a path other than `/home/tivona/projects/sunny` and the dreaming schedule fires
-- **THEN** the dreaming skill's CLI invocations resolve `$SUNNY_REPO` to the actual repository root and succeed
+#### Scenario: Builtins work from any clone path
+- **WHEN** the repo is cloned to a path other than `/home/tivona/projects/sunny` and a builtin skill's command runs
+- **THEN** `$SUNNY_REPO` in it resolves to the actual repository root and it succeeds
 
 #### Scenario: No machine-specific literals in builtins
 - **WHEN** `agent/builtin/` is searched for absolute paths, usernames, or personal hostnames

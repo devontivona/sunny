@@ -1,15 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { claimThread, initAccounts } from '../accounts/index.js';
 import { ConversationStore } from './store.js';
 import { messages, threadCompactions } from '../db/schema.js';
 import { createTestDb, type TestDb } from '../../tests/db.js';
-import { makeChannelEvent, OWNER_THREAD } from '../../tests/factories.js';
+import { makeChannelEvent, makeConfig, OWNER_THREAD, scopeFor } from '../../tests/factories.js';
 
 describe('ConversationStore (integration, PGlite)', () => {
   let tdb: TestDb;
   let store: ConversationStore;
+  const config = makeConfig();
+  const scope = scopeFor(config);
 
   beforeEach(async () => {
     tdb = await createTestDb();
+    await initAccounts(tdb.db, config);
+    await claimThread(tdb.db, OWNER_THREAD, 'owner');
     store = new ConversationStore(tdb.db, 30);
   });
   afterEach(async () => {
@@ -127,18 +132,18 @@ describe('ConversationStore (integration, PGlite)', () => {
     });
 
     it('matches with English stemming (foxes → fox, running → run)', async () => {
-      expect((await store.recall('fox')).map((m) => m.messageId)).toEqual(['r2']);
-      expect((await store.recall('run')).map((m) => m.messageId)).toEqual(['r2']);
+      expect((await store.recall(scope, 'fox')).map((m) => m.messageId)).toEqual(['r2']);
+      expect((await store.recall(scope, 'run')).map((m) => m.messageId)).toEqual(['r2']);
     });
 
     it('returns nothing for an absent term and for an empty query', async () => {
-      expect(await store.recall('spaceship')).toEqual([]);
-      expect(await store.recall('   ')).toEqual([]);
+      expect(await store.recall(scope, 'spaceship')).toEqual([]);
+      expect(await store.recall(scope, '   ')).toEqual([]);
     });
 
     it('respects the limit', async () => {
       await store.appendInbound(makeChannelEvent({ messageId: 'r4', text: 'mountains again' }));
-      expect(await store.recall('mountains', 1)).toHaveLength(1);
+      expect(await store.recall(scope, 'mountains', 1)).toHaveLength(1);
     });
   });
 
@@ -182,7 +187,7 @@ describe('ConversationStore (integration, PGlite)', () => {
       const filler = Array.from({ length: 200 }, (_, i) => `word${i}`).join(' ');
       const projection = `checked your statements\n[tool results]\n[bash] ${filler} the invoice total was zylophant dollars ${filler}`;
       await store.appendTurn(OWNER_THREAD, { id: 't', role: 'assistant', parts: [] }, projection);
-      const hits = await store.recall('zylophant');
+      const hits = await store.recall(scope, 'zylophant');
       expect(hits).toHaveLength(1);
     });
 
@@ -190,7 +195,7 @@ describe('ConversationStore (integration, PGlite)', () => {
       const filler = Array.from({ length: 500 }, (_, i) => `word${i}`).join(' ');
       const projection = `ok\n[tool results]\n[bash] ${filler} unique zylophant fact ${filler}`;
       await store.appendTurn(OWNER_THREAD, { id: 't', role: 'assistant', parts: [] }, projection);
-      const [hit] = await store.recall('zylophant');
+      const [hit] = await store.recall(scope, 'zylophant');
       expect(hit!.snippet).toContain('«zylophant»');
       expect(hit!.snippet.length).toBeLessThan(500);
       expect(hit!.snippet.length).toBeLessThan(hit!.text.length);
@@ -198,9 +203,9 @@ describe('ConversationStore (integration, PGlite)', () => {
 
     it('messageById deep-fetches one row (and null for an unknown id)', async () => {
       await store.appendInbound(makeChannelEvent({ messageId: 'deep-1', text: 'deep fetch me' }));
-      const row = await store.messageById('deep-1');
+      const row = await store.messageById(scope, 'deep-1');
       expect(row?.text).toBe('deep fetch me');
-      expect(await store.messageById('nope')).toBeNull();
+      expect(await store.messageById(scope, 'nope')).toBeNull();
     });
   });
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { accountsOf } from '../accounts/directory.js';
 import { Authorizer, normalize } from './auth.js';
 import { makeConfig } from '../../tests/factories.js';
 
@@ -37,9 +38,8 @@ describe('Authorizer — Slack member ids as roster identities (add-slack-channe
     const auth = new Authorizer(config);
     expect(auth.authorize('U0AAAAAAA', false)).toEqual({
       authorized: true,
-      isTrusted: true,
-      isOwner: true,
       role: 'owner',
+      accountIds: ['owner'],
     });
   });
 
@@ -56,39 +56,35 @@ describe('Authorizer.authorize — tiers (multiplayer-family)', () => {
     allowGroups: true,
   });
 
-  it('authorizes the owner as owner + trusted (across phone formatting)', () => {
+  it('authorizes Devon (across phone formatting)', () => {
     const auth = new Authorizer(config);
     expect(auth.authorize('+15551234567', false)).toEqual({
       authorized: true,
-      isTrusted: true,
-      isOwner: true,
       role: 'owner',
+      accountIds: ['owner'],
     });
     expect(auth.authorize('DEVON@example.com', false)).toEqual({
       authorized: true,
-      isTrusted: true,
-      isOwner: true,
       role: 'owner',
+      accountIds: ['owner'],
     });
   });
 
-  it('authorizes a family DM as trusted, non-owner (across phone formatting)', () => {
+  it('authorizes the second owner as herself (across phone formatting)', () => {
     const auth = new Authorizer(config);
     expect(auth.authorize('+17193146820', false)).toEqual({
       authorized: true,
-      isTrusted: true,
-      isOwner: false,
-      role: 'family',
+      role: 'owner',
+      accountIds: ['+17193146820'],
     });
   });
 
-  it('rejects a non-trusted DM', () => {
+  it("rejects a stranger's DM", () => {
     const auth = new Authorizer(config);
     expect(auth.authorize('+15559999999', false)).toEqual({
       authorized: false,
-      isTrusted: false,
-      isOwner: false,
       role: null,
+      accountIds: [],
     });
   });
 });
@@ -107,7 +103,7 @@ describe('Authorizer.authorize — group membership (multiplayer-family D5)', ()
     const auth = new Authorizer(config);
     const res = auth.authorize('+17193146820', true, ['+15551234567', '+17193146820']);
     expect(res.authorized).toBe(true);
-    expect(res.role).toBe('family');
+    expect(res.accountIds).toEqual(['+17193146820', 'owner']);
   });
 
   it('authorizes a family-only group (owner NOT present)', () => {
@@ -128,7 +124,7 @@ describe('Authorizer.authorize — group membership (multiplayer-family D5)', ()
   });
 
   it('rejects a group entirely when allowGroups is off, but owner DM still works', () => {
-    const off = new Authorizer(makeConfig({ ...config, allowGroups: false }));
+    const off = new Authorizer(makeConfig({ ...config, accounts: undefined, allowGroups: false }));
     expect(off.authorize('+17193146820', true, ['+17193146820']).authorized).toBe(false);
     expect(off.authorize('+15551234567', false).authorized).toBe(true);
   });
@@ -137,5 +133,29 @@ describe('Authorizer.authorize — group membership (multiplayer-family D5)', ()
     const auth = new Authorizer(config);
     const res = auth.authorize('+15559999999', true, ['+15559999999', '+15551234567']);
     expect(res.authorized).toBe(false);
+  });
+
+  it('silences a member everywhere on iMessage and Slack, alone or in a group with owners', () => {
+    const withMember = makeConfig({
+      owner: { name: 'Devon', identities: ['+15551234567'] },
+      allowGroups: true,
+    });
+    accountsOf(withMember).replace(
+      [
+        ...accountsOf(withMember).all(),
+        {
+          id: 'acc_0123456789abcdef',
+          name: 'Ana',
+          role: 'member',
+          timezone: 'UTC',
+          identities: ['+15557770000'],
+        },
+      ],
+      [],
+    );
+    const auth = new Authorizer(withMember);
+    expect(auth.authorize('+15557770000', false).authorized).toBe(false);
+    const group = ['+15551234567', '+15557770000'];
+    expect(auth.authorize('+15551234567', true, group).authorized).toBe(false);
   });
 });

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TRUSTED_DM_AUTHORITY } from '../src/agent/audience.js';
+import { OWNER_AUTHORITY } from '../src/agent/audience.js';
 import { Babysitter } from '../src/agent/babysitter.js';
 import { completeLink, getLinkByChildThread } from '../src/agent/delegation.js';
 import { DelegationSupervisor } from '../src/agent/delegationSupervisor.js';
@@ -50,11 +50,12 @@ function children() {
   });
   const spawn = async () => {
     const res = await sup.spawn({
+      accountId: 'owner',
       parentThreadId: PARENT,
       task: 'archive old mail',
       label: 'mail',
       depth: 1,
-      parentAuthority: TRUSTED_DM_AUTHORITY,
+      parentAuthority: OWNER_AUTHORITY,
     });
     if ('error' in res) throw new Error(res.error);
     return res.childThreadId;

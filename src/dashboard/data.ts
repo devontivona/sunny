@@ -1,20 +1,14 @@
 import { finalizeSpeech } from '../agent/voice.js';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm';
+import { RELAY_SENDER } from '../untrusted.js';
 import type { Db } from '../db/client.js';
 import { messages, scheduleRuns, schedules } from '../db/schema.js';
 import type { SunnyConfig } from '../config/index.js';
-import {
-  loadCore,
-  memoryPaths,
-  personId,
-  readPerson,
-  readTopic,
-  sanitizePersonId,
-  sanitizeTopic,
-} from '../memory/index.js';
-import { Authorizer, type Role } from '../gateway/auth.js';
+import { loadCore, memoryPaths, readTopic, sanitizeTopic } from '../memory/index.js';
+import type { Role } from '../gateway/auth.js';
+import { accountName, accountsOf, OWNER_ACCOUNT_ID } from '../accounts/directory.js';
 import { listCredentials } from '../credentials/index.js';
 import { listMcpServers, serverHost } from '../mcp/registry.js';
 import { computeNextRun, type FileScheduleRegistry } from '../scheduler/index.js';
@@ -36,6 +30,9 @@ import {
  * here mutates Sunny's state; the only writes the dashboard makes are the auth
  * store (sessions/requests).
  */
+/** Someone in the conversation, as opposed to someone whose message was passed on to it. */
+const HERE = ne(messages.senderId, RELAY_SENDER);
+
 export class DashboardData {
   constructor(
     private readonly db: Db,
@@ -48,79 +45,77 @@ export class DashboardData {
 
   // --- Memory --------------------------------------------------------------
 
+  /** Devon's memory: this is his dashboard. Another account's profile is under People. */
+  private paths(account = accountsOf(this.config).byId(OWNER_ACCOUNT_ID)) {
+    return account && memoryPaths(this.config, { kind: 'account', account });
+  }
+
   core() {
-    const { sunny, user, index } = loadCore(memoryPaths(this.config.runtimeDir));
-    return { sunny, user, index };
+    const paths = this.paths();
+    const core = paths && loadCore(paths);
+    return { sunny: core?.sunny ?? '', user: core?.user ?? '', index: core?.index ?? '' };
   }
 
   /** INDEX.md + the topic docs under topics/, with their INDEX router lines. */
   topics(): { index: string; topics: { name: string; summary: string | null }[] } {
-    const paths = memoryPaths(this.config.runtimeDir);
-    const index = loadCore(paths).index;
-    const names = existsSync(paths.topicsDir)
-      ? readdirSync(paths.topicsDir)
-          .filter((f) => f.endsWith('.md'))
-          .map((f) => f.replace(/\.md$/, ''))
-          .sort()
-      : [];
-    const summaries = parseIndexSummaries(index);
+    const paths = this.paths();
+    if (!paths) return { index: '', topics: [] };
+    const list = (from: { INDEX: string; topicsDir: string }, prefix: string) => {
+      const index = existsSync(from.INDEX) ? readFileSync(from.INDEX, 'utf8') : '';
+      const summaries = parseIndexSummaries(index);
+      const names = existsSync(from.topicsDir) ? readdirSync(from.topicsDir) : [];
+      return names
+        .filter((f) => f.endsWith('.md'))
+        .map((f) => f.slice(0, -3))
+        .sort()
+        .map((name) => ({ name: `${prefix}${name}`, summary: summaries.get(name) ?? null }));
+    };
     return {
-      index,
-      topics: names.map((name) => ({ name, summary: summaries.get(name) ?? null })),
+      index: loadCore(paths).index,
+      topics: [...list(paths, ''), ...(paths.shared ? list(paths.shared, 'owners:') : [])],
     };
   }
 
   topic(name: string): { name: string; content: string } | null {
-    const safe = sanitizeTopic(name);
-    const content = readTopic(memoryPaths(this.config.runtimeDir), safe);
+    const shared = name.startsWith('owners:');
+    const safe = `${shared ? 'owners:' : ''}${sanitizeTopic(name.replace(/^owners:/, ''))}`;
+    const paths = this.paths();
+    const content = paths && readTopic(paths, safe);
     return content === null ? null : { name: safe, content };
   }
 
   // --- People (multiplayer-family) -----------------------------------------
 
-  /** The trust roster: the owner + each configured family member, with whether a profile doc
-   *  exists yet. The owner's doc is USER.md; family docs are people/<id>.md. */
+  /** Everyone with an account, and whether they have a profile yet. */
   people(): {
     people: { id: string; name: string; role: Role; identities: string[]; hasDoc: boolean }[];
   } {
-    const paths = memoryPaths(this.config.runtimeDir);
-    const people: {
-      id: string;
-      name: string;
-      role: Role;
-      identities: string[];
-      hasDoc: boolean;
-    }[] = [
-      {
-        id: 'owner',
-        name: this.config.owner.name,
-        role: 'owner',
-        identities: this.config.owner.identities,
-        hasDoc: existsSync(paths.USER),
-      },
-    ];
-    for (const f of this.config.family) {
-      const id = f.identities[0] ? personId(f.identities[0]) : sanitizePersonId(f.name);
-      people.push({
-        id,
-        name: f.name,
-        role: 'family',
-        identities: f.identities,
-        hasDoc: existsSync(paths.person(id)),
-      });
-    }
-    return { people };
+    return {
+      people: accountsOf(this.config)
+        .all()
+        .map((a) => ({
+          id: a.id,
+          name: accountName(a),
+          role: a.role,
+          identities: a.identities,
+          hasDoc: existsSync(this.paths(a)!.USER!),
+        })),
+    };
   }
 
-  /** A single roster member with their profile doc (owner → USER.md, family → people/<id>.md). */
+  /** One account with its profile. */
   person(
     id: string,
   ): { id: string; name: string; role: Role; identities: string[]; doc: string | null } | null {
-    const p = this.people().people.find((r) => r.id === id);
-    if (!p) return null;
-    const paths = memoryPaths(this.config.runtimeDir);
-    const doc = id === 'owner' ? loadCore(paths).user || null : readPerson(paths, id);
-    return { id: p.id, name: p.name, role: p.role, identities: p.identities, doc };
+    const account = accountsOf(this.config).byId(id);
+    if (!account) return null;
+    return {
+      id,
+      name: accountName(account),
+      role: account.role,
+      identities: account.identities,
+      doc: loadCore(this.paths(account)!).user || null,
+    };
   }
 
   // --- Capabilities (tools / credentials / skills) -------------------------
@@ -259,7 +254,7 @@ export class DashboardData {
       const partRows = await this.db
         .selectDistinct({ senderName: messages.senderName, senderId: messages.senderId })
         .from(messages)
-        .where(and(eq(messages.threadId, g.threadId), eq(messages.role, 'user')));
+        .where(and(eq(messages.threadId, g.threadId), eq(messages.role, 'user'), HERE));
       const participants = participantNames(partRows);
       out.push({
         threadId: g.threadId,
@@ -288,11 +283,12 @@ export class DashboardData {
     const partRows = await this.db
       .selectDistinct({ senderName: messages.senderName, senderId: messages.senderId })
       .from(messages)
-      .where(and(eq(messages.threadId, threadId), eq(messages.role, 'user')));
+      .where(and(eq(messages.threadId, threadId), eq(messages.role, 'user'), HERE));
     const participants = participantNames(partRows);
-    // Resolve each human sender's trust tier (owner/family) from the roster so the conversation
-    // view can badge who's trusted (multiplayer-family).
-    const authorizer = new Authorizer(this.config);
+    // Each human sender's role, for the badge.
+    const people = accountsOf(this.config);
+    const roleOf = (senderId: string) =>
+      (people.byId(senderId) ?? people.byIdentity(senderId))?.role ?? null;
     return {
       threadId,
       channel: channelForThread(threadId, ordered[0]?.channel ?? 'imessage'),
@@ -300,7 +296,7 @@ export class DashboardData {
       isGroup: isGroupThread(threadId),
       label: participants.join(', ') || threadLabel(threadId),
       messages: ordered.map((r) =>
-        toConversationMessage(r, r.role === 'user' ? authorizer.resolveRole(r.senderId) : null),
+        toConversationMessage(r, r.role === 'user' ? roleOf(r.senderId) : null),
       ),
     };
   }

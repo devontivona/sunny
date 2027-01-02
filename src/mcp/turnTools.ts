@@ -47,6 +47,7 @@ export async function discoverMcpToolDefs(
   resolver: CredentialResolver | undefined,
   notifyOwner: (text: string) => void,
 ): Promise<McpToolDef[]> {
+  const failureKey = (server: NamedServer) => `${config.runtimeDir}\n${server.name}`;
   const enabled = listEnabledMcpServers(config.runtimeDir);
   if (enabled.length === 0) return [];
 
@@ -56,8 +57,8 @@ export async function discoverMcpToolDefs(
       // consent mid-conversation (that would re-prompt every turn). Skip it until it has
       // tokens — authorization is initiated explicitly via `mcp_manage` (D-MCP5).
       if (!authorized(config, server)) {
-        if (!notifiedFailures.has(server.name)) {
-          notifiedFailures.add(server.name);
+        if (!notifiedFailures.has(failureKey(server))) {
+          notifiedFailures.add(failureKey(server));
           notifyOwner(
             `"${server.name}" is enabled but not authorized yet — ask me to connect it and ` +
               `I'll send you the consent link. Its tools are unavailable until then.`,
@@ -67,15 +68,15 @@ export async function discoverMcpToolDefs(
       }
       try {
         const defs = await serverTools(config, resolver, server);
-        notifiedFailures.delete(server.name);
+        notifiedFailures.delete(failureKey(server));
         return defs;
       } catch (err) {
         log.warn('mcp server failed to connect; omitting its tools this turn', {
           server: server.name,
           err: String(err),
         });
-        if (!notifiedFailures.has(server.name)) {
-          notifiedFailures.add(server.name);
+        if (!notifiedFailures.has(failureKey(server))) {
+          notifiedFailures.add(failureKey(server));
           const detail = err instanceof Error ? ` (${err.message})` : '';
           notifyOwner(
             `Heads up — I couldn't reach the MCP server "${server.name}" just now, so its tools ` +

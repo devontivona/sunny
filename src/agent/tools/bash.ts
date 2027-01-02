@@ -393,6 +393,8 @@ export async function execBash(
   config: SunnyConfig,
   resolver: CredentialResolver | undefined,
   input: BashInput,
+  /** Whose credentials it may ask for (`configFor`). */
+  registry: string = config.runtimeDir,
 ): Promise<string> {
   const cwd = input.cwd ? expandHome(input.cwd) : config.runtimeDir;
   const timeout = input.timeout_ms ?? DEFAULT_TIMEOUT_MS;
@@ -406,7 +408,7 @@ export async function execBash(
   const mask: string[] = [];
   for (const [varName, credName] of requested) {
     try {
-      const value = await resolveByName(resolver, config.runtimeDir, credName);
+      const value = await resolveByName(resolver, registry, credName);
       env[varName] = value;
       mask.push(value);
     } catch (err) {

@@ -2,8 +2,7 @@ import { mockEvent } from 'nitro/h3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createTestDb, type TestDb } from './db.js';
 import { makeConfig } from './factories.js';
-import { signSession } from '../src/dashboard/auth/session.js';
-import { appDevices } from '../src/db/schema.js';
+import { AppAuth } from '../src/app-channel/auth.js';
 import handler from '../server/routes/mobile/api/[...].js';
 
 const RUNTIME_KEY = Symbol.for('sunny.runtime');
@@ -24,8 +23,7 @@ it('a task written down in the app is saved and passed on to Sunny', async () =>
     config: makeConfig(),
     gateway: { driverFor: () => app },
   });
-  const [device] = await t.db.insert(appDevices).values({ deviceHint: 'iPhone' }).returning();
-  const token = signSession(device!.id, 'test-session-secret:app');
+  const token = await new AppAuth(t.db, 'test-session-secret').addDevice('iPhone', 'owner');
   const reply: unknown = await handler(
     mockEvent('http://localhost/mobile/api/tasks', {
       method: 'POST',

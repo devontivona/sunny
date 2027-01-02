@@ -8,6 +8,7 @@
  * changes.
  */
 
+import type { AccountRole } from '../accounts/directory.js';
 import type { AttachmentKind, OutboundAttachment, OutboundMediaResult } from './media.js';
 
 export type { OutboundAttachment } from './media.js';
@@ -37,11 +38,8 @@ export interface Attachment {
 
 /**
  * Normalized inbound event (D-MG3). Channel-agnostic; the agent never sees
- * iMessage-specific shapes. Sender authorization (D-MG6 / multiplayer-family D1)
- * tags the trust tier: `isOwner` (specifically the owner), `isTrusted` (owner OR
- * family), and the resolved `senderRole`. Only `isOwner` is persisted on the
- * message row; `isTrusted`/`senderRole` are derived fresh at turn time from the
- * current roster, so they may be absent on replayed/reconstructed events.
+ * iMessage-specific shapes. Whose conversation it is comes from `thread_accounts`,
+ * never from these tags.
  */
 export interface ChannelEvent {
   channel: ChannelId;
@@ -53,11 +51,9 @@ export interface ChannelEvent {
   attachments: Attachment[];
   timestamp: Date;
   isGroup: boolean;
+  /** Sent by Devon, who runs this host. Not a permission: other owners are false here. */
   isOwner: boolean;
-  /** Owner OR family — drives elevated capabilities (multiplayer-family D1). */
-  isTrusted?: boolean;
-  /** Resolved trust tier of the sender ('owner' | 'family' | null). */
-  senderRole?: 'owner' | 'family' | null;
+  senderRole?: AccountRole | null;
 }
 
 /**
@@ -109,11 +105,12 @@ export interface Gateway {
    * conversation store (used by proactive/Tier-2 sends). The conversational loop
    * passes `{ persist: false }` because it rolls all of a turn's sends + scratch
    * into a single `UIMessage` turn record itself (D-MG9).
+   * `id` (the app only): send at most once under this id, whoever asks and however often.
    */
   send(
     threadId: string,
     message: OutboundMessage,
-    opts?: { persist?: boolean },
+    opts?: { persist?: boolean; id?: string },
   ): Promise<SendResult>;
 
   /** Show a typing indicator on a thread (no-op if unsupported). */

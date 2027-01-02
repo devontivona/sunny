@@ -13,8 +13,11 @@ import {
   notInArray,
   or,
   sql,
+  type SQL,
 } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+import type { Scope } from '../accounts/scope.js';
+import { claimThread, threadsOf } from '../accounts/threads.js';
 import type { Db } from '../db/client.js';
 import {
   messages,
@@ -29,6 +32,7 @@ import { sanitizePgJson, sanitizePgText } from './sanitize.js';
 import { isGroupThreadId } from './threadId.js';
 import { normalize } from './auth.js';
 import type { Attachment, ChannelEvent } from './types.js';
+import { RELAY_SENDER, type Relay } from '../untrusted.js';
 
 /**
  * Sunny's self-owned conversation store (messaging-gateway D-MG2), backed by
@@ -96,6 +100,9 @@ function assistantSendPayload(id: string, text: string, media?: OutboundMediaRes
   };
 }
 
+/** What went out through a channel: Sunny's own words, and messages passed on. */
+const SENT = or(eq(messages.role, 'assistant'), eq(messages.senderId, RELAY_SENDER));
+
 export class ConversationStore {
   constructor(
     private readonly db: Db,
@@ -110,6 +117,13 @@ export class ConversationStore {
      *  (pure sliding window — every new message shifts the start and misses the cache). */
     private readonly windowStepRows: number = 1,
   ) {}
+
+  /** Record whose conversation a thread is, before anything is kept in it. False when it is already
+   *  someone else's. */
+  async claim(threadId: string, accountIds: string[]): Promise<boolean> {
+    for (const id of accountIds) if (!(await claimThread(this.db, threadId, id))) return false;
+    return accountIds.length > 0;
+  }
 
   /**
    * Persist an inbound (user) message. Returns `true` if newly inserted, `false`
@@ -303,6 +317,50 @@ export class ConversationStore {
       })
       // Idempotent on a durable-step retry (D-DE1): a replayed send that re-inserts the same
       // (channel, messageId) is a no-op, matching `appendInbound` — never a constraint throw.
+      .onConflictDoNothing({ target: [messages.channel, messages.messageId] });
+  }
+
+  /**
+   * Record a message someone had Sunny pass on, in the recipient's history. Theirs, so not Sunny's
+   * words; and already dealt with, so it never starts a turn or joins one as a request.
+   */
+  async appendRelay(
+    threadId: string,
+    input: {
+      messageId: string;
+      channel: string;
+      relay: Relay;
+      /** As it was delivered, label and all. */
+      wire: string;
+      files: AttachmentRef[];
+    },
+  ): Promise<void> {
+    const { messageId, channel, relay, wire, files } = input;
+    const now = new Date();
+    const payload = {
+      id: messageId,
+      role: 'user',
+      parts: [
+        { type: 'data-relay', data: relay },
+        ...files.map((data, i) => ({ type: 'data-attachment', id: `${messageId}-${i}`, data })),
+      ],
+      metadata: { createdAt: now.toISOString() },
+    };
+    await this.db
+      .insert(messages)
+      .values({
+        channel,
+        threadId,
+        messageId,
+        role: 'user',
+        senderId: RELAY_SENDER,
+        senderName: relay.from.name,
+        text: sanitizePgText(wire),
+        payload: sanitizePgJson(payload),
+        isOwner: false,
+        timestamp: now,
+        processedAt: now,
+      })
       .onConflictDoNothing({ target: [messages.channel, messages.messageId] });
   }
 
@@ -511,7 +569,7 @@ export class ConversationStore {
     const rows = await this.db
       .select()
       .from(messages)
-      .where(and(eq(messages.threadId, threadId), eq(messages.role, 'assistant')))
+      .where(and(eq(messages.threadId, threadId), SENT))
       .orderBy(desc(messages.createdAt))
       .limit(5);
     const needle = sanitizePgText(failedText).trim();
@@ -555,7 +613,7 @@ export class ConversationStore {
       .where(
         and(
           eq(messages.threadId, threadId),
-          eq(messages.role, 'assistant'),
+          SENT,
           sql`${messages.payload}->'metadata'->>'delivered' = 'failed'`,
         ),
       )
@@ -672,19 +730,26 @@ export class ConversationStore {
     return rows.map(toStored);
   }
 
+  /** The threads a run may search: its account's own, or just the group it is in. */
+  private within(scope: Scope): SQL {
+    return scope.kind === 'group'
+      ? eq(messages.threadId, scope.threadId)
+      : inArray(messages.threadId, threadsOf(this.db, scope.account.id));
+  }
+
   /** Fetch ONE stored row by its message id — `recall_expand`'s deep-fetch
    *  (context-lifecycle recall v2). */
-  async messageById(messageId: string): Promise<StoredMessage | null> {
+  async messageById(scope: Scope, messageId: string): Promise<StoredMessage | null> {
     const rows = await this.db
       .select()
       .from(messages)
-      .where(eq(messages.messageId, messageId))
+      .where(and(eq(messages.messageId, messageId), this.within(scope)))
       .limit(1);
     return rows[0] ? toStored(rows[0]) : null;
   }
 
   /**
-   * Keyword recall over the full archive (agent-memory: keyword recall, D5
+   * Keyword recall over the conversations `scope` may see (agent-memory: keyword recall, D5
    * upgrade path). Full-text match via the GIN-indexed tsvector. The recall
    * *interface* is intentionally search-by-query so a `pgvector` semantic
    * implementation can slot in later without agent-loop changes (3.6).
@@ -693,7 +758,7 @@ export class ConversationStore {
    * index fully, display narrowly) — the projection now includes tool-result extracts, so
    * returning whole rows would paste tool output walls into context.
    */
-  async recall(query: string, limit = 10): Promise<RecallHit[]> {
+  async recall(scope: Scope, query: string, limit = 10): Promise<RecallHit[]> {
     if (!query.trim()) return [];
     const rows = await this.db
       .select({
@@ -701,7 +766,7 @@ export class ConversationStore {
         snippet: sql<string>`ts_headline('english', ${messages.text}, plainto_tsquery('english', ${query}), 'StartSel=«, StopSel=», MaxFragments=2, MaxWords=40')`,
       })
       .from(messages)
-      .where(sql`"text_search" @@ plainto_tsquery('english', ${query})`)
+      .where(and(sql`"text_search" @@ plainto_tsquery('english', ${query})`, this.within(scope)))
       .orderBy(desc(messages.timestamp))
       .limit(limit);
     return rows.map((r) => ({ ...toStored(r), snippet: r.snippet }));

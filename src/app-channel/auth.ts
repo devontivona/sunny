@@ -6,9 +6,10 @@ import type { Db } from '../db/client.js';
 import { appDevices, type AppDeviceRow } from '../db/schema.js';
 
 /**
- * Pairing and device tokens for the Sunny app. Reuses the dashboard's approval handshake (tap a
- * one-time link texted to your number), but issues its own tokens: they are signed with keys
- * derived per purpose, so a dashboard cookie can never act as the app, or vice versa.
+ * Device tokens for the Sunny app, and the older way to get one: pairing, which reuses the
+ * dashboard's approval handshake (tap a one-time link texted to your number). People now sign in
+ * with a texted code (`signIn.ts`). Tokens are signed with keys derived per purpose, so a dashboard
+ * cookie can never act as the app, or vice versa.
  */
 export class AppAuth {
   private readonly requests: AuthStore;
@@ -44,11 +45,16 @@ export class AppAuth {
       return { state: 'pending' };
     if (!row || row.status !== 'approved' || !(await this.requests.consumeApproved(row.id)))
       return { state: 'expired' };
+    return { state: 'approved', token: await this.addDevice(row.deviceHint, row.appIdentity) };
+  }
+
+  /** Sign a phone in, returning its token. Only once `identity` is proven to be theirs. */
+  async addDevice(deviceHint: string | null, identity: string | null): Promise<string> {
     const [device] = await this.db
       .insert(appDevices)
-      .values({ deviceHint: row.deviceHint, identity: row.appIdentity, lastSeenAt: new Date() })
+      .values({ deviceHint, identity, lastSeenAt: new Date() })
       .returning();
-    return { state: 'approved', token: signSession(device!.id, `${this.secret}:app`) };
+    return signSession(device!.id, `${this.secret}:app`);
   }
 
   /** The paired device behind an `Authorization: Bearer` header, or null. */

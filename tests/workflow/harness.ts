@@ -2,6 +2,7 @@ import { start } from 'workflow/api';
 import { TEST_PROMPT_CAPTURE_KEY, type MockResponseDescriptor } from '../../src/agent/mockModel.js';
 import { ConversationStore } from '../../src/gateway/store.js';
 import type { SunnyConfig } from '../../src/config/index.js';
+import { claimThread, initAccounts } from '../../src/accounts/index.js';
 import { initMemory } from '../../src/memory/index.js';
 import { TEST_TURN_MODEL_KEY } from '../../src/agent/turnModel.js';
 import {
@@ -53,14 +54,12 @@ export async function setupTestRuntime(
 ): Promise<TestRuntimeCtx> {
   const db = await createTestDb();
   const config = makeConfig(configOverrides);
+  await initAccounts(db.db, config);
+  for (const thread of [OWNER_THREAD, 'imessage:owner']) await claimThread(db.db, thread, 'owner');
   await initMemory(config); // create the memory tree so instruction assembly reads clean files
   const store = new ConversationStore(db.db, 30);
   const gateway = new FakeGateway();
-  const fileSchedules = new FileScheduleRegistry({
-    runtimeDir: config.runtimeDir,
-    threadId: OWNER_THREAD,
-    timezone: config.timezone,
-  });
+  const fileSchedules = new FileScheduleRegistry(config);
 
   // Delegation seams (durable-subagents): a real supervisor over the Local World, so a child
   // run actually starts + reports. `wake` is captured rather than re-routed (no router here).

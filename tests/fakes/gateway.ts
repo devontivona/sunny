@@ -37,6 +37,7 @@ export class FakeGateway implements Gateway {
     media: true,
   };
 
+  private readonly ids = new Set<string>();
   /** Every outbound send, in order. */
   readonly sent: SentMessage[] = [];
   /** Threads on which `startTyping` was called, in order. */
@@ -62,8 +63,12 @@ export class FakeGateway implements Gateway {
   async send(
     threadId: string,
     message: OutboundMessage,
-    opts?: { persist?: boolean },
+    opts?: { persist?: boolean; id?: string },
   ): Promise<SendResult> {
+    if (opts?.id) {
+      if (this.ids.has(opts.id)) return { messageId: opts.id };
+      this.ids.add(opts.id);
+    }
     this.sent.push({
       threadId,
       text: message.text,

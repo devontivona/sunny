@@ -6,6 +6,7 @@ import {
   openrouterMetadata,
   taggingFetch,
 } from '../src/agent/openrouterModel.js';
+import { recordingFetch } from '../src/spend/record.js';
 
 /**
  * LLM-as-judge graders (task 7.4 / agent-evals spec).
@@ -29,7 +30,10 @@ function judgeClient(): OpenAI {
     cachedClient = new OpenAI({
       apiKey: process.env.OPENROUTER_API_KEY,
       baseURL: OPENROUTER_BASE_URL,
-      fetch: taggingFetch(openrouterMetadata({ feature: 'eval-judge', environment: 'ci' })),
+      fetch: taggingFetch(
+        openrouterMetadata({ feature: 'eval-judge', environment: 'ci' }),
+        recordingFetch({ model: JUDGE_MODEL, feature: 'eval-judge', source: null }, fetch),
+      ),
     });
   }
   return cachedClient;

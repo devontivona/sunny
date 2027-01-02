@@ -33,6 +33,8 @@ describe('toolCatalog', () => {
         'file_write',
         'file_edit',
         'view_image',
+        'web_search',
+        'web_fetch',
       ]),
     );
     expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));

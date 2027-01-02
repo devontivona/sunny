@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_MODEL_ID, envRunConfig, runEvalCase } from './harness.js';
 import { loadCases } from './cases/index.js';
-import { BudgetExceededError, CostMeter, estimateCostUsd } from './cost.js';
+import { BudgetExceededError, CostMeter } from './cost.js';
 import {
   DEFAULT_THRESHOLD,
   casePassed,
@@ -17,6 +17,7 @@ import {
 } from './scorecard.js';
 import { historyTier, type Dimension, type GradeResult } from './types.js';
 import type { SunnyConfig } from '../src/config/index.js';
+import { setSpendSink } from '../src/spend/record.js';
 
 /**
  * `npm run eval` entrypoint (task 7.8) — runs as ONE Vitest test under the workflow plugin
@@ -166,6 +167,12 @@ describe('eval scorecard', () => {
     );
 
     const meter = new CostMeter(opts.costCapUsd);
+    // What each call really cost, the judge's included.
+    setSpendSink(({ costUsd, feature }) => {
+      meter.add(costUsd ?? 0);
+      if (process.env.EVAL_SPEND_LOG)
+        appendFileSync(process.env.EVAL_SPEND_LOG, `${costUsd ?? 'unknown'}\t${feature}\n`);
+    });
     const caseScores: CaseScore[] = [];
     let stoppedOnBudget = false;
     // Fixed at start so every incremental checkpoint rewrites the SAME file.
@@ -205,7 +212,6 @@ describe('eval scorecard', () => {
           console.warn(`  ⏱ ${c.name} run ${i + 1}: ${String(err)} — counted as failed`);
           continue;
         }
-        meter.add(estimateCostUsd(opts.model, trajectory.usage));
         runs += 1;
 
         const grades: GradeResult[] = [];
@@ -213,6 +219,11 @@ describe('eval scorecard', () => {
         for (const grd of grades)
           if (grd.pass) graderPasses[grd.name] = (graderPasses[grd.name] ?? 0) + 1;
         if (casePassed(grades)) passes += 1;
+        // One line per run, to read what was said and to count what went wrong.
+        if (process.env.EVAL_RUN_LOG) {
+          const line = { case: c.name, run: i + 1, pass: casePassed(grades), grades, trajectory };
+          appendFileSync(process.env.EVAL_RUN_LOG, `${JSON.stringify(line)}\n`);
+        }
       }
 
       const threshold = c.threshold ?? DEFAULT_THRESHOLD;

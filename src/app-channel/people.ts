@@ -1,39 +1,39 @@
-import { resolveRosterMember } from '../agent/audience.js';
+import { accountName, accountsOf, OWNER_ACCOUNT_ID, type Account } from '../accounts/directory.js';
+import { appThreadId } from '../accounts/threads.js';
 import type { SunnyConfig } from '../config/index.js';
-import { normalize } from '../gateway/auth.js';
 
-/** Someone who may use the app: the owner or a family member. Each has a private conversation. */
+/** Someone who may use the app. Each has a private conversation. */
 export interface AppPerson {
+  accountId: string;
   name: string;
-  /** The phone number on the roster that sign-in was approved from. */
-  identity: string;
-  isOwner: boolean;
+  role: Account['role'];
   threadId: string;
-  /** What the transcript records. Family use their roster identity, so memory knows who they are. */
+  /** What the transcript records as the sender. */
   senderId: string;
 }
 
 export const OWNER_THREAD = 'app:dm:owner';
 
+export function appPersonOf(account: Account): AppPerson {
+  const isDevon = account.id === OWNER_ACCOUNT_ID;
+  return {
+    accountId: account.id,
+    name: accountName(account),
+    role: account.role,
+    threadId: appThreadId(account.id),
+    senderId: isDevon ? 'app-owner' : account.id,
+  };
+}
+
 /**
- * Resolve a roster identity, or the owner when it is null (phones paired before family could sign
- * in). Looked up on every request, so removing someone from the roster signs them out.
+ * Whose phone this is. `identity` is what the device row stores: an account id or a phone
+ * number. One that stores neither is nobody's. Looked up on every request, so an account that is
+ * removed is signed out.
  */
 export function appPerson(config: SunnyConfig, identity: string | null): AppPerson | null {
-  const owner = config.owner.identities[0];
-  const wanted = identity ?? owner;
-  const member = wanted ? resolveRosterMember(wanted, config) : null;
-  if (!wanted || !member) return null;
-  const isOwner = config.owner.identities.some((id) => normalize(id) === normalize(wanted));
-  const main = normalize(member.identity);
-  return {
-    name: member.name,
-    identity: normalize(wanted),
-    isOwner,
-    // Encoded like a Sendblue DM, so `rosterMemberOfThread` can tell whose conversation it is.
-    threadId: isOwner ? OWNER_THREAD : `app:dm:${Buffer.from(main).toString('base64url')}`,
-    senderId: isOwner ? 'app-owner' : main,
-  };
+  const directory = accountsOf(config);
+  const account = identity && (directory.byId(identity) ?? directory.byIdentity(identity));
+  return account ? appPersonOf(account) : null;
 }
 
 /** A typed phone number as E.164, or null. Ten digits are taken as a US or Canadian number. */

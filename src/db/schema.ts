@@ -3,10 +3,12 @@ import {
   bigserial,
   boolean,
   date,
+  doublePrecision,
   index,
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -69,6 +71,10 @@ export const schedules = pgTable(
     spec: text('spec').notNull(), // ISO timestamp | duration (e.g. '2h') | cron expr
     prompt: text('prompt').notNull(), // what Sunny should do when it fires
     threadId: text('thread_id').notNull(), // delivery target (default: owner DM)
+    /** Whose schedule: the fired run acts for this account, and only they can see or cancel it.
+     *  Null only on rows from before accounts; startup fills those in, and a row that still has
+     *  none is refused, never run as the owner. */
+    accountId: text('account_id'),
     /** Optional explicit audience (run-audiences #4; unified-voice-layer D-VL10):
      *  `person:<name>` | `nobody` | `thread:<id>` — the fired run is for that party regardless
      *  of the creating thread. Null → the creating thread's agent (the common per-person
@@ -285,7 +291,7 @@ export const threadCompactions = pgTable(
     boundaryCreatedAt: timestamp('boundary_created_at', { withTimezone: true }).notNull(),
     /** …and `message_id` (the tuple tiebreaker, matching `recentWindow`'s ordering). */
     boundaryMessageId: text('boundary_message_id').notNull(),
-    /** The summary replayed as the window's head (content contract in skill:dreaming). */
+    /** The summary replayed as the window's head (content contract in the dreaming schedule). */
     summary: text('summary').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -295,11 +301,12 @@ export const threadCompactions = pgTable(
 export type ThreadCompactionRow = typeof threadCompactions.$inferSelect;
 
 /**
- * The GLOBAL dreaming watermark (context-lifecycle): how far the digest has processed,
+ * Each account's dreaming watermark (context-lifecycle): how far the digest has processed,
  * advanced only at the END of a successful dream (`sunny dream advance`) so a failed
  * dream reprocesses its span. Deliberately independent of per-thread compaction
  * boundaries — the dream may decline to compact a quiet thread yet must still memorize
- * its content exactly once. A single row (id 'global'), upserted.
+ * its content exactly once. `id` is the account id. The old shared row (id 'global') is where an
+ * owner with no row of their own starts from.
  */
 export const dreamState = pgTable('dream_state', {
   id: text('id').primaryKey(),
@@ -393,7 +400,7 @@ export const appMessages = pgTable(
 export const appDevices = pgTable('app_devices', {
   id: uuid('id').primaryKey().defaultRandom(),
   deviceHint: text('device_hint'),
-  /** Whose phone: a roster identity. Null = the owner. */
+  /** Whose phone: an account id, or the phone number it was paired with. Null is refused. */
   identity: text('identity'),
   /** Expo push token, once they allow notifications. */
   pushToken: text('push_token'),
@@ -401,6 +408,21 @@ export const appDevices = pgTable('app_devices', {
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Counters that keep sign-in by text from being abused (`src/app-channel/signInLimits.ts`): texts
+ * and tries per number, per address and overall, and the tries used on each number's current code.
+ * Keys hold hashes, not numbers.
+ */
+export const signInLimits = pgTable(
+  'sign_in_limits',
+  {
+    key: text('key').primaryKey(),
+    count: integer('count').notNull(),
+    resetsAt: timestamp('resets_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [index('sign_in_limits_resets_idx').on(t.resetsAt)],
+);
 
 export type AppMessageRow = typeof appMessages.$inferSelect;
 export type AppDeviceRow = typeof appDevices.$inferSelect;
@@ -452,3 +474,168 @@ export const apps = pgTable(
 );
 
 export type AppRow = typeof apps.$inferSelect;
+
+/**
+ * Who may use Sunny (`src/accounts`). `id` is also what `tasks.person` and `apps.person` store:
+ * 'owner' for Devon, a phone number for the other owner, `acc_<hex>` for everyone who signs up.
+ */
+export const accounts = pgTable('accounts', {
+  id: text('id').primaryKey(),
+  /** Null until they say what to call them. */
+  name: text('name'),
+  /** 'owner' (the host's own people, listed in config.json) | 'member'. */
+  role: text('role').notNull(),
+  timezone: text('timezone').notNull(),
+  /** Claimed once, when the welcome turn starts. */
+  welcomedAt: timestamp('welcomed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  /** Set = no access, as if the account did not exist. */
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+});
+
+/** Every address that is this person (phone, email, Slack id), as `normalize` writes it. */
+export const accountIdentities = pgTable(
+  'account_identities',
+  {
+    identity: text('identity').primaryKey(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+  },
+  (t) => [index('account_identities_account_idx').on(t.accountId)],
+);
+
+/**
+ * Whose conversation a thread is. History search reads only the threads listed here for the account
+ * asking. A private chat has exactly one row; a group has one per person in it (`shared`).
+ */
+export const threadAccounts = pgTable(
+  'thread_accounts',
+  {
+    threadId: text('thread_id').notNull(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    shared: boolean('shared').notNull().default(false),
+  },
+  (t) => [
+    primaryKey({ columns: [t.threadId, t.accountId] }),
+    uniqueIndex('thread_accounts_private_uniq')
+      .on(t.threadId)
+      .where(sql`not ${t.shared}`),
+    index('thread_accounts_account_idx').on(t.accountId),
+  ],
+);
+
+/** Who uploaded a file to the app. `id` is the media id the app is given. */
+export const appMedia = pgTable(
+  'app_media',
+  {
+    id: text('id').primaryKey(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('app_media_account_idx').on(t.accountId)],
+);
+
+/** People who chose to share some things (family memory, apps) and can message each other. */
+export const families = pgTable('families', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  createdBy: text('created_by').references(() => accounts.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const familyMembers = pgTable(
+  'family_members',
+  {
+    familyId: text('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.familyId, t.accountId] }),
+    index('family_members_account_idx').on(t.accountId),
+  ],
+);
+
+/** An invitation by phone number, which may not have an account yet. */
+export const familyInvites = pgTable(
+  'family_invites',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    familyId: text('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    /** As `normalize` writes it. */
+    phone: text('phone').notNull(),
+    invitedBy: text('invited_by').references(() => accounts.id, { onDelete: 'set null' }),
+    /** 'pending' | 'accepted' | 'declined' | 'cancelled' */
+    status: text('status').notNull().default('pending'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    respondedAt: timestamp('responded_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('family_invites_pending_uniq')
+      .on(t.familyId, t.phone)
+      .where(sql`${t.status} = 'pending'`),
+    index('family_invites_phone_idx').on(t.phone, t.status),
+  ],
+);
+
+/** An app its owner lets a family see. */
+export const appShares = pgTable(
+  'app_shares',
+  {
+    appId: text('app_id')
+      .notNull()
+      .references(() => apps.id, { onDelete: 'cascade' }),
+    familyId: text('family_id')
+      .notNull()
+      .references(() => families.id, { onDelete: 'cascade' }),
+    sharedBy: text('shared_by')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.appId, t.familyId] })],
+);
+
+export type AccountRow = typeof accounts.$inferSelect;
+export type FamilyRow = typeof families.$inferSelect;
+export type FamilyInviteRow = typeof familyInvites.$inferSelect;
+/** What each model call cost (`src/spend`). One row per call that got a response. */
+export const modelCalls = pgTable(
+  'model_calls',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    /** When the response finished, which is when it is billed. */
+    at: timestamp('at', { withTimezone: true }).notNull(),
+    /** US dollars. Null until known: a call cut off mid-answer is priced later by its id. */
+    costUsd: doublePrecision('cost_usd'),
+    generationId: text('generation_id'),
+    model: text('model').notNull(),
+    feature: text('feature').notNull(),
+    /** The rest is the `SpendSource`: 'chat' | 'subagent' | 'scheduled', or null if unknown. */
+    kind: text('kind'),
+    threadId: text('thread_id'),
+    person: text('person'),
+    taskId: text('task_id'),
+    label: text('label'),
+  },
+  (t) => [index('model_calls_at_idx').on(t.at)],
+);
+
+export type ModelCallRow = typeof modelCalls.$inferSelect;
+
+/** OpenRouter's running total for our key, read hourly: two readings say what it billed between. */
+export const spendReadings = pgTable('spend_readings', {
+  at: timestamp('at', { withTimezone: true }).primaryKey(),
+  totalUsd: doublePrecision('total_usd').notNull(),
+});

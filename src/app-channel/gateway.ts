@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { DataUIPart } from 'ai';
 import { and, asc, desc, eq, gt, gte, isNotNull, lt } from 'drizzle-orm';
+import { accountsOf, OWNER_ACCOUNT_ID } from '../accounts/directory.js';
+import { accountOfThread } from '../accounts/threads.js';
+import { ARRIVED, claimWelcome, welcomeId, welcomeWaiting } from '../accounts/welcome.js';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
 import { appDevices, appMessages, type AppMessageRow } from '../db/schema.js';
@@ -19,7 +22,8 @@ import { logger } from '../logger.js';
 import { getLiveBus } from '../observability/live.js';
 import { LiveFolder, type AppEvent } from './live.js';
 import { attachmentRef, appMediaPath, importOutbound, type AppMedia } from './media.js';
-import { appPerson, type AppPerson } from './people.js';
+import { noRoomFor } from './ownership.js';
+import { appPerson, appPersonOf, type AppPerson } from './people.js';
 import { sendPush } from './push.js';
 import { transcribe } from './transcribe.js';
 
@@ -95,8 +99,9 @@ export class AppGateway implements Gateway {
   private readonly live = new Map<string, LiveFolder>();
   private readonly listeners = new Map<
     (e: AppEvent) => void,
-    { deviceId: string; threadId: string; tasks: boolean }
+    { deviceId: string; threadId: string; tasks: boolean; close?: () => void }
   >();
+  private readonly unsubscribe = new Map<string, () => void>();
   private readonly sentAt = new Map<string, number>();
   private readonly sendChain = new Map<string, Promise<unknown>>();
   /** Per thread: memos being listened to, and what was sent after them. */
@@ -120,6 +125,9 @@ export class AppGateway implements Gateway {
         this.deps.config.speechMode === 'direct',
       );
       this.live.set(threadId, live);
+      // Here, so that someone who signs up later is followed from their first message.
+      const stop = getLiveBus().subscribeThread(threadId, (ev) => live!.handle(ev));
+      this.unsubscribe.set(threadId, stop);
     }
     return live;
   }
@@ -129,13 +137,9 @@ export class AppGateway implements Gateway {
   }
 
   async start(): Promise<void> {
-    const { owner, family } = this.deps.config;
-    const people = [null, ...family.flatMap((p) => p.identities.slice(0, 1))]
-      .map((identity) => appPerson(this.deps.config, identity))
-      .filter((p) => p !== null);
-    for (const { threadId } of people)
-      getLiveBus().subscribeThread(threadId, (ev) => this.liveFor(threadId).handle(ev));
-    if (people.length === 0) log.warn('no one can sign in to the app', { owner: owner.name });
+    const people = accountsOf(this.deps.config).all().map(appPersonOf);
+    for (const { threadId } of people) this.liveFor(threadId);
+    if (people.length === 0) log.warn('no one can sign in to the app');
     for (const person of people) await this.resumeHearing(person);
     log.info('Sunny app channel ready');
   }
@@ -145,6 +149,18 @@ export class AppGateway implements Gateway {
   }
 
   // --- from the phone -------------------------------------------------------
+
+  /**
+   * Their phone is opening the conversation. The first time, Sunny starts talking: they see typing
+   * at once. Until the hello is sent, every reconnect makes sure that it is still on its way.
+   */
+  async arrive(person: AppPerson): Promise<void> {
+    if (person.role !== 'member') return;
+    await claimWelcome(this.deps.db, person.accountId);
+    if (!(await welcomeWaiting(this.deps.db, person.accountId))) return;
+    this.liveFor(person.threadId).setTyping(true);
+    this.handle(this.inboundEvent(person, welcomeId(person.accountId), ARRIVED, new Date()));
+  }
 
   /** Accept a message. Idempotent on `id`, so the app can safely retry. */
   async receive(
@@ -200,6 +216,8 @@ export class AppGateway implements Gateway {
       toSunny(message),
       new Date(message.createdAt),
     );
+    // If they write before Sunny has said hello, one reply does both.
+    if (person.role === 'member') await claimWelcome(this.deps.db, person.accountId);
     const isNew = await this.deps.store.appendInbound(
       event,
       message.media.map((m) => attachmentRef(this.deps.config.runtimeDir, m)),
@@ -318,9 +336,8 @@ export class AppGateway implements Gateway {
       attachments: [],
       timestamp,
       isGroup: false,
-      isOwner: person.isOwner,
-      isTrusted: true,
-      senderRole: person.isOwner ? 'owner' : 'family',
+      isOwner: person.accountId === OWNER_ACCOUNT_ID,
+      senderRole: person.role,
     };
   }
 
@@ -352,11 +369,17 @@ export class AppGateway implements Gateway {
     deviceId: string,
     afterSeq: number,
     push: (e: AppEvent) => void,
-    opts: { tasks?: boolean } = {},
+    /** `close`: how to end this connection, when the account is deleted. */
+    opts: { tasks?: boolean; close?: () => void } = {},
   ): Promise<() => void> {
     let queue: AppEvent[] | null = [];
     const listener = (e: AppEvent) => (queue ? queue.push(e) : push(e));
-    this.listeners.set(listener, { deviceId, threadId, tasks: opts.tasks ?? false });
+    this.listeners.set(listener, {
+      deviceId,
+      threadId,
+      tasks: opts.tasks ?? false,
+      close: opts.close,
+    });
     try {
       const missed = await this.deps.db
         .select()
@@ -376,6 +399,21 @@ export class AppGateway implements Gateway {
     return () => void this.listeners.delete(listener);
   }
 
+  /** These conversations are being erased: hang up on any phone, and keep nothing about them. */
+  forget(threadIds: string[]): void {
+    for (const threadId of threadIds) {
+      for (const [fn, listener] of this.listeners) {
+        if (listener.threadId !== threadId) continue;
+        this.listeners.delete(fn);
+        listener.close?.();
+      }
+      this.unsubscribe.get(threadId)?.();
+      this.unsubscribe.delete(threadId);
+      this.live.delete(threadId);
+      this.sentAt.delete(threadId);
+    }
+  }
+
   /**
    * Tell this person's connected phones to fetch their task list again. `task`: the one Sunny
    * changed during this conversation's turn, which the turn's messages are then about.
@@ -390,7 +428,7 @@ export class AppGateway implements Gateway {
   send(
     threadId: string,
     message: OutboundMessage,
-    opts?: { persist?: boolean },
+    opts?: { persist?: boolean; id?: string },
   ): Promise<SendResult> {
     return runSerial(this.sendChain, threadId, () => this.doSend(threadId, message, opts));
   }
@@ -398,13 +436,16 @@ export class AppGateway implements Gateway {
   private async doSend(
     threadId: string,
     message: OutboundMessage,
-    opts?: { persist?: boolean },
+    opts?: { persist?: boolean; id?: string },
   ): Promise<SendResult> {
     const { config, store, db } = this.deps;
     let media: AppMedia | undefined;
     let mediaError: string | undefined;
     if (message.attachment) {
       try {
+        const account = await accountOfThread(db, config, threadId);
+        const full = account && (await noRoomFor(db, config, account));
+        if (full) throw new Error(full);
         media = await importOutbound(config.runtimeDir, message.attachment.pathOrUrl);
       } catch (err) {
         mediaError = err instanceof Error ? err.message : String(err);
@@ -412,7 +453,7 @@ export class AppGateway implements Gateway {
         if (message.attachment.required) return { mediaError };
       }
     }
-    const id = randomUUID();
+    const id = opts?.id ?? randomUUID();
     const [row] = await db
       .insert(appMessages)
       .values({
@@ -423,11 +464,13 @@ export class AppGateway implements Gateway {
         media: media ? [media] : [],
         task: this.liveFor(threadId).about(),
       })
+      .onConflictDoNothing()
       .returning();
+    if (!row) return { messageId: id }; // already said
     const draftId = this.liveFor(threadId).sent(message.text);
     this.emit(threadId, {
       type: 'message',
-      message: toMessage(row!),
+      message: toMessage(row),
       ...(draftId ? { draftId } : {}),
     });
     this.sentAt.set(threadId, Date.now());

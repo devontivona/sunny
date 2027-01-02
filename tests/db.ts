@@ -39,7 +39,7 @@ export async function createTestDb(): Promise<TestDb> {
     const { db, pool } = createDb(override);
     await runMigrations(db);
     await db.execute(
-      sql`TRUNCATE TABLE "messages", "schedules", "schedule_runs" RESTART IDENTITY CASCADE`,
+      sql`TRUNCATE TABLE "messages", "schedules", "schedule_runs", "accounts", "families", "dream_state", "app_messages", "app_devices" RESTART IDENTITY CASCADE`,
     );
     return { db, teardown: () => pool.end() };
   }

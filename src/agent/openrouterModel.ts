@@ -5,6 +5,7 @@ import type {
 } from '@ai-sdk/provider';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from '@workflow/serde';
+import { recordingFetch, sourceFromTags, type SpendSource } from '../spend/record.js';
 
 /**
  * OpenRouter transport for every Sunny model call.
@@ -22,7 +23,7 @@ import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from '@workflow/serde';
  * WHY a class and not just `createAnthropic({ fetch })(id)`: durable turns journal the model
  * across the `doStreamStep` boundary via the WDK class-serialization protocol, and
  * `AnthropicLanguageModel`'s serializer drops non-JSON config (the `fetch`), so tags would silently
- * vanish on the host. This wrapper journals only `{ modelId, tags }`, which is plain data and never
+ * vanish on the host. This wrapper journals only `{ modelId, tags, spend }`, plain data and never
  * an API key (the bare provider journaled its resolved key header). It builds the real provider
  * lazily on the host, where `process.env` is available.
  */
@@ -101,13 +102,24 @@ export function taggingFetch(tags: OpenRouterTags, base: typeof fetch = fetch): 
 export function createOpenRouterAnthropicModel(
   modelId: string,
   tags: OpenRouterTags,
+  spend?: SpendSource,
 ): LanguageModelV4 {
   const apiKey = process.env[OPENROUTER_API_KEY_ENV];
   if (!apiKey) throw new Error(`${OPENROUTER_API_KEY_ENV} is not set; cannot call the model.`);
   return createAnthropic({
     baseURL: OPENROUTER_BASE_URL,
     authToken: apiKey,
-    fetch: taggingFetch(openrouterMetadata(tags)),
+    fetch: taggingFetch(
+      openrouterMetadata(tags),
+      recordingFetch(
+        {
+          model: modelId,
+          feature: tags.feature ?? 'unknown',
+          source: spend ?? sourceFromTags(tags),
+        },
+        fetch,
+      ),
+    ),
   })(modelId) as LanguageModelV4;
 }
 
@@ -135,10 +147,12 @@ export class OpenRouterLanguageModel implements LanguageModelV4 {
   constructor(
     public readonly modelId: string,
     public readonly tags: OpenRouterTags,
+    /** Whose work this is, for our own spending record. Never sent to OpenRouter. */
+    public readonly spend?: SpendSource,
   ) {}
 
   private get inner(): LanguageModelV4 {
-    this.innerModel ??= createOpenRouterAnthropicModel(this.modelId, this.tags);
+    this.innerModel ??= createOpenRouterAnthropicModel(this.modelId, this.tags, this.spend);
     return this.innerModel;
   }
 
@@ -153,19 +167,29 @@ export class OpenRouterLanguageModel implements LanguageModelV4 {
   static [WORKFLOW_SERIALIZE](model: OpenRouterLanguageModel): {
     modelId: string;
     tags: OpenRouterTags;
+    spend?: SpendSource;
   } {
-    return { modelId: model.modelId, tags: model.tags };
+    return {
+      modelId: model.modelId,
+      tags: model.tags,
+      ...(model.spend ? { spend: model.spend } : {}),
+    };
   }
 
   static [WORKFLOW_DESERIALIZE](data: {
     modelId: string;
     tags: OpenRouterTags;
+    spend?: SpendSource;
   }): OpenRouterLanguageModel {
-    return new OpenRouterLanguageModel(data.modelId, data.tags);
+    return new OpenRouterLanguageModel(data.modelId, data.tags, data.spend);
   }
 }
 
 /** The Sunny model factory: `openrouterModel('deepseek/deepseek-v4.1-flash-1214', { feature: 'agent-turn' })`. */
-export function openrouterModel(modelId: string, tags: OpenRouterTags): OpenRouterLanguageModel {
-  return new OpenRouterLanguageModel(modelId, tags);
+export function openrouterModel(
+  modelId: string,
+  tags: OpenRouterTags,
+  spend?: SpendSource,
+): OpenRouterLanguageModel {
+  return new OpenRouterLanguageModel(modelId, tags, spend);
 }

@@ -33,6 +33,7 @@ import {
 import { AuthStore } from '../../../../src/dashboard/auth/store.js';
 import {
   constantTimeEqual,
+  SESSION_COOKIE,
   signSession,
   verifySession,
 } from '../../../../src/dashboard/auth/session.js';
@@ -56,7 +57,6 @@ import {
  */
 
 const log = logger('dashboard');
-const SESSION_COOKIE = 'dash_session';
 const PENDING_COOKIE = 'dash_pending';
 const STARTED_AT = Date.now();
 
@@ -269,15 +269,16 @@ export default defineEventHandler(async (event) => {
       setResponseStatus(event, 400);
       return approvalPage('Missing authorization code or state.', false);
     }
-    const serverName = findOAuthServerByState(config.runtimeDir, state);
-    const entry = serverName ? getMcpServer(config.runtimeDir, serverName) : undefined;
+    const { runtimeDir } = config;
+    const serverName = findOAuthServerByState(runtimeDir, state);
+    const entry = serverName ? getMcpServer(runtimeDir, serverName) : undefined;
     if (!serverName || !entry) {
       setResponseStatus(event, 400);
       return approvalPage('Unknown or expired authorization request (state mismatch).', false);
     }
     try {
       const provider = new SunnyOAuthProvider({
-        runtimeDir: config.runtimeDir,
+        runtimeDir,
         serverName,
         serverUrl: entry.url,
       });

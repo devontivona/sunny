@@ -11,6 +11,7 @@ import {
   videoSheetPath,
   type PreparedImage,
 } from '../gateway/media.js';
+import { relayText, type Relay } from '../untrusted.js';
 import { groupSpeakerPrefix as speakerPrefix, isDirectSpeech, lastToolIndex } from './delivery.js';
 
 /**
@@ -50,6 +51,8 @@ export {
 export interface MediaResolveOptions {
   /** Injectable byte reader (tests pass a fake; production reads from disk). */
   readFile?: (path: string) => Buffer;
+  /** How notes name a saved file. Default: where it is on this host. */
+  fileName?: (path: string) => string;
   /** Injectable image preparer (tests fake it; production downscales via ImageMagick). */
   prepareImage?: (bytes: Buffer, mediaType: string) => PreparedImage | null;
   maxInlineCount?: number;
@@ -295,7 +298,9 @@ export function resolveInboundMediaParts(
     }
     const ref = (part as { data?: AttachmentRef }).data;
     if (!ref) continue;
-    out.push(attachmentToPart(ref, { read, prepare, maxBytes, atCap: inlined >= maxCount }));
+    const fileName = opts.fileName ?? ((p: string) => p);
+    const atCap = inlined >= maxCount;
+    out.push(attachmentToPart(ref, { read, prepare, maxBytes, atCap, fileName }));
     if (out[out.length - 1]?.type === 'file') inlined++;
     else if (ref.kind === 'video' && ref.path && inlined < maxCount) {
       // A video itself stays a note; its contact sheet, when the channel made one, is viewable.
@@ -331,9 +336,10 @@ function attachmentToPart(
     prepare: (bytes: Buffer, mediaType: string) => PreparedImage | null;
     maxBytes: number;
     atCap: boolean;
+    fileName: (path: string) => string;
   },
 ): UIMessage['parts'][number] {
-  const at = ref.path ? `, saved at ${ref.path}` : '';
+  const at = ref.path ? `, saved at ${ctx.fileName(ref.path)}` : '';
   const head = `[attachment: ${ref.name} (${ref.mediaType})`;
   if (ref.error || !ref.path)
     return note(`${head} — could not be saved: ${ref.error ?? 'no file'}]`);
@@ -367,10 +373,21 @@ function attachmentToPart(
   return filePart(prepared.mediaType, ref.name, prepared.bytes);
 }
 
+/** A message someone had Sunny pass on, labelled and quoted. */
+function renderRelay(msg: UIMessage): UIMessage {
+  if (!msg.parts?.some((p) => p.type === 'data-relay')) return msg;
+  return {
+    ...msg,
+    parts: msg.parts.map((p) =>
+      p.type === 'data-relay' ? { type: 'text', text: relayText(p.data as Relay) } : p,
+    ),
+  };
+}
+
 export function rowToUIMessage(row: StoredMessage, isGroup: boolean): Omit<UIMessage, 'id'> {
-  const prefix = row.role === 'user' && isGroup ? speakerPrefix(row.senderName, row.isOwner) : '';
+  const prefix = row.role === 'user' && isGroup ? speakerPrefix(row.senderName) : '';
   if (row.payload && typeof row.payload === 'object') {
-    const msg = row.payload as UIMessage;
+    const msg = renderRelay(row.payload as UIMessage);
     if (prefix && msg.role === 'user') return prefixUserMessage(msg, prefix);
     return msg;
   }

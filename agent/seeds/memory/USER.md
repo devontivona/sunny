@@ -1,5 +1,5 @@
-# USER — model of {{ownerName}}
+# USER — model of {{name}}
 
-_Durable facts about {{ownerName}}: identity, preferences, people, comms style. Sunny keeps this current; {{ownerName}} can hand-edit it._
+_Durable facts about {{name}}: identity, preferences, people, comms style. Sunny keeps this current._
 
-- Name: {{ownerName}}
+- Name: {{name}}

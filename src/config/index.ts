@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import type { AccountDirectory } from '../accounts/directory.js';
 import { readSeedFile } from '../agentDir.js';
 
 /**
@@ -75,8 +76,8 @@ export const ConfigSchema = z.object({
     })
     .default({ name: 'Devon', identities: [] }),
   /**
-   * Family roster (multiplayer-family D1): people who message Sunny with the SAME elevated
-   * trust tier as the owner. Each entry has a display name and one or more stable identities
+   * The other owners: equals of `owner`, with everything that gives (see src/accounts). People
+   * who sign up in the app are members and are not listed here. Each entry has a display name and one or more stable identities
    * (phone/email), matched with the same normalization as `owner`. Shaped generally so a
    * future lower-trust `friend` tier is a data change, not a schema change. Identity here is
    * the channel-stable address — no cryptographic pairing yet (that lands in security-permissions).
@@ -166,6 +167,12 @@ export const ConfigSchema = z.object({
       retentionDays: z.number().int().nonnegative().default(30),
     })
     .default({ retentionDays: 30 }),
+  /**
+   * Countries whose mobile numbers can be texted a sign-in code, as two-letter codes. Kept short on
+   * purpose: each text costs money, and far more in some countries. The ones Sunny knows are in
+   * src/app-channel/smsCountries.ts.
+   */
+  smsCountries: z.array(z.string()).default(['US', 'CA']),
   /** Always-on skills index budget (agent-skills D-SK2) + optional dedicated repo (D-SK8). */
   skills: z
     .object({
@@ -195,6 +202,8 @@ export const ConfigSchema = z.object({
 export type SunnyConfig = z.infer<typeof ConfigSchema> & {
   /** Absolute path to the runtime dir (`~/.sunny`), injected at load time. */
   runtimeDir: string;
+  /** Everyone who may use Sunny, loaded from the database. Read it with `accountsOf(config)`. */
+  accounts?: AccountDirectory;
 };
 
 /** Resolve the runtime dir (`~/.sunny`, overridable via SUNNY_HOME). A plain
@@ -213,6 +222,17 @@ export function runtimeDir(): string {
  *  `skills/`, and `media/`, so no repo nests inside another's tracked tree. */
 export function stateDir(runtimeDir: string): string {
   return join(runtimeDir, 'state');
+}
+
+/** A file in an account's registries (credentials, MCP servers), from its `configFor` runtimeDir: where
+ *  it is, and how to commit it. They all live in the one `state` repo. */
+export function registryFile(
+  home: string,
+  name: string,
+): { path: string; runtimeDir: string; inState: string } {
+  const [, root = home, slug] = /^(.*)\/accounts\/([a-z0-9-]+)$/.exec(home) ?? [];
+  const inState = slug ? `accounts/${slug}/${name}` : name;
+  return { path: join(stateDir(root), inState), runtimeDir: root, inState };
 }
 
 /** The `data` repository working tree (`~/.sunny/data`, runtime-home-data-split). A git

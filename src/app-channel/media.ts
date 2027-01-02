@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { fetchPublic } from '../net/publicFetch.js';
 import {
   contentTypeForName,
   extForMediaType,
@@ -114,7 +115,7 @@ export async function finishMedia(stored: string, name: string): Promise<AppMedi
       duration = (await probe(path)).duration;
       await run(
         'ffmpeg',
-        ['-v', 'error', '-y', '-i', path, '-frames:v', '1', '-vf', SCALE, poster],
+        ['-v', 'error', '-y', ...SAFE_INPUT, '-i', path, '-frames:v', '1', '-vf', SCALE, poster],
         { timeout: 60_000 },
       );
       await writeSheet(path, duration);
@@ -149,9 +150,14 @@ export async function finishMedia(stored: string, name: string): Promise<AppMedi
       ...(duration ? { duration } : {}),
     };
   } catch (err) {
-    for (const p of [path, poster, videoSheetPath(path)]) rmSync(p, { force: true });
+    removeMedia(path);
     throw new UnsupportedMediaError(`not a readable ${kind}: ${String(err).slice(0, 300)}`);
   }
+}
+
+/** Delete a stored file and what was made from it. */
+export function removeMedia(path: string): void {
+  for (const p of [path, posterPath(path), videoSheetPath(path)]) rmSync(p, { force: true });
 }
 
 /** Phones sometimes mislabel photos (HEIC sent as JPEG): rename an image to what its bytes are. */
@@ -171,21 +177,30 @@ function trustContents(path: string): string {
   return renamed;
 }
 
+/** Real containers only: a playlist would make ffmpeg open whatever file or address it names. */
+const SAFE_INPUT = [
+  '-format_whitelist',
+  'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,flv,ogg,asf',
+  '-protocol_whitelist',
+  'file',
+];
+
 const SCALE = "scale='min(1280,iw)':-2";
 
 async function probe(
   path: string,
   stream: 'v' | 'a' = 'v',
-): Promise<{ duration: number; codec: string }> {
+): Promise<{ duration: number; codec: string; format: string }> {
   const { stdout } = await run(
     'ffprobe',
     [
       '-v',
       'error',
+      ...SAFE_INPUT,
       '-select_streams',
       `${stream}:0`,
       '-show_entries',
-      'stream=codec_name:format=duration',
+      'stream=codec_name:format=duration,format_name',
       '-of',
       'json',
       path,
@@ -194,11 +209,15 @@ async function probe(
   );
   const out = JSON.parse(stdout) as {
     streams?: { codec_name?: string }[];
-    format?: { duration?: string };
+    format?: { duration?: string; format_name?: string };
   };
   const codec = out.streams?.[0]?.codec_name;
   if (!codec) throw new Error(`no ${stream} stream`);
-  return { codec, duration: Number(out.format?.duration) || 0 };
+  return {
+    codec,
+    duration: Number(out.format?.duration) || 0,
+    format: out.format?.format_name ?? '',
+  };
 }
 
 /** Nine evenly spaced frames in one image: how the model sees a video (see turn.ts). */
@@ -210,6 +229,7 @@ async function writeSheet(path: string, duration: number): Promise<void> {
       '-v',
       'error',
       '-y',
+      ...SAFE_INPUT,
       '-i',
       path,
       '-frames:v',
@@ -225,34 +245,32 @@ async function writeSheet(path: string, duration: number): Promise<void> {
 /** Store a file Sunny is sending (local path or URL), converted if an iPhone couldn't play it. */
 export async function importOutbound(runtimeDir: string, pathOrUrl: string): Promise<AppMedia> {
   let bytes: Buffer;
-  let declared: string;
   const name = pathOrUrl.split(/[?#]/)[0]!.split('/').pop() || 'media';
   if (isHttpUrl(pathOrUrl)) {
-    const res = await fetch(pathOrUrl, { signal: AbortSignal.timeout(60_000) });
-    if (!res.ok) throw new Error(`could not download ${pathOrUrl} (HTTP ${res.status})`);
-    if (Number(res.headers.get('content-length')) > MAX_UPLOAD_BYTES)
-      throw new Error('file too big');
-    bytes = Buffer.from(await res.arrayBuffer());
-    declared = res.headers.get('content-type') ?? contentTypeForName(name);
+    const res = await fetchPublic(pathOrUrl, { maxBytes: MAX_UPLOAD_BYTES, timeoutMs: 60_000 });
+    if (res.status < 200 || res.status > 299)
+      throw new Error(`could not download ${pathOrUrl} (HTTP ${res.status})`);
+    bytes = res.body;
   } else {
     bytes = await waitForStableFile(pathOrUrl);
-    declared = contentTypeForName(pathOrUrl);
   }
   if (bytes.length > MAX_UPLOAD_BYTES) throw new Error('file too big to send (95 MB limit)');
 
+  // What it is comes from the bytes. A file name or a server can claim anything.
   const image = sniffMediaType(bytes, '');
   if (image.startsWith('image/')) {
     const path = newMediaPath(runtimeDir, image);
     writeFileSync(path, bytes);
     return finishMedia(path, name);
   }
-  if (!declared.startsWith('video/')) throw new UnsupportedMediaError('not an image or video');
   const path = newMediaPath(runtimeDir, 'video/mp4');
   const source = `${path}.src`;
   try {
     writeFileSync(source, bytes);
-    const { codec } = await probe(source);
-    const playable = declared.startsWith('video/mp4') && ['h264', 'hevc'].includes(codec);
+    const { codec, format } = await probe(source).catch(() => {
+      throw new UnsupportedMediaError('not an image or video');
+    });
+    const playable = format.includes('mp4') && ['h264', 'hevc'].includes(codec);
     if (playable) renameSync(source, path);
     else
       await run(
@@ -261,6 +279,7 @@ export async function importOutbound(runtimeDir: string, pathOrUrl: string): Pro
           '-v',
           'error',
           '-y',
+          ...SAFE_INPUT,
           '-i',
           source,
           '-c:v',

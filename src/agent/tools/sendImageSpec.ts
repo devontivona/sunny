@@ -38,16 +38,20 @@ export function sendImageToModelOutput({
   if (output.status !== 'delivered') {
     return { type: 'error-text', value: `IMAGE NOT SENT: ${output.error}` };
   }
-  const media = output.media as { name?: string; path?: string; url?: string } | undefined;
+  const media = output.media as
+    | { name?: string; ref?: string; path?: string; url?: string }
+    | undefined;
   const label = media?.name ?? media?.url ?? 'image';
   // Name the durable copy (or passthrough URL) in the TEXT so it survives the persist
   // boundary (history keeps only the text parts — see `persistableToolOutput`, which
   // also lifts the path back out for dashboard rendering) and a later turn can view it.
-  const where = media?.path
-    ? `, saved at ${media.path}`
-    : media?.url && media.url !== label
-      ? `, from ${media.url}`
-      : '';
+  const where = media?.ref
+    ? `, as ${media.ref}`
+    : media?.path
+      ? `, saved at ${media.path}`
+      : media?.url && media.url !== label
+        ? `, from ${media.url}`
+        : '';
   if (output.preview) {
     return imageContent(
       `Image delivered (${label}${where}). Below is EXACTLY what was sent — verify it is ` +
@@ -80,4 +84,18 @@ export const SEND_IMAGE_SPEC = {
     caption: z.string().optional().describe('Optional short caption delivered with the image.'),
   }),
   toModelOutput: sendImageToModelOutput,
+} as const;
+
+/** For people with no reach into this host: it takes their own media or a public link. */
+export const MEMBER_SEND_IMAGE_SPEC = {
+  ...SEND_IMAGE_SPEC,
+  description:
+    'Send ONE image in this conversation: a photo already in it, by the media:… name shown next ' +
+    'to it, or a public link that points directly at an image. An optional short caption rides ' +
+    'along. Your reply text is still delivered separately, so do not repeat the caption there. ' +
+    'Fails, sending nothing, if it is not an image. On success the result shows you what was sent.',
+  inputSchema: z.object({
+    pathOrUrl: z.string().min(1).describe('A media:… name, or a direct public https link.'),
+    caption: z.string().optional().describe('Optional short caption delivered with the image.'),
+  }),
 } as const;

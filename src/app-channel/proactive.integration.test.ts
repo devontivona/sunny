@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDb, type TestDb } from '../../tests/db.js';
+import { makeConfig } from '../../tests/factories.js';
 import { FakeGateway } from '../../tests/fakes/gateway.js';
-import type { SunnyConfig } from '../config/index.js';
+import { initAccounts } from '../accounts/index.js';
 import { appDevices } from '../db/schema.js';
 import { MultiChannelGateway } from '../gateway/multiChannel.js';
 import { ConversationStore } from '../gateway/store.js';
@@ -10,11 +11,10 @@ import { AppGateway } from './gateway.js';
 import { appPerson, OWNER_THREAD } from './people.js';
 import { proactiveThread } from './proactive.js';
 
-const config = {
-  speechMode: 'direct',
+const config = makeConfig({
   owner: { name: 'Devon', identities: ['+15550000001'] },
   family: [{ name: 'Kate', identities: ['+1 (555) 000-0002'] }],
-} as SunnyConfig;
+});
 const SUNNY = '+15550000009';
 const devonText = sendblueDmThreadId(SUNNY, '+15550000001');
 const kateText = sendblueDmThreadId(SUNNY, '+15550000002');
@@ -29,6 +29,7 @@ const phone = (d: Partial<typeof appDevices.$inferInsert>) =>
 
 beforeEach(async () => {
   tdb = await createTestDb();
+  await initAccounts(tdb.db, config);
   const store = new ConversationStore(tdb.db, 30);
   gateway = new MultiChannelGateway(new FakeGateway(), {
     app: new AppGateway({ config, store, db: tdb.db }),
@@ -43,7 +44,9 @@ describe('proactiveThread', () => {
   });
 
   it('uses the app only for the person who is signed in', async () => {
-    await phone({}); // paired before phones had an identity: the owner's
+    await phone({}); // says nobody's
+    expect(await route(devonText)).toBe(devonText);
+    await phone({ identity: 'owner' });
     expect(await route(devonText)).toBe(OWNER_THREAD);
     expect(await route(kateText)).toBe(kateText);
     await phone({ identity: '+15550000002' });

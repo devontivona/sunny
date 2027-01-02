@@ -38,20 +38,20 @@ describe('lintIndex + renderLintReport', () => {
 
 describe('lint (from-disk verify-after-fix loop)', () => {
   it('reads the live memory tree and reports clean after the drift is fixed', async () => {
-    const { makeConfig } = await import('../../tests/factories.js');
+    const { makeConfig, scopeFor } = await import('../../tests/factories.js');
     const { memoryPaths } = await import('../memory/index.js');
     const { mkdirSync, writeFileSync } = await import('node:fs');
     const config = makeConfig();
-    const paths = memoryPaths(config.runtimeDir);
+    const paths = memoryPaths(config, scopeFor(config));
     mkdirSync(paths.topicsDir, { recursive: true });
-    writeFileSync(paths.topic('orphan'), 'body\n');
+    writeFileSync(`${paths.topicsDir}/orphan.md`, 'body\n');
     writeFileSync(paths.INDEX, '- gone: stale\n');
 
-    const dirty = lint(config);
+    const dirty = lint(config, scopeFor(config));
     expect(dirty).toContain('topic doc with NO INDEX line (add one): orphan');
     expect(dirty).toContain('INDEX line with NO topic doc (remove or fix): gone');
 
     writeFileSync(paths.INDEX, '- orphan: real description of the orphan doc\n');
-    expect(lint(config)).toContain('consistent — clean');
+    expect(lint(config, scopeFor(config))).toContain('consistent — clean');
   });
 });
