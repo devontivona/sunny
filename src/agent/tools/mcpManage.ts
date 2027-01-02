@@ -1,9 +1,10 @@
 import { tool } from 'ai';
-import type { SunnyConfig } from '../../config/index.js';
+import { isMemberHome, type SunnyConfig } from '../../config/index.js';
 import { listCredentials, type CredentialResolver } from '../../credentials/index.js';
 import {
   connectMcp,
   detectMcpAuth,
+  fetchFor,
   probeMcp,
   McpAuthorizationRequired,
   type ConnectDeps,
@@ -65,6 +66,8 @@ export async function execMcpManage(
     runtimeDir: config.runtimeDir,
     consent: deps.consent,
   };
+  // A member has their own servers and no vault, and "the owner" is nobody they should be sent to.
+  const member = isMemberHome(config.runtimeDir);
   try {
     // Whatever is being checked or changed, the next turn should see the server as it is now.
     if (input.name && input.action !== 'list')
@@ -87,6 +90,10 @@ export async function execMcpManage(
       case 'add': {
         if (!input.name) return 'ERROR: add requires name';
         if (!input.url) return 'ERROR: add requires url';
+        if (member && !/^https:\/\//i.test(input.url.trim()))
+          return 'ERROR: the URL must start with https://';
+        if (member && input.auth_kind === 'header')
+          return 'ERROR: services that need an API key or token can’t be connected yet.';
         let auth: McpAuth | undefined;
         try {
           auth = authFromInput(input);
@@ -98,12 +105,20 @@ export async function execMcpManage(
         // token server is flagged so Sunny asks the owner for the secret (request-and-tell).
         let note = '';
         if (!auth) {
-          const detected = await detectMcpAuth(input.url);
+          const detected = await detectMcpAuth(input.url, undefined, fetchFor(config.runtimeDir));
+          if (member && detected.scheme === 'token')
+            return (
+              `Not added: this server needs an API key or token, and those can’t be connected yet. ` +
+              `Only services with their own sign-in page, or none, can be.`
+            );
+          if (member && detected.scheme === 'unknown')
+            return `Not added: couldn’t reach that server (${detected.detail ?? 'no answer'}).`;
           if (detected.scheme === 'oauth') {
             auth = { kind: 'oauth' };
-            note =
-              `\nDetected: this server uses OAuth. Ask me to connect it (I'll send you a ` +
-              `consent link to tap) — no token to paste.`;
+            note = member
+              ? `\nIt has its own sign-in page. Probe it now to get the link for them.`
+              : `\nDetected: this server uses OAuth. Ask me to connect it (I'll send you a ` +
+                `consent link to tap) — no token to paste.`;
           } else if (detected.scheme === 'token') {
             note =
               `\nDetected: this server needs a static token. Add it to the Sunny vault, then ` +
@@ -131,7 +146,7 @@ export async function execMcpManage(
           transport: input.transport,
           auth,
           purpose: input.purpose,
-          addedBy: config.owner.name,
+          ...(member ? {} : { addedBy: config.owner.name }),
         });
         return (
           `Added MCP server "${entry.name}" → ${serverHost(entry.url)} ` +
@@ -208,7 +223,7 @@ export async function execMcpManage(
         if (!input.name) return `ERROR: ${input.action} requires name`;
         await setMcpEnabled(config.runtimeDir, input.name, input.action === 'enable');
         return input.action === 'enable'
-          ? `Enabled "${input.name}" — its tools will load on your owner-DM turns.`
+          ? `Enabled "${input.name}" — its tools will load from the next turn.`
           : `Disabled "${input.name}" — its tools no longer load.`;
       }
 
@@ -244,7 +259,7 @@ export async function execMcpManage(
           if (err instanceof McpAuthorizationRequired && err.authorizationUrl) {
             return (
               `Cleared the stored OAuth client/tokens for "${input.name}" and registered a ` +
-              `fresh client. Send the owner this consent link to authorize, then probe again:\n` +
+              `fresh client. Send ${member ? 'them' : 'the owner'} this consent link to authorize, then probe again:\n` +
               `${err.authorizationUrl}`
             );
           }
@@ -264,14 +279,15 @@ function errText(err: unknown): string {
 /** Shape a connect/probe failure — OAuth consent gets a clear request-and-tell hint,
  *  plus a stale-client warning when the consent link is doomed to be rejected. */
 function probeError(name: string, err: unknown, runtimeDir: string): string {
+  const who = isMemberHome(runtimeDir) ? 'them' : 'the owner';
   if (err instanceof McpAuthorizationRequired) {
     const stale = staleRedirectHint(runtimeDir, name);
     const warn = stale ? `\n${stale}` : '';
     return err.authorizationUrl
-      ? `"${name}" needs OAuth consent. Send the owner this link to authorize, then probe again:\n${err.authorizationUrl}${warn}`
-      : `"${name}" needs OAuth authorization — ask the owner to complete consent.${warn}`;
+      ? `"${name}" needs OAuth consent. Send ${who} this link to authorize, then probe again:\n${err.authorizationUrl}${warn}`
+      : `"${name}" needs OAuth authorization — ask ${who} to complete consent.${warn}`;
   }
-  return `ERROR connecting to "${name}": ${errText(err)} (check the URL/auth with the owner).`;
+  return `ERROR connecting to "${name}": ${errText(err)} (check the URL/auth with ${who}).`;
 }
 
 /**

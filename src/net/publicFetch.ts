@@ -3,7 +3,7 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { BlockList, isIP, isIPv4 } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { pipeline, type Readable } from 'node:stream';
+import { pipeline, Readable, Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 
 /**
@@ -129,6 +129,11 @@ export interface PublicFetchDeps {
 const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) ' +
   'Chrome/124.0.0.0 Safari/537.36';
+const BROWSER = {
+  'user-agent': USER_AGENT,
+  'accept-language': 'en',
+  'accept-encoding': 'gzip, deflate, br',
+};
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
 /** `deps` exists for tests, which need a fake resolver and a server on loopback. Everything else
@@ -144,7 +149,9 @@ export function createPublicFetch(deps: PublicFetchDeps) {
     try {
       let url = parsePublicUrl(rawUrl);
       for (let hop = 0; ; hop++) {
-        const res = await connect(url, await allowedAddresses(url, signal), signal, opts);
+        const res = await connect(deps, url, await allowedAddresses(deps, url, signal), signal, {
+          headers: { ...BROWSER, accept: opts.accept ?? '*/*' },
+        });
         const status = res.statusCode ?? 0;
         const location = res.headers.location;
         if (REDIRECTS.has(status) && location) {
@@ -167,61 +174,140 @@ export function createPublicFetch(deps: PublicFetchDeps) {
       throw err;
     }
   };
-
-  async function allowedAddresses(url: URL, signal: AbortSignal): Promise<string[]> {
-    const host = url.hostname.replace(/^\[|\]$/g, '');
-    // Node skips `lookup` for a literal address, so it must be checked here.
-    const addresses = isIP(host) ? [host] : await abortable(deps.resolve(host), signal);
-    if (addresses.length === 0) throw new Error('that site name has no address');
-    // One private answer condemns the name: a public site has no reason to give one.
-    if (!addresses.every(deps.isAllowed)) {
-      throw new BlockedUrlError('that address is not on the public internet');
-    }
-    return addresses;
-  }
-
-  function connect(
-    url: URL,
-    addresses: string[],
-    signal: AbortSignal,
-    { accept = '*/*' }: PublicFetchOptions,
-  ): Promise<IncomingMessage> {
-    const pinned = addresses.map((address) => ({ address, family: isIPv4(address) ? 4 : 6 }));
-    const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
-    return new Promise((resolve, reject) => {
-      const req = request(url, {
-        agent: false, // no pooled sockets and no proxy from the environment
-        signal,
-        headers: {
-          'user-agent': USER_AGENT,
-          accept,
-          'accept-language': 'en',
-          'accept-encoding': 'gzip, deflate, br',
-        },
-        lookup: (_host, options, done) => {
-          if (options.all) done(null, pinned);
-          else done(null, pinned[0]!.address, pinned[0]!.family);
-        },
-      });
-      req.on('response', (res) => {
-        // Already guaranteed by the pinning above. Kept so that a change to how we connect fails
-        // closed.
-        if (!deps.isAllowed(res.socket.remoteAddress ?? '')) {
-          res.destroy();
-          reject(new BlockedUrlError('that address is not on the public internet'));
-        } else resolve(res);
-      });
-      req.on('error', reject);
-      req.on('close', () => reject(new Error('the connection closed without an answer')));
-      req.end();
-    });
-  }
 }
 
-async function readBody(
-  res: IncomingMessage,
-  { maxBytes, onOversize }: PublicFetchOptions,
-): Promise<{ body: Buffer; truncated: boolean }> {
+async function allowedAddresses(
+  deps: PublicFetchDeps,
+  url: URL,
+  signal: AbortSignal,
+): Promise<string[]> {
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  // Node skips `lookup` for a literal address, so it must be checked here.
+  const addresses = isIP(host) ? [host] : await abortable(deps.resolve(host), signal);
+  if (addresses.length === 0) throw new Error('that site name has no address');
+  // One private answer condemns the name: a public site has no reason to give one.
+  if (!addresses.every(deps.isAllowed)) {
+    throw new BlockedUrlError('that address is not on the public internet');
+  }
+  return addresses;
+}
+
+interface Outgoing {
+  method?: string;
+  headers: Record<string, string>;
+  body?: Buffer;
+  /** Give up when nothing arrives for this long. */
+  idleMs?: number;
+}
+
+function connect(
+  deps: PublicFetchDeps,
+  url: URL,
+  addresses: string[],
+  signal: AbortSignal | undefined,
+  { method = 'GET', headers, body, idleMs }: Outgoing,
+): Promise<IncomingMessage> {
+  const pinned = addresses.map((address) => ({ address, family: isIPv4(address) ? 4 : 6 }));
+  const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
+  return new Promise((resolve, reject) => {
+    const req = request(url, {
+      agent: false, // no pooled sockets and no proxy from the environment
+      signal,
+      method,
+      headers,
+      lookup: (_host, options, done) => {
+        if (options.all) done(null, pinned);
+        else done(null, pinned[0]!.address, pinned[0]!.family);
+      },
+    });
+    req.on('response', (res) => {
+      // Already guaranteed by the pinning above. Kept so that a change to how we connect fails
+      // closed.
+      if (!deps.isAllowed(res.socket.remoteAddress ?? '')) {
+        res.destroy();
+        reject(new BlockedUrlError('that address is not on the public internet'));
+      } else resolve(res);
+    });
+    req.on('error', reject);
+    req.on('close', () => reject(new Error('the connection closed without an answer')));
+    if (idleMs)
+      req.setTimeout(idleMs, () => req.destroy(new Error(`nothing arrived for ${idleMs / 1000}s`)));
+    req.end(body);
+  });
+}
+
+/** How long a tool may work in silence, and the most one answer may hold. */
+const IDLE_MS = 120_000;
+const MAX_ANSWER_BYTES = 20_000_000;
+
+/**
+ * The same guard in the shape of `fetch`, for a client library that talks to a server a member chose:
+ * any method, and an answer that streams. Redirects are followed for reads only, and a login is never
+ * carried to another site.
+ */
+export function createPublicRequest(
+  deps: PublicFetchDeps,
+  { idleMs = IDLE_MS, maxBytes = MAX_ANSWER_BYTES } = {},
+): typeof globalThis.fetch {
+  return async (input, init) => {
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    let url = parsePublicUrl(input instanceof Request ? input.url : String(input));
+    const request = new Request(input, init);
+    const { method, redirect } = request;
+    const body = request.body ? Buffer.from(await request.arrayBuffer()) : undefined;
+    const headers = Object.fromEntries(request.headers);
+    headers['accept-encoding'] = 'identity';
+    if (body) headers['content-length'] = String(body.length);
+    for (let hop = 0; ; hop++) {
+      const timely = AbortSignal.timeout(20_000);
+      const addresses = await allowedAddresses(
+        deps,
+        url,
+        signal ? AbortSignal.any([signal, timely]) : timely,
+      );
+      const res = await connect(deps, url, addresses, signal, { method, headers, body, idleMs });
+      const status = res.statusCode ?? 0;
+      const location = res.headers.location;
+      if (!REDIRECTS.has(status) || !location || redirect === 'manual')
+        return answer(res, maxBytes);
+      res.destroy();
+      if (redirect === 'error' || !['GET', 'HEAD'].includes(method))
+        throw new Error('the server tried to redirect');
+      if (hop >= 5) throw new Error('more than 5 redirects');
+      const next = parsePublicUrl(location, url.href);
+      if (next.origin !== url.origin) {
+        delete headers.authorization;
+        delete headers.cookie;
+      }
+      url = next;
+    }
+  };
+}
+
+function answer(res: IncomingMessage, maxBytes: number): Response {
+  const status = res.statusCode ?? 0;
+  const headers = new Headers();
+  for (const [name, values] of Object.entries(res.headersDistinct))
+    if (name !== 'content-encoding' && name !== 'content-length')
+      for (const value of values ?? []) headers.append(name, value);
+  if (status < 200 || status === 204 || status === 205 || status === 304) {
+    res.resume();
+    return new Response(null, { status: status < 200 ? 502 : status, headers });
+  }
+  let size = 0;
+  const limit = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      size += chunk.length;
+      if (size > maxBytes) done(new Error(`larger than ${maxBytes} bytes`));
+      else done(null, chunk);
+    },
+  });
+  const limited = pipeline(decoded(res), limit, () => {});
+  return new Response(Readable.toWeb(limited) as ReadableStream, { status, headers });
+}
+
+/** `pipeline` carries an error or a destroy from either stream to the other. */
+function decoded(res: IncomingMessage): Readable {
   const encoding = (res.headers['content-encoding'] ?? '').trim().toLowerCase();
   const decoder =
     encoding === 'gzip' || encoding === 'x-gzip'
@@ -231,8 +317,14 @@ async function readBody(
         : encoding === 'br'
           ? createBrotliDecompress()
           : null;
-  // `pipeline` carries an error or a destroy from either stream to the other.
-  const stream: Readable = decoder ? pipeline(res, decoder, () => {}) : res;
+  return decoder ? pipeline(res, decoder, () => {}) : res;
+}
+
+async function readBody(
+  res: IncomingMessage,
+  { maxBytes, onOversize }: PublicFetchOptions,
+): Promise<{ body: Buffer; truncated: boolean }> {
+  const stream = decoded(res);
   const chunks: Buffer[] = [];
   let size = 0;
   try {
@@ -261,10 +353,13 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-/** Fetch a URL from the public internet, or throw (`BlockedUrlError` when we refuse to). A non-2xx
- *  answer is returned, not thrown. */
-export const fetchPublic = createPublicFetch({
+const INTERNET: PublicFetchDeps = {
   resolve: async (hostname) =>
     (await dnsLookup(hostname, { all: true })).map(({ address }) => address),
   isAllowed: (ip) => isPublicAddress(ip),
-});
+};
+/** Fetch a URL from the public internet, or throw (`BlockedUrlError` when we refuse to). A non-2xx
+ *  answer is returned, not thrown. */
+export const fetchPublic = createPublicFetch(INTERNET);
+/** `fetch`, for the public internet only. */
+export const publicRequest = createPublicRequest(INTERNET);

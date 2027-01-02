@@ -54,7 +54,11 @@ import {
   CREDENTIAL_MANAGE_SPEC,
   type CredentialManageInput,
 } from '../src/agent/tools/credentialManageSpecs.js';
-import { MCP_MANAGE_SPEC, type McpManageInput } from '../src/agent/tools/mcpManageSpecs.js';
+import {
+  MCP_MANAGE_SPEC,
+  MEMBER_MCP_MANAGE_SPEC,
+  type McpManageInput,
+} from '../src/agent/tools/mcpManageSpecs.js';
 import type { McpToolDef } from '../src/mcp/turnTools.js';
 import type { Account, AccountRole } from '../src/accounts/directory.js';
 import type { RunRef, Scope } from '../src/accounts/scope.js';
@@ -1239,7 +1243,7 @@ export async function mcpManageStep(args: McpManageInput, ref?: RunRef): Promise
   const { execMcpManage } = await import('../src/agent/tools/mcpManage.js');
   const { configFor } = await import('../src/accounts/directory.js');
   const { resolverFromEnv } = await import('../src/credentials/index.js');
-  return asAccount(ref, 'owner', (rt, account) => {
+  return asAccount(ref, 'anyone', (rt, account) => {
     const { config, hostToolOverride } = rt as HostToolRuntime;
     if (hostToolOverride) return hostToolOverride('mcp_manage', args);
     return execMcpManage(configFor(config, account), resolverFromEnv() ?? undefined, {}, args);
@@ -1261,7 +1265,7 @@ export async function mcpCallStep(
   const { callMcpTool } = await import('../src/mcp/turnTools.js');
   const { configFor } = await import('../src/accounts/directory.js');
   const { resolverFromEnv } = await import('../src/credentials/index.js');
-  return asAccount<unknown>(ref, 'owner', (rt, account) => {
+  return asAccount<unknown>(ref, 'anyone', (rt, account) => {
     const { config, hostToolOverride } = rt as HostToolRuntime;
     if (hostToolOverride) return hostToolOverride(`${server}__${toolName}`, input);
     return callMcpTool(
@@ -1452,7 +1456,10 @@ export function grantTools(grants: Authority, ctx: GrantToolsCtx) {
       : {}),
     ...(has('mcp')
       ? {
-          mcp_manage: tool({ ...MCP_MANAGE_SPEC, execute: (args) => mcpManageStep(args, ref) }),
+          mcp_manage: tool({
+            ...(role === 'owner' ? MCP_MANAGE_SPEC : MEMBER_MCP_MANAGE_SPEC),
+            execute: (args: McpManageInput) => mcpManageStep(args, ref),
+          }),
           // Live MCP server tools (mcp D-MCP6/7), namespaced `<server>__<tool>` to avoid
           // clobbering native tools; the schema is the server's own JSON Schema; results are
           // untrusted content.

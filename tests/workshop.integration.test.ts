@@ -197,7 +197,8 @@ describe('the shell and files', () => {
     expect(takes(tools('owner').bash!)).toContain('credentials');
     expect(takes(member.app_write!)).not.toContain('url');
     expect(tools('owner')).not.toHaveProperty('app_publish');
-    for (const name of ['credential_manage', 'mcp_manage']) expect(member).not.toHaveProperty(name);
+    expect(member).not.toHaveProperty('credential_manage');
+    expect(takes(member.mcp_manage!)).not.toContain('auth_credential');
     for (const { description } of Object.values(member))
       expect(description).not.toMatch(/~\/\.sunny|SUNNY_REPO|credential_manage/);
   });

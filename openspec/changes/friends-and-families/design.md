@@ -20,8 +20,9 @@ if it is wrong, say so in your report rather than quietly diverging.
   2027-01-01 that he and Kate keep nothing from each other; private memory and history between them
   is for sensible conversation, not secrecy.
 - **Member**: memory, tasks, apps list, reminders/schedules, photos, `web_search`, `web_fetch`, and
-  `message` to people in their families. NO shell, file tools, `view_image` on host paths,
-  credentials, MCP, delegation, `oauth_callback`, host skills, or list of host skills.
+  `message` to people in their families, and MCP servers of their own (added 2027-01-02: public
+  internet only, no saved keys). NO shell, file tools, `view_image` on host paths, credentials,
+  owners' MCP servers, delegation, `oauth_callback`, host skills, or list of host skills.
 - A member-supplied or model-supplied path must never read the host: `send_image`/`send_video` take
   only that account's own media or a public URL. Every server-side fetch for a member refuses
   private, loopback, link-local and tailnet addresses, checked on the resolved IP and each redirect.

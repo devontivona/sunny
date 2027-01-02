@@ -20,8 +20,7 @@ const log = logger('mcp:turn');
  * whose `execute` is a journaled per-call step (`mcpCallStep`) that reconnects on the
  * host — connect-per-call, the durable analog of the old connect-per-turn.
  *
- * Only the interactive owner-DM turn discovers MCP tools — background/scheduled/child
- * runs never get them (the attended-only seam, D-MCP7). A server that fails to connect
+ * Runs holding the `mcp` grant discover them, each from its own account's servers. A server that fails to connect
  * DEGRADES GRACEFULLY: its tools are simply absent for the turn, the failure is logged,
  * and the owner is notified ONCE (deduped below) — it never fails the turn. MCP tool
  * RESULTS are untrusted content (prompt-injection class).
@@ -131,6 +130,14 @@ async function fetchTools(server: NamedServer, deps: ConnectDeps): Promise<McpTo
   try {
     const listed = await client.listTools();
     for (const t of listed.tools) {
+      // One name the model's API refuses would fail every turn, including the one that removes it.
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(`${server.name}__${t.name}`)) {
+        log.warn('mcp tool has an unusable name; omitting it', {
+          server: server.name,
+          tool: t.name.slice(0, 200),
+        });
+        continue;
+      }
       const inputSchema = sanitizeToolSchema(
         (t.inputSchema ?? { type: 'object' }) as Record<string, unknown>,
       );
