@@ -38,9 +38,11 @@ import {
 } from '../src/agent/tools/appSpecs.js';
 import {
   APP_PUBLISH_SPEC,
+  PHOTO_COPY_SPEC,
   MEMBER_APP_WRITE_SPEC,
   WORKSHOP_TOOL_SPECS,
   type AppPublishInput,
+  type PhotoCopyInput,
 } from '../src/agent/tools/workshopSpecs.js';
 import {
   WEB_TOOL_SPECS,
@@ -969,6 +971,25 @@ export async function fileEditStep(args: FileEditToolInput, ref?: RunRef): Promi
   });
 }
 
+/** Copy photos from a member's chat into their sandbox as a durable step. */
+export async function photoCopyStep(args: PhotoCopyInput, ref?: RunRef): Promise<string> {
+  'use step';
+
+  const { getRuntime } = await import('../src/runtime.js');
+  const { accountOf } = await import('../src/accounts/scope.js');
+  const { photosToWorkshop } = await import('../src/app-channel/ownership.js');
+  return atWork(ref, {
+    tool: 'photo_copy',
+    args,
+    owner: () =>
+      'ERROR: this is for a sandbox. Photos sent to you are files on this machine already.',
+    member: async (boxes) => {
+      const rt = await getRuntime();
+      return photosToWorkshop({ ...rt, boxes }, await accountOf(rt, ref), args);
+    },
+  });
+}
+
 /** Put a member's app online as a durable step. Owners host theirs from this machine themselves. */
 export async function appPublishStep(args: AppPublishInput, ref?: RunRef): Promise<string> {
   'use step';
@@ -1418,6 +1439,10 @@ export function grantTools(grants: Authority, ctx: GrantToolsCtx) {
           app_publish: tool({
             ...APP_PUBLISH_SPEC,
             execute: (a: AppPublishInput) => appPublishStep(a, ref),
+          }),
+          photo_copy: tool({
+            ...PHOTO_COPY_SPEC,
+            execute: (a: PhotoCopyInput) => photoCopyStep(a, ref),
           }),
         }
       : {}),

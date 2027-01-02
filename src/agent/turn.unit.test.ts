@@ -7,6 +7,7 @@ import {
   groupSpeakerPrefix,
   rowToUIMessage,
   steerMessageText,
+  resolveInboundMediaParts,
   toModelMessages,
   trimTrailingNonUser,
   usageOf,
@@ -436,5 +437,21 @@ describe('renderInterimNoteParts — undelivered interim text is marked in histo
     const json = JSON.stringify(await toModelMessages([row], false));
     expect(json).not.toContain('private working note');
     expect(json).toContain('just a reply');
+  });
+});
+
+describe('resolveInboundMediaParts — what a shown photo is called', () => {
+  const path = `/h/media/app/${'a'.repeat(32)}.jpg`;
+  const data = { path, mediaType: 'image/jpeg', kind: 'image', name: 'IMG_1.jpg', size: 3 };
+  const parts = [{ type: 'data-attachment', data }] as unknown as UIMessage['parts'];
+  const read = {
+    readFile: () => Buffer.from('jpg'),
+    prepareImage: (bytes: Buffer, mediaType: string) => ({ bytes, mediaType }),
+  };
+
+  it('is said just before it where files go by name, and nothing is added where they have paths', () => {
+    const named = resolveInboundMediaParts(parts, { ...read, fileName: () => 'media:abc.jpg' });
+    expect(named).toMatchObject([{ type: 'text', text: '[media:abc.jpg:]' }, { type: 'file' }]);
+    expect(resolveInboundMediaParts(parts, read)).toMatchObject([{ type: 'file' }]);
   });
 });

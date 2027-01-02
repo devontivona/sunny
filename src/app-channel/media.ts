@@ -4,13 +4,16 @@ import {
   closeSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
+  readFileSync,
   readSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fetchPublic } from '../net/publicFetch.js';
@@ -313,4 +316,33 @@ export function attachmentRef(runtimeDir: string, m: AppMedia): AttachmentRef {
     size: statSync(path).size,
     direction: 'inbound',
   };
+}
+
+/**
+ * A copy of a photo fit for a web page anyone may open: upright, at most 2000 pixels, in a format every
+ * browser shows, and without where, when or on what it was taken. Null if that can't be done; the
+ * original is never handed over instead.
+ */
+export async function photoForWeb(path: string): Promise<{ bytes: Buffer; ext: string } | null> {
+  const type = sniffMediaType(readFileSync(path), '');
+  const ext = { 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' }[type] ?? 'jpg';
+  if (!type.startsWith('image/')) return null;
+  const dir = mkdtempSync(join(tmpdir(), 'sunny-web-'));
+  try {
+    const out = join(dir, `out.${ext}`);
+    // The colour profile stays, or photos from phones look washed out.
+    const size = ext === 'gif' ? [] : ['-auto-orient', '-resize', '2000x2000>', '-quality', '85'];
+    const clean = [
+      ...['+profile', '!icc,*', '+set', 'comment'],
+      // PNG keeps notes of its own: only what the picture needs goes in.
+      ...['-define', 'png:exclude-chunks=all'],
+      ...['-define', 'png:include-chunks=iCCP,sRGB,gAMA,cHRM,tRNS'],
+    ];
+    await run('convert', [path, ...size, ...clean, out], { timeout: 60_000 });
+    return { bytes: readFileSync(out), ext };
+  } catch {
+    return null;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }

@@ -6,12 +6,12 @@ import type { Account } from '../accounts/directory.js';
 import { scopeOf, type RunRef } from '../accounts/scope.js';
 import { appThreadId } from '../accounts/threads.js';
 import { pathNamer } from '../agent/tools/memory.js';
-import { createBoxesClient } from '../boxes/client.js';
+import { BoxesError, createBoxesClient, type BoxesClient } from '../boxes/client.js';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
 import { appMedia, appMessages } from '../db/schema.js';
 import { isHttpUrl } from '../gateway/media.js';
-import { appMediaPath } from './media.js';
+import { appMediaPath, photoForWeb } from './media.js';
 
 /** Whose upload this is. What Sunny sends is theirs by being in their conversation. */
 export async function recordMedia(db: Db, accountId: string, id: string): Promise<void> {
@@ -94,8 +94,8 @@ export async function fileNamer(
 
 /**
  * What a run asked to send, as something safe to open. An owner's run can already read this host, so
- * it may name any path. Anyone else's gets its own media, an image in its own sandbox, or a URL. Every URL is fetched through
- * `fetchPublic` (see `importOutbound`), whoever chose it.
+ * it may name any path. Anyone else's gets its own media, an image in its own sandbox, or a URL. Every
+ * URL is fetched through `fetchPublic` (see `importOutbound`), whoever chose it.
  */
 export async function sendableMedia(
   db: Db,
@@ -131,4 +131,40 @@ async function fromWorkshop(
   );
   writeFileSync(copy, Buffer.from(image.base64, 'base64'), { mode: 0o600 });
   return copy;
+}
+
+/** Put photos from a member's chat in their sandbox, for something they're making. Only their own. */
+export async function photosToWorkshop(
+  deps: { db: Db; config: SunnyConfig; boxes: BoxesClient },
+  account: Account,
+  { photos, dir }: { photos: string[]; dir: string },
+): Promise<string> {
+  const { db, config, boxes } = deps;
+  const lines: string[] = [];
+  for (const name of photos) {
+    const id = MEDIA_REF.exec(name.trim())?.[1];
+    const own = id ? await ownMediaPath(db, config, account.id, id) : null;
+    const photo = own && (await photoForWeb(own));
+    if (!id || !own)
+      lines.push(
+        `${name}: NOT COPIED, no photo in this chat has that name. Use the media:… name just before it.`,
+      );
+    else if (!photo)
+      lines.push(`${name}: NOT COPIED, it isn't a photo that can be used on a page.`);
+    else {
+      const path = `${dir.replace(/\/+$/, '')}/${id.slice(0, 12)}.${photo.ext}`;
+      try {
+        const saved = await boxes.putFile({
+          account: account.id,
+          path,
+          base64: photo.bytes.toString('base64'),
+        });
+        lines.push(`${name}: copied to ${saved.path} (${Math.ceil(photo.bytes.length / 1024)} KB)`);
+      } catch (err) {
+        if (!(err instanceof BoxesError)) throw err;
+        lines.push(`${name}: NOT COPIED. ${err.message}`);
+      }
+    }
+  }
+  return lines.join('\n');
 }

@@ -152,6 +152,10 @@ export class Boxes {
       exec: (p) => this.inWorkshop(p.account, (vm) => tools.exec(vm, p, signal)),
       readFile: (p) => this.inWorkshop(p.account, (vm) => tools.readFile(vm, p.path, p)),
       writeFile: (p) => this.inWorkshop(p.account, (vm) => tools.writeFile(vm, p.path, p.content)),
+      putFile: (p) =>
+        this.inWorkshop(p.account, (vm) =>
+          tools.putFile(vm, p.path, Buffer.from(p.base64, 'base64')),
+        ),
       editFile: (p) =>
         this.inWorkshop(p.account, (vm) =>
           tools.editFile(vm, p.path, p.oldString, p.newString, p.replaceAll ?? false),

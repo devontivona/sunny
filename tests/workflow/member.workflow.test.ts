@@ -46,6 +46,7 @@ const MEMBER_TOOLS = [
   'mcp_manage',
   'memory_write',
   'message',
+  'photo_copy',
   'read_topic',
   'recall_expand',
   'recall_history',

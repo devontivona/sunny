@@ -79,19 +79,35 @@ export async function readFile(vm: Vm, path: string, opts: FileReadOpts): Promis
   return 'error' in loaded ? loaded.error : numberedWindow(path, loaded.text, opts);
 }
 
-export async function writeFile(vm: Vm, path: string, content: string): Promise<string> {
+/** Save it, making any missing folders. Answers with why not, or whether it replaced a file. */
+async function save(
+  vm: Vm,
+  path: string,
+  data: string | Buffer,
+): Promise<{ error: string } | { replaced: boolean }> {
   const full = insidePath(path);
   const found = await vm.stat(full);
-  if (found?.kind === 'directory') return directoryText(path);
-  if (found?.kind === 'other') return `ERROR: "${path}" is not a regular file`;
+  if (found?.kind === 'directory') return { error: directoryText(path) };
+  if (found?.kind === 'other') return { error: `ERROR: "${path}" is not a regular file` };
   if (!found) {
     const made = await vm.run(['/bin/sh', '-c', 'mkdir -p -- "$(dirname -- "$1")"', 'sh', full], {
       timeoutMs: 10_000,
     });
-    if (made.code !== 0) return `ERROR: could not create the folder for "${path}"`;
+    if (made.code !== 0) return { error: `ERROR: could not create the folder for "${path}"` };
   }
-  await vm.writeFile(full, content);
-  return wroteText(path, content, found !== null);
+  await vm.writeFile(full, data);
+  return { replaced: found !== null };
+}
+
+export async function writeFile(vm: Vm, path: string, content: string): Promise<string> {
+  const saved = await save(vm, path, content);
+  return 'error' in saved ? saved.error : wroteText(path, content, saved.replaced);
+}
+
+export async function putFile(vm: Vm, path: string, data: Buffer): Promise<{ path: string }> {
+  const saved = await save(vm, path, data);
+  if ('error' in saved) throw new BoxesError('refused', saved.error.replace(/^ERROR: /, ''));
+  return { path: insidePath(path) };
 }
 
 export async function editFile(

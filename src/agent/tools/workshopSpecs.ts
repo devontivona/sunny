@@ -108,6 +108,25 @@ export const APP_PUBLISH_SPEC = {
   inputSchema: publish,
 };
 
+const photos = z.object({
+  photos: z
+    .array(z.string())
+    .min(1)
+    .max(30)
+    .describe('The media:… names shown next to the photos in this chat.'),
+  dir: z.string().describe('The folder in the workshop to put them in, like ~/apps/<name>/photos.'),
+});
+
+export const PHOTO_COPY_SPEC = {
+  description:
+    'Copy photos from this chat into the workshop, to use in an app or file you are making. Each copy ' +
+    'is upright, at most 2000 pixels, and has had where and when it was taken removed. You get the ' +
+    'path of each. Photos only, not videos.',
+  inputSchema: photos,
+};
+
+export type PhotoCopyInput = z.infer<typeof photos>;
+
 export type AppPublishInput = z.infer<typeof publish>;
 
 /** Members' `app_write`: the address comes from publishing, and removing one takes it down. */
