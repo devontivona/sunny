@@ -15,11 +15,24 @@ import { resolveByName, type CredentialResolver } from '../../credentials/index.
 import { SECRET_ENV_KEYS } from '../../observability/redact.js';
 import { BASH_TOOL_SPECS } from './bashSpecs.js';
 import { FILE_TOOL_SPECS } from './fileSpecs.js';
+import {
+  DEFAULT_TIMEOUT_MS,
+  MAX_BUFFER_BYTES,
+  applyEdit,
+  decodeText,
+  directoryText,
+  errorText,
+  formatResult,
+  numberedWindow,
+  overflowText,
+  refuseEdit,
+  timeoutText,
+  wroteText,
+  type FileReadOpts,
+} from './toolText.js';
 
-const MAX_OUTPUT_CHARS = 30_000;
-const MAX_BUFFER_BYTES = 10 * 1024 * 1024;
-const DEFAULT_TIMEOUT_MS = 60_000;
-const MAX_FILE_BYTES = 100_000;
+export type { FileReadOpts };
+
 // After the timeout SIGTERMs the process group, how long to wait before SIGKILL +
 // hard-resolving the call regardless of whether the stdio pipes ever close (a
 // backgrounded grandchild can hold them open forever).
@@ -35,18 +48,6 @@ const BASH_ONLY_STRIPPED_ENV: readonly string[] = [];
 // Derived from redact.ts SECRET_ENV_KEYS (the single source of truth) so a newly
 // classified secret can't be scrubbed at telemetry sinks yet still leak here.
 const STRIPPED_ENV = [...new Set<string>([...SECRET_ENV_KEYS, ...BASH_ONLY_STRIPPED_ENV])];
-
-function clip(s: string, max = MAX_OUTPUT_CHARS): string {
-  return s.length <= max ? s : `${s.slice(0, max)}\n…[truncated ${s.length - max} chars]`;
-}
-
-function formatResult(stdout: string, stderr: string, exit: number | string): string {
-  const parts = [`exit: ${exit}`];
-  if (stdout.trim()) parts.push(`stdout:\n${clip(stdout)}`);
-  if (stderr.trim()) parts.push(`stderr:\n${clip(stderr)}`);
-  if (!stdout.trim() && !stderr.trim()) parts.push('(no output)');
-  return parts.join('\n');
-}
 
 interface RunOpts {
   /** Extra env vars merged into the (sanitized) subprocess environment. */
@@ -168,12 +169,8 @@ export async function runBash(
   const stdout = redact(r.stdout);
   const stderr = redact(r.stderr);
 
-  if (r.overflow) {
-    return `Command output exceeded ${MAX_BUFFER_BYTES} bytes and was aborted — narrow it (e.g. head/grep/tail).`;
-  }
-  if (r.timedOut) {
-    return `Command timed out after ${timeoutMs}ms (killed).\n${formatResult(stdout, stderr, 'timeout')}`;
-  }
+  if (r.overflow) return overflowText();
+  if (r.timedOut) return timeoutText(timeoutMs, stdout, stderr);
   if (r.error) {
     return formatResult(stdout, redact(r.error.message), 1);
   }
@@ -191,28 +188,16 @@ function expandHome(p: string): string {
   return p;
 }
 
-/** Load a text file for the file tools: expand `~`, refuse directories and binary (NUL)
- *  content. Returns the decoded text or an `ERROR: …` string (never throws). The binary
- *  guard matters beyond usability: NUL/invalid code points poison the durable turn's
- *  Postgres write — real documents (PDF/image) should ride in as an ATTACHMENT (natively
- *  ingested), not be read as text. */
+/** Load a text file for the file tools: expand `~`, refuse directories and binary content. Returns
+ *  the text or an `ERROR: …` string (never throws). Real documents (PDF/image) should ride in as an
+ *  ATTACHMENT (natively ingested), not be read as text. */
 function loadTextFile(path: string): { text: string } | { error: string } {
   try {
     const full = expandHome(path);
-    if (statSync(full).isDirectory())
-      return { error: `ERROR: "${path}" is a directory, not a file` };
-    const buf = readFileSync(full);
-    if (buf.includes(0)) {
-      return {
-        error:
-          `ERROR: "${path}" looks like a binary file (${buf.length} bytes), not text — not read. ` +
-          `If it's an image, open it with view_image to actually see it. If it's a PDF/image the ` +
-          `user sent, it's already available as an attachment; refer to that.`,
-      };
-    }
-    return { text: buf.toString('utf8') };
+    if (statSync(full).isDirectory()) return { error: directoryText(path) };
+    return decodeText(path, readFileSync(full));
   } catch (err) {
-    return { error: `ERROR: ${err instanceof Error ? err.message : String(err)}` };
+    return { error: errorText(err) };
   }
 }
 
@@ -246,18 +231,6 @@ function refuseStateWrite(path: string): string | null {
   );
 }
 
-export interface FileReadOpts {
-  /** 1-based first line of the window (default 1). */
-  offset?: number;
-  /** Max lines returned (default 2000). */
-  limit?: number;
-  /** Backstop cap on returned bytes (default 100000). */
-  maxBytes?: number;
-}
-
-const DEFAULT_READ_LIMIT = 2_000;
-const MAX_LINE_CHARS = 2_000;
-
 /**
  * Read a UTF-8 text file as a line-numbered window (cat -n style: number, tab, line) —
  * coding-agent-upgrade. `offset`/`limit` page through large files; `maxBytes` stays as a
@@ -266,39 +239,7 @@ const MAX_LINE_CHARS = 2_000;
  */
 export function readFileSafe(path: string, opts: FileReadOpts = {}): string {
   const loaded = loadTextFile(path);
-  if ('error' in loaded) return loaded.error;
-
-  const lines = loaded.text.split('\n');
-  // A trailing newline yields a phantom empty last element — drop it so counts are honest.
-  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
-
-  const offset = opts.offset ?? 1;
-  const limit = opts.limit ?? DEFAULT_READ_LIMIT;
-  const maxBytes = opts.maxBytes ?? MAX_FILE_BYTES;
-  if (offset > lines.length) {
-    return `ERROR: offset ${offset} is past the end of "${path}" (${lines.length} lines)`;
-  }
-
-  const out: string[] = [];
-  let bytes = 0;
-  let lastLine = offset - 1; // last line number actually emitted
-  for (let i = offset - 1; i < Math.min(lines.length, offset - 1 + limit); i++) {
-    const raw = lines[i] ?? '';
-    const clipped =
-      raw.length > MAX_LINE_CHARS ? `${raw.slice(0, MAX_LINE_CHARS)}…[line truncated]` : raw;
-    const numbered = `${String(i + 1).padStart(6)}\t${clipped}`;
-    bytes += numbered.length + 1;
-    if (bytes > maxBytes && out.length > 0) break; // keep at least one line
-    out.push(numbered);
-    lastLine = i + 1;
-  }
-
-  if (lastLine < lines.length) {
-    out.push(
-      `…[showing lines ${offset}–${lastLine} of ${lines.length}; continue with offset: ${lastLine + 1}]`,
-    );
-  }
-  return out.join('\n');
+  return 'error' in loaded ? loaded.error : numberedWindow(path, loaded.text, opts);
 }
 
 /**
@@ -312,14 +253,13 @@ export function writeFileSafe(path: string, content: string): string {
     const full = expandHome(path);
     const existed = existsSync(full);
     if (existed && statSync(full).isDirectory()) {
-      return `ERROR: "${path}" is a directory, not a file`;
+      return directoryText(path);
     }
     mkdirSync(dirname(full), { recursive: true });
     writeFileSync(full, content, 'utf8');
-    const lineCount = content === '' ? 0 : content.split('\n').length;
-    return `${existed ? 'Overwrote' : 'Wrote'} "${path}" (${Buffer.byteLength(content, 'utf8')} bytes, ${lineCount} lines).`;
+    return wroteText(path, content, existed);
   } catch (err) {
-    return `ERROR: ${err instanceof Error ? err.message : String(err)}`;
+    return errorText(err);
   }
 }
 
@@ -335,46 +275,23 @@ export function editFileSafe(
   newString: string,
   replaceAll = false,
 ): string {
-  if (oldString === '') return 'ERROR: old_string is empty — provide the exact text to replace.';
-  if (oldString === newString) {
-    return 'ERROR: old_string and new_string are identical — nothing to change.';
-  }
+  const pointless = refuseEdit(oldString, newString);
+  if (pointless) return pointless;
   try {
     const refused = refuseStateWrite(path);
     if (refused) return refused;
   } catch (err) {
-    return `ERROR: ${err instanceof Error ? err.message : String(err)}`;
+    return errorText(err);
   }
   const loaded = loadTextFile(path);
   if ('error' in loaded) return loaded.error;
-  const { text } = loaded;
-
-  const count = text.split(oldString).length - 1;
-  if (count === 0) {
-    const preview = oldString.length > 120 ? `${oldString.slice(0, 120)}…` : oldString;
-    return (
-      `ERROR: old_string not found in "${path}". Nothing was changed. Re-read the file and ` +
-      `copy the exact text — whitespace matters, and file_read line-number prefixes must be ` +
-      `stripped. Looked for: ${JSON.stringify(preview)}`
-    );
-  }
-  if (count > 1 && !replaceAll) {
-    return (
-      `ERROR: old_string matches ${count} places in "${path}". Nothing was changed. Widen ` +
-      `old_string with surrounding lines until it is unique, or pass replace_all to replace ` +
-      `every occurrence.`
-    );
-  }
-
+  const edit = applyEdit(path, loaded.text, oldString, newString, replaceAll);
+  if ('error' in edit) return edit.error;
   try {
-    const edited = text.split(oldString).join(newString);
-    writeFileSync(expandHome(path), edited, 'utf8');
-    const line = text.slice(0, text.indexOf(oldString)).split('\n').length;
-    return count === 1
-      ? `Edited "${path}": replaced 1 occurrence at line ${line}.`
-      : `Edited "${path}": replaced ${count} occurrences (first at line ${line}).`;
+    writeFileSync(expandHome(path), edit.edited, 'utf8');
+    return edit.done;
   } catch (err) {
-    return `ERROR: ${err instanceof Error ? err.message : String(err)}`;
+    return errorText(err);
   }
 }
 

@@ -1,5 +1,6 @@
 import { and, asc, eq, gt, gte, isNull, lte } from 'drizzle-orm';
 import { accountsOf } from '../accounts/directory.js';
+import { dailyBoxesLine } from '../boxes/report.js';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
 import { accounts, modelCalls, spendReadings, type ModelCallRow } from '../db/schema.js';
@@ -332,5 +333,11 @@ export async function spendReport(db: Db, config: SunnyConfig): Promise<string> 
   await priceUnpricedCalls(db);
   await takeReading(db);
   const now = new Date();
-  return renderSpendReport(await buildSpendReport(db, config, now), config.timezone, now);
+  const report = await buildSpendReport(db, config, now);
+  const boxes = await dailyBoxesLine(config.runtimeDir, (id) => {
+    const account = accountsOf(config).byId(id);
+    return (account && plainLabel(spendPerson(account).name)) || 'Someone';
+  });
+  if (boxes) report.notes.push(boxes);
+  return renderSpendReport(report, config.timezone, now);
 }
