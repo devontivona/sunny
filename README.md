@@ -112,6 +112,17 @@ devbox add langfuse -d "$PWD/deploy/langfuse" -c "PATH=/snap/bin:/usr/bin:/bin d
   `allowedHosts` (in `vite.config.unified.ts`). To run a second instance against the shared
   Postgres (e.g. a staged cutover), isolate its Nitro `buildDir` and set
   `SUNNY_DISABLE_SCHEDULER=1` so only one fires schedules.
+- **Friends' sandboxes (`sunny-boxes`):** members' shells, files and published apps run in small
+  virtual machines owned by a separate service (`src/boxes/`, contract in
+  `openspec/changes/friend-sandboxes/design.md`). Sunny asks for everything over a unix socket,
+  `~/.sunny/boxes/api.sock`; apps answer at `https://<name>.snny.ai` through a listener on
+  `127.0.0.1:8790`. Needs `/dev/kvm`. Without the service Sunny runs on and those tools say so.
+  ```bash
+  scripts/setup-boxes-service.sh            # install + enable; prints what this host still needs
+  systemctl --user restart sunny-boxes      # deploy: sandboxes sleep, and wake when next used
+  npm run cli -- boxes status               # also: stop, take-down, delete, backup, restore
+  npm run test:boxes                        # the real thing, in a throwaway home; skips without KVM
+  ```
 - **Sendblue (manual, per host):** inbound iMessage only works once this host is reachable at
   a public HTTPS URL (devbox + Cloudflare tunnel here). Set the Sendblue project's **Receive**
   (inbound) webhook to `<DASHBOARD_PUBLIC_URL>/webhooks/sendblue` (this host:

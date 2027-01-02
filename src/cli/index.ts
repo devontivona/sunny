@@ -35,6 +35,8 @@ commands (dream and memory lint work for a single account: add --account <id>, e
   dream advance --thread <threadId> --message <messageId>
                                        advance the account's dream watermark to that row
   spend report                         print the last 24 hours of model spending, ready to send
+  boxes status|stop|take-down|delete|backup|restore
+                                       friends' sandboxes and apps (boxes help says more)
 `;
 
 function fail(message: string): never {
@@ -78,6 +80,33 @@ async function sortCommand(
   process.stdout.write(`${cutover.cutoverSummary(result)}\n`);
 }
 
+/** Talks to the running `sunny-boxes`. The database only adds people's names, so it may be missing. */
+async function boxesCommand(config: SunnyConfig, args: string[]): Promise<void> {
+  const { runBoxes, BoxesUsageError } = await import('./boxes.js');
+  const { createBoxesClient, BoxesError } = await import('../boxes/client.js');
+  let people: { id: string; name: string }[] = [];
+  if (process.env.DATABASE_URL) {
+    const { createDb } = await import('../db/client.js');
+    const { refreshAccounts } = await import('../accounts/index.js');
+    const { db, pool } = createDb(process.env.DATABASE_URL);
+    try {
+      people = (await refreshAccounts(db, config))
+        .all()
+        .map(({ id, name }) => ({ id, name: name ?? id }));
+    } catch {
+      // ids will do
+    } finally {
+      await pool.end().catch(() => {});
+    }
+  }
+  try {
+    process.stdout.write(`${await runBoxes(createBoxesClient(config.runtimeDir), people, args)}\n`);
+  } catch (err) {
+    if (err instanceof BoxesUsageError || err instanceof BoxesError) fail(err.message);
+    throw err;
+  }
+}
+
 async function main(): Promise<void> {
   // Env bootstrap: the repo root's .env (two levels up from src/cli/), exactly what the
   // runtime reads for DATABASE_URL. Already-set env vars win over the file.
@@ -98,6 +127,11 @@ async function main(): Promise<void> {
 
   if (group === 'memory' && (command === 'sort' || command === 'unsort')) {
     await sortCommand(config, command, rest);
+    return;
+  }
+
+  if (group === 'boxes') {
+    await boxesCommand(config, [command, ...rest]);
     return;
   }
 

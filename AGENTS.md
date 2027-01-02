@@ -17,6 +17,7 @@ npm run build         # nitro build → .output
 npm test              # unit lane (pure logic; fast, no I/O)
 npm run test:integration  # integration lane (real modules vs in-process PGlite)
 npm run test:all      # unit + integration
+npm run test:boxes    # friends' sandboxes on real VMs (on demand; skips without KVM)
 npm run test:watch    # unit + integration in watch mode
 npm run coverage      # informational coverage (not a merge gate)
 npm run eval          # paid behavioral evals (real model) — on demand only
@@ -191,6 +192,10 @@ per-profile exceptions.
 - `src/gateway/` — normalized `Gateway` seam, Sendblue driver, conversation store, auth.
 - `src/accounts/` — whose everything is: accounts, roles, and the scope every private query or path
   takes. Read README "Accounts" before adding anything that stores or reads a person's data.
+- `src/boxes/` — friends' sandboxes and apps: the `sunny-boxes` process (`main.ts`), which shares no
+  database, `.env` or memory with Sunny. Sunny uses `client.ts` only. `vm.ts` alone imports
+  `microsandbox`; unit tests use `tests/fakes/vmHost.ts`. Member-made bytes are never unpacked or
+  opened by path on the host. After changing it, run `npm run test:boxes` (real VMs, needs KVM).
 - `src/memory/` — files-first memory soul (`~/.sunny/state/memory/`, inside the state repo);
   starter templates live in `agent/seeds/memory/`.
 - `src/cli/` — the `sunny` self-interaction CLI (`npx tsx src/cli/index.ts …`), the composable
