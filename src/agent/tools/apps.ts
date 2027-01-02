@@ -1,4 +1,5 @@
 import type { Account } from '../../accounts/directory.js';
+import { BoxesError, type BoxesClient } from '../../boxes/client.js';
 import type { SunnyConfig } from '../../config/index.js';
 import { appsFor, tellingWhoSees, type SeenApp } from '../../families/index.js';
 import { inline } from '../../untrusted.js';
@@ -15,6 +16,15 @@ import type { Db } from '../../db/client.js';
 import type { AppRow } from '../../db/schema.js';
 import { taskPerson } from '../../tasks/index.js';
 import type { AppListInput, AppWriteInput } from './appSpecs.js';
+import type { AppPublishInput } from './workshopSpecs.js';
+
+interface AppDeps {
+  db: Db;
+  config?: SunnyConfig;
+  gateway?: unknown;
+  /** Where apps in a sandbox are served from. */
+  boxes?: BoxesClient;
+}
 
 const line = (a: AppRow) =>
   `[${a.id}] ${a.emoji} ${a.name}: ${a.url}${a.description ? ` · ${a.description}` : ''}`;
@@ -49,7 +59,7 @@ export async function execAppList(
 }
 
 export async function execAppWrite(
-  deps: { db: Db; config?: SunnyConfig; gateway?: unknown },
+  deps: AppDeps,
   account: Account,
   input: AppWriteInput,
 ): Promise<string> {
@@ -59,8 +69,18 @@ export async function execAppWrite(
   const telling = <T>(change: () => Promise<T>) =>
     config ? tellingWhoSees({ db, config, gateway }, account, id, change) : change();
   const missing = `ERROR: no app ${id} on ${person.name}'s list.`;
+  if (account.role !== 'owner' && (!id || address !== undefined))
+    return 'ERROR: give the id of one of their apps. A new app, or a new address, comes from app_publish.';
   if (remove) {
     if (!id) return 'ERROR: say which app to remove, by id.';
+    const app = await getApp(db, person.key, id);
+    if (app?.boxId) {
+      // Down first: off the list but still up, nobody could find it to take it down.
+      const problem = await takeDown(deps.boxes, account, app.boxId);
+      if (problem) return `ERROR: it is still up. ${problem}`;
+      await telling(() => removeApp(db, person.key, id));
+      return `Taken down, and removed from the list: ${line(app)}`;
+    }
     const gone = await telling(() => removeApp(db, person.key, id));
     return gone ? `Removed from the list: ${line(gone)}\nThe site itself is still up.` : missing;
   }
@@ -79,4 +99,57 @@ export async function execAppWrite(
   const { name } = fields;
   const app = await telling(() => createApp(db, person.key, { ...fields, name, url }));
   return app ? `Added: ${line(app)}` : 'ERROR: that address was just added. See app_list.';
+}
+
+/** Why it couldn't be taken down, or null once it is gone. */
+async function takeDown(
+  boxes: BoxesClient | undefined,
+  account: Account,
+  boxId: string,
+): Promise<string | null> {
+  if (!boxes) return 'Sandboxes are not running on this machine right now.';
+  try {
+    // An owner may have taken it down already.
+    const up = await boxes.listApps({ account: account.id });
+    if (up.some((a) => a.id === boxId)) await boxes.takeDown({ account: account.id, appId: boxId });
+    return null;
+  } catch (err) {
+    if (err instanceof BoxesError) return err.message;
+    throw err;
+  }
+}
+
+/** Put a folder from a member's sandbox online and on their list. Safe to repeat. */
+export async function execAppPublish(
+  deps: AppDeps & { config: SunnyConfig; boxes: BoxesClient },
+  account: Account,
+  input: AppPublishInput,
+): Promise<string> {
+  const { db, config, gateway, boxes } = deps;
+  const person = taskPerson(account);
+  const { app_id: id, title, description, emoji, notes } = input;
+  const old = id ? await getApp(db, person.key, id) : null;
+  if (id && !old?.boxId) return `ERROR: no app ${id} of theirs to replace. See app_list.`;
+  const { app } = await boxes.publish({
+    account: account.id,
+    name: input.name,
+    dir: input.dir,
+    start: input.start,
+    appId: old?.boxId ?? undefined,
+  });
+  const url = appUrl(app.url)!;
+  // One published before may have missed the list, or be replaced by its name.
+  const listed = (await listApps(db, person.key)).find((a) => a.boxId === app.id || a.url === url);
+  const fields = { description, emoji, notes, url, boxId: app.id };
+  const named = title?.trim() ? { name: title } : {};
+  const row = await tellingWhoSees({ db, config, gateway }, account, listed?.id, () =>
+    listed
+      ? updateApp(db, person.key, listed.id, { ...fields, ...named })
+      : createApp(db, person.key, { ...fields, name: app.name.replace(/-/g, ' '), ...named }),
+  );
+  if (!row) return `It is live at ${url}, but not on their list. Publish it again to add it.`;
+  return listed
+    ? `Published, and live now: ${line(row)}`
+    : `Published, and in their Apps tab: ${line(row)}\nAnyone with that address can open it, so tell ` +
+        `${person.name} that along with the link.`;
 }

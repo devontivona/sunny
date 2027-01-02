@@ -37,6 +37,12 @@ import {
   type AppWriteInput,
 } from '../src/agent/tools/appSpecs.js';
 import {
+  APP_PUBLISH_SPEC,
+  MEMBER_APP_WRITE_SPEC,
+  WORKSHOP_TOOL_SPECS,
+  type AppPublishInput,
+} from '../src/agent/tools/workshopSpecs.js';
+import {
   WEB_TOOL_SPECS,
   type WebFetchInput,
   type WebSearchInput,
@@ -50,6 +56,7 @@ import { MCP_MANAGE_SPEC, type McpManageInput } from '../src/agent/tools/mcpMana
 import type { McpToolDef } from '../src/mcp/turnTools.js';
 import type { Account, AccountRole } from '../src/accounts/directory.js';
 import type { RunRef, Scope } from '../src/accounts/scope.js';
+import type { BoxesClient } from '../src/boxes/client.js';
 import type { Audience, Authority, RunIdentity } from '../src/agent/audience.js';
 import type { SendResult } from '../src/gateway/types.js';
 
@@ -807,93 +814,173 @@ async function inScope<T>(
   return run(rt, scope);
 }
 
-/** Run a host shell command as a durable step (shared host-tool execute). */
+interface Work<T> {
+  tool: string;
+  args: unknown;
+  /** What is about to be run or saved, which may have come from someone else (`othersCommand`). */
+  text?: ['bash' | 'file', string];
+  owner: (rt: Runtime, account: Account) => Promise<T> | T;
+  member: (boxes: BoxesClient, account: string) => Promise<T>;
+}
+
+/**
+ * THE place that decides where the shell and file tools work: an owner's on this host, a member's in
+ * their own sandbox. There is no default and no fallback. Without an account or a role it knows, or
+ * with the sandboxes down, the answer is an error.
+ */
+async function atWork<T>(ref: RunRef | undefined, work: Work<T>): Promise<T | string> {
+  const { othersCommand } = await import('../src/families/consent.js');
+  const { BoxesError, createBoxesClient } = await import('../src/boxes/client.js');
+  return asAccount<T | string>(ref, 'anyone', async (rt, account) => {
+    const unseen = work.text && (await othersCommand(rt, account, ...work.text));
+    if (unseen) return unseen;
+    const { hostToolOverride } = rt as HostToolRuntime;
+    if (hostToolOverride) return hostToolOverride(work.tool, work.args);
+    if (account.role === 'owner') return work.owner(rt, account);
+    if (account.role !== 'member') return 'ERROR: this account has nowhere to run that.';
+    try {
+      return await work.member(createBoxesClient(rt.config.runtimeDir), account.id);
+    } catch (err) {
+      if (err instanceof BoxesError) return `ERROR: ${err.message}`;
+      throw err;
+    }
+  });
+}
+
+/** Run a shell command as a durable step. */
 export async function bashStep(args: BashToolInput, ref?: RunRef): Promise<string> {
   'use step';
 
-  return asAccount(ref, 'owner', async (rt, account) => {
-    const { execBash } = await import('../src/agent/tools/bash.js');
-    const { configFor } = await import('../src/accounts/directory.js');
-    const { resolverFromEnv } = await import('../src/credentials/index.js');
-    const { othersCommand } = await import('../src/families/consent.js');
-    const unseen = await othersCommand(rt, account, 'bash', args.command);
-    if (unseen) return unseen;
-    const { config, hostToolOverride } = rt as HostToolRuntime;
-    if (hostToolOverride) return hostToolOverride('bash', args);
-    const input = {
-      command: args.command,
-      cwd: args.cwd,
-      timeout_ms: args.timeout_ms,
-      credentials: args.credentials
-        ? Object.fromEntries(Object.entries(args.credentials).map(([k, v]) => [k, String(v)]))
-        : undefined,
-    };
-    return execBash(
-      config,
-      resolverFromEnv() ?? undefined,
-      input,
-      configFor(config, account).runtimeDir,
-    );
+  return atWork(ref, {
+    tool: 'bash',
+    args,
+    text: ['bash', args.command],
+    owner: async ({ config }, account) => {
+      const { execBash } = await import('../src/agent/tools/bash.js');
+      const { configFor } = await import('../src/accounts/directory.js');
+      const { resolverFromEnv } = await import('../src/credentials/index.js');
+      const input = {
+        command: args.command,
+        cwd: args.cwd,
+        timeout_ms: args.timeout_ms,
+        credentials: args.credentials
+          ? Object.fromEntries(Object.entries(args.credentials).map(([k, v]) => [k, String(v)]))
+          : undefined,
+      };
+      return execBash(
+        config,
+        resolverFromEnv() ?? undefined,
+        input,
+        configFor(config, account).runtimeDir,
+      );
+    },
+    member: (boxes, account) =>
+      boxes.exec({ account, command: args.command, cwd: args.cwd, timeoutMs: args.timeout_ms }),
   });
 }
 
-/** Read a host file as a durable step (shared host-tool execute). */
+/** Read a file as a durable step. */
 export async function fileReadStep(args: FileReadToolInput, ref?: RunRef): Promise<string> {
   'use step';
 
-  const { readFileSafe } = await import('../src/agent/tools/bash.js');
-  return asAccount(ref, 'owner', (rt) => {
-    const { hostToolOverride } = rt as HostToolRuntime;
-    if (hostToolOverride) return hostToolOverride('file_read', args);
-    return readFileSafe(args.path, {
-      offset: args.offset,
-      limit: args.limit,
-      maxBytes: args.max_bytes,
-    });
+  const opts = { offset: args.offset, limit: args.limit, maxBytes: args.max_bytes };
+  return atWork(ref, {
+    tool: 'file_read',
+    args,
+    owner: async () => {
+      const { readFileSafe } = await import('../src/agent/tools/bash.js');
+      return readFileSafe(args.path, opts);
+    },
+    member: (boxes, account) => boxes.readFile({ account, path: args.path, ...opts }),
   });
 }
 
-/** `view_image` execution (image-send-integrity): read + downscale a local image so the tool
+/** `view_image` execution (image-send-integrity): read + downscale an image file so the tool
  *  result shows it to the model as vision content (`viewImageToModelOutput`). Memoized — a
  *  replay reuses the journaled output; the persist boundary strips the preview bytes. */
 export async function viewImageStep(path: string, ref?: RunRef): Promise<ViewImageOutput> {
   'use step';
 
-  const { readImageForViewing } = await import('../src/agent/tools/imagePreview.js');
-  const seen = await asAccount<ViewImageOutput | string>(ref, 'owner', (rt) => {
-    const { hostToolOverride } = rt as HostToolRuntime;
-    return hostToolOverride ? hostToolOverride('view_image', { path }) : readImageForViewing(path);
+  const { buildImagePreview, readImageForViewing } =
+    await import('../src/agent/tools/imagePreview.js');
+  const seen = await atWork<ViewImageOutput>(ref, {
+    tool: 'view_image',
+    args: { path },
+    owner: () => readImageForViewing(path),
+    member: async (boxes, account) => {
+      const image = await boxes.readImage({ account, path });
+      const bytes = Buffer.from(image.base64, 'base64');
+      const preview = buildImagePreview(bytes, image.mediaType);
+      return preview
+        ? {
+            status: 'ok',
+            path: image.path,
+            mediaType: image.mediaType,
+            size: bytes.length,
+            preview,
+          }
+        : { status: 'error', error: `could not convert "${path}" into a viewable image.` };
+    },
   });
   return typeof seen === 'string' ? { status: 'error', error: seen } : seen;
 }
 
-/** Create/overwrite a host file as a durable step (shared host-tool execute). */
+/** Create/overwrite a file as a durable step. */
 export async function fileWriteStep(args: FileWriteToolInput, ref?: RunRef): Promise<string> {
   'use step';
 
-  const { writeFileSafe } = await import('../src/agent/tools/bash.js');
-  const { othersCommand } = await import('../src/families/consent.js');
-  return asAccount(ref, 'owner', async (rt, account) => {
-    const unseen = await othersCommand(rt, account, 'file', args.content);
-    if (unseen) return unseen;
-    const { hostToolOverride } = rt as HostToolRuntime;
-    if (hostToolOverride) return hostToolOverride('file_write', args);
-    return writeFileSafe(args.path, args.content);
+  return atWork(ref, {
+    tool: 'file_write',
+    args,
+    text: ['file', args.content],
+    owner: async () => {
+      const { writeFileSafe } = await import('../src/agent/tools/bash.js');
+      return writeFileSafe(args.path, args.content);
+    },
+    member: (boxes, account) =>
+      boxes.writeFile({ account, path: args.path, content: args.content }),
   });
 }
 
-/** Exact-string-edit a host file as a durable step (shared host-tool execute). */
+/** Exact-string-edit a file as a durable step. */
 export async function fileEditStep(args: FileEditToolInput, ref?: RunRef): Promise<string> {
   'use step';
 
-  const { editFileSafe } = await import('../src/agent/tools/bash.js');
-  const { othersCommand } = await import('../src/families/consent.js');
-  return asAccount(ref, 'owner', async (rt, account) => {
-    const unseen = await othersCommand(rt, account, 'file', args.new_string);
-    if (unseen) return unseen;
-    const { hostToolOverride } = rt as HostToolRuntime;
-    if (hostToolOverride) return hostToolOverride('file_edit', args);
-    return editFileSafe(args.path, args.old_string, args.new_string, args.replace_all ?? false);
+  return atWork(ref, {
+    tool: 'file_edit',
+    args,
+    text: ['file', args.new_string],
+    owner: async () => {
+      const { editFileSafe } = await import('../src/agent/tools/bash.js');
+      return editFileSafe(args.path, args.old_string, args.new_string, args.replace_all ?? false);
+    },
+    member: (boxes, account) =>
+      boxes.editFile({
+        account,
+        path: args.path,
+        oldString: args.old_string,
+        newString: args.new_string,
+        replaceAll: args.replace_all,
+      }),
+  });
+}
+
+/** Put a member's app online as a durable step. Owners host theirs from this machine themselves. */
+export async function appPublishStep(args: AppPublishInput, ref?: RunRef): Promise<string> {
+  'use step';
+
+  const { getRuntime } = await import('../src/runtime.js');
+  const { execAppPublish } = await import('../src/agent/tools/apps.js');
+  const { accountOf } = await import('../src/accounts/scope.js');
+  return atWork(ref, {
+    tool: 'app_publish',
+    args,
+    ...(args.start ? { text: ['bash', args.start] } : {}),
+    owner: () => 'ERROR: this is for apps in a sandbox. Host it from this machine, then app_write.',
+    member: async (boxes) => {
+      const rt = await getRuntime();
+      return execAppPublish({ ...rt, boxes }, await accountOf(rt, ref), args);
+    },
   });
 }
 
@@ -957,7 +1044,10 @@ export async function appWriteStep(input: AppWriteInput, ref?: RunRef): Promise<
   'use step';
 
   const { execAppWrite } = await import('../src/agent/tools/apps.js');
-  return asAccount(ref, 'owner', (rt, account) => execAppWrite(rt, account, input));
+  const { createBoxesClient } = await import('../src/boxes/client.js');
+  return asAccount(ref, 'anyone', (rt, account) =>
+    execAppWrite({ ...rt, boxes: createBoxesClient(rt.config.runtimeDir) }, account, input),
+  );
 }
 
 /** Search the web as a durable step. */
@@ -1190,6 +1280,10 @@ export function grantTools(grants: Authority, ctx: GrantToolsCtx) {
   const has = (g: string) => grants.includes(g);
   const { ref, role, tasks, runsThreadId } = ctx;
   const memorySpecs = role === 'owner' ? OWNER_MEMORY_TOOL_SPECS : MEMORY_TOOL_SPECS;
+  const work =
+    role === 'owner'
+      ? { ...BASH_TOOL_SPECS, ...FILE_TOOL_SPECS, view_image: VIEW_IMAGE_SPEC }
+      : WORKSHOP_TOOL_SPECS;
   return {
     // Tasks are what Sunny remembers about open work, so they ride the memory grants.
     ...(has('memory_read') && tasks
@@ -1217,10 +1311,10 @@ export function grantTools(grants: Authority, ctx: GrantToolsCtx) {
           }),
         }
       : {}),
-    ...(has('memory_write') && tasks && role === 'owner'
+    ...(has('memory_write') && tasks
       ? {
           app_write: tool({
-            ...APP_TOOL_SPECS.app_write,
+            ...(role === 'owner' ? APP_TOOL_SPECS.app_write : MEMBER_APP_WRITE_SPEC),
             execute: (input: AppWriteInput) => appWriteStep(input, ref),
           }),
         }
@@ -1288,27 +1382,39 @@ export function grantTools(grants: Authority, ctx: GrantToolsCtx) {
           }),
         }
       : {}),
+    // Where these run is not decided here: `atWork` looks the role up again at each call.
     ...(has('file_read')
       ? {
-          file_read: tool({ ...BASH_TOOL_SPECS.file_read, execute: (a) => fileReadStep(a, ref) }),
+          file_read: tool({ ...work.file_read, execute: (a) => fileReadStep(a, ref) }),
           // Self-vision rides file-reading (image-send-integrity): any run that can read
           // files can SEE a local image — file_read itself is text-only.
           view_image: tool({
-            ...VIEW_IMAGE_SPEC,
+            ...work.view_image,
             execute: ({ path }: { path: string }) => viewImageStep(path, ref),
           }),
         }
       : {}),
     ...(has('bash')
-      ? { bash: tool({ ...BASH_TOOL_SPECS.bash, execute: (a) => bashStep(a, ref) }) }
+      ? {
+          bash: tool({
+            description: work.bash.description,
+            inputSchema: work.bash.inputSchema as typeof BASH_TOOL_SPECS.bash.inputSchema,
+            execute: (a) => bashStep(a, ref),
+          }),
+        }
       : {}),
     ...(has('file_write')
       ? {
-          file_write: tool({
-            ...FILE_TOOL_SPECS.file_write,
-            execute: (a) => fileWriteStep(a, ref),
+          file_write: tool({ ...work.file_write, execute: (a) => fileWriteStep(a, ref) }),
+          file_edit: tool({ ...work.file_edit, execute: (a) => fileEditStep(a, ref) }),
+        }
+      : {}),
+    ...(has('bash') && role === 'member' && tasks
+      ? {
+          app_publish: tool({
+            ...APP_PUBLISH_SPEC,
+            execute: (a: AppPublishInput) => appPublishStep(a, ref),
           }),
-          file_edit: tool({ ...FILE_TOOL_SPECS.file_edit, execute: (a) => fileEditStep(a, ref) }),
         }
       : {}),
     ...(has('credentials')

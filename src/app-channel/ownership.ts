@@ -1,9 +1,12 @@
-import { statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { and, eq, sql } from 'drizzle-orm';
 import type { Account } from '../accounts/directory.js';
 import { scopeOf, type RunRef } from '../accounts/scope.js';
 import { appThreadId } from '../accounts/threads.js';
 import { pathNamer } from '../agent/tools/memory.js';
+import { createBoxesClient } from '../boxes/client.js';
 import type { SunnyConfig } from '../config/index.js';
 import type { Db } from '../db/client.js';
 import { appMedia, appMessages } from '../db/schema.js';
@@ -91,7 +94,7 @@ export async function fileNamer(
 
 /**
  * What a run asked to send, as something safe to open. An owner's run can already read this host, so
- * it may name any path. Anyone else's gets its own media or a URL. Every URL is fetched through
+ * it may name any path. Anyone else's gets its own media, an image in its own sandbox, or a URL. Every URL is fetched through
  * `fetchPublic` (see `importOutbound`), whoever chose it.
  */
 export async function sendableMedia(
@@ -106,5 +109,26 @@ export async function sendableMedia(
     if (own) return own;
   }
   if (account === 'owners' || account.role === 'owner' || isHttpUrl(pathOrUrl)) return pathOrUrl;
+  if (/^(?:\/|~\/)/.test(pathOrUrl)) return fromWorkshop(db, config, account, pathOrUrl);
   throw new Error('that is not one of their photos or videos, or a public link');
+}
+
+/** A copy of an image in a member's sandbox. The path is only ever looked up in there. */
+async function fromWorkshop(
+  db: Db,
+  config: SunnyConfig,
+  account: Account,
+  path: string,
+): Promise<string> {
+  const full = await noRoomFor(db, config, account);
+  if (full) throw new Error(full);
+  const image = await createBoxesClient(config.runtimeDir).readImage({ account: account.id, path });
+  const dir = join(config.runtimeDir, 'scratch', 'from-workshops'); // cleared out by age
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const copy = join(
+    dir,
+    `${randomUUID()}.${image.mediaType.replace(/^image\//, '').replace(/\W/g, '')}`,
+  );
+  writeFileSync(copy, Buffer.from(image.base64, 'base64'), { mode: 0o600 });
+  return copy;
 }
