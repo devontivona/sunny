@@ -190,7 +190,10 @@ it('the annotation tool’s proxy is for someone signed in to the dashboard', as
   const ask = async (headers: Record<string, string>) =>
     (await respond(
       agentation,
-      mockEvent('http://localhost/__agentation/sessions', { headers }),
+      // As the toolbar asks, from our own page.
+      mockEvent('http://localhost/__agentation/sessions', {
+        headers: { 'sec-fetch-site': 'same-origin', ...headers },
+      }),
     )) as Response;
   const { id } = await new AuthStore(t.db).createSession('Mac');
   const forApp = signSession(id, `${SECRET}:app`);

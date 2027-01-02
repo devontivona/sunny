@@ -14,7 +14,8 @@ export default defineNitroConfig({
   compatibilityDate: '2026-06-16',
   serverDir: './server',
   modules: viteMode ? [] : ['workflow/nitro'],
-  plugins: ['plugins/startup.ts'],
+  // The guard goes first: nothing may be served before it is in place.
+  plugins: ['plugins/guard.ts', 'plugins/startup.ts'],
   // Production build (`vite build --config vite.config.unified.ts` + `node .output/...`,
   // the devbox serve mode as of 2026-07-05): the 1Password SDK must be file-traced, not
   // inlined — `@1password/sdk-core` resolves a sibling `core_bg.wasm` via `__dirname`,

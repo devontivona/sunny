@@ -262,6 +262,9 @@ per-profile exceptions.
   once for the outcome; `delivered: 'fallback_text'` means the backstop composed it.
 - **Postgres** is the dedicated `sunny-postgres` container on `:5544` — *not* the Supabase
   instance on the box. One DB holds messages/FTS/schedules/WDK state (D-DE4).
+- **Strangers' pages share our domain** (`<name>.snny.ai`), so a cookie proves nothing about who sent a
+  request. A GET route with an effect must check `isSameOrigin` (`src/net/guard.ts`); other methods are
+  covered. See README "Sharing the domain with apps".
 - **Secrets are env-only** (`.env`, gitignored). Never commit them. Non-secret config is
   `~/.sunny/config.json`.
 
