@@ -200,6 +200,7 @@ describe('who sees what a family shares', () => {
       url: 'https://tent.test/',
       emoji: '',
       familyIds: [camp],
+      favorite: false,
       owner: { id: who('Cleo').id, name: 'Cleo' },
     });
   });
